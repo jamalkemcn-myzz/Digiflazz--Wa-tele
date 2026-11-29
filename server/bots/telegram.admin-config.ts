@@ -3,10 +3,10 @@ import { digiflazzService } from '../integrations/digiflazz.service';
 import { checkAdminPermission, type ResolvedAdmin } from '../services/admin.service';
 import { recordAuditLog } from '../services/audit.service';
 import { createCoupon } from '../services/coupon.service';
-import { findCustomerByIdentifier, getCustomerRefundCreditTotal } from '../services/customer.service';
+import { findCustomerByIdentifier, getCustomerRefundCreditTotal, resolveCustomerDisplayId } from '../services/customer.service';
 import { setGlobalMargin } from '../services/margin.service';
 import { getGlobalMarginRule, getProductBySkuOrId, updateProductDescription } from '../services/product.service';
-import { applyManualRefundOrAdjustment } from '../services/refund.service';
+import { submitBalanceAdjustment } from '../services/refund.service';
 import { getConfirmationDescription, setConfirmationDescription } from '../services/settings.service';
 import {
   clearTelegramAdminSession,
@@ -23,10 +23,13 @@ export const TG_ADMIN_MENU_BUTTONS: TelegramInlineButton[][] = [
     { text: '📅 Hari Ini', callbackData: 'ADMIN_TODAY' },
   ],
   [
+    { text: '💰 Saldo Digiflazz', callbackData: 'ADMIN_DIGI_BALANCE' },
     { text: '🩺 Status Layanan', callbackData: 'ADMIN_STATUS' },
-    { text: '⚙️ Konfigurasi Bot', callbackData: 'ADMIN_CONFIG_MENU' },
   ],
-  [{ text: '🏠 Menu Pelanggan', callbackData: 'MAIN_MENU' }],
+  [
+    { text: '⚙️ Konfigurasi Bot', callbackData: 'ADMIN_CONFIG_MENU' },
+    { text: '🏠 Menu Pelanggan', callbackData: 'MAIN_MENU' },
+  ],
 ];
 
 export const TG_ADMIN_CONFIG_BUTTONS: TelegramInlineButton[][] = [
@@ -78,13 +81,77 @@ export async function sendTelegramAdminPanel(
   await transport.reply(
     `🛠️ *Panel Admin Telegram (${admin.role})*\n` +
       `Halo Admin, pilih menu cepat di bawah atau gunakan perintah:\n\n` +
+      `• /saldo_digiflazz — Cek saldo akun Digiflazz\n` +
       `• /konfigurasi — Menu pengaturan toko & bot\n` +
+      `• /set_saldo — Penyesuaian saldo user\n` +
       `• /transaksi [hal] — Ringkasan transaksi\n` +
       `• /riwayat_hari_ini — Transaksi hari ini\n` +
       `• /cari <TRX_ID> — Detail transaksi\n` +
       `• /status_bot — Status layanan & scheduler\n` +
       `• /maintenance on|off — Ubah maintenance mode`,
     TG_ADMIN_MENU_BUTTONS
+  );
+}
+
+export async function sendDigiflazzBalancePanel(
+  transport: TelegramReplyTransport,
+  admin: ResolvedAdmin,
+  dryRun = false
+): Promise<void> {
+  if (!checkAdminPermission(admin, 'overview:read')) {
+    await transport.reply('Maaf, izin overview:read diperlukan untuk melihat saldo Digiflazz.', TG_ADMIN_MENU_BUTTONS);
+    return;
+  }
+  if (dryRun) {
+    await transport.reply(
+      `💰 *[Mode Demo] Cek Saldo Digiflazz*\n\n` +
+        `• Status API: Siap (Demo)\n` +
+        `• Estimasi Saldo: *Rp 1.250.000*\n\n` +
+        `_[Mode Demo: tidak menghubungi server Digiflazz live]_`,
+      [
+        [{ text: '🔄 Cek Saldo Lagi', callbackData: 'ADMIN_DIGI_BALANCE' }],
+        [{ text: '🔙 Kembali ke Admin', callbackData: 'ADMIN_PANEL' }],
+      ]
+    );
+    return;
+  }
+  if (!digiflazzService.isConfigured()) {
+    await transport.reply(
+      '⚠️ Kredensial Digiflazz belum dikonfigurasi pada server (.env).',
+      TG_ADMIN_MENU_BUTTONS
+    );
+    return;
+  }
+
+  const res = await digiflazzService.checkBalance();
+  recordAuditLog({
+    actorId: adminActor(admin).id,
+    actorRole: admin.role,
+    action: 'TG_ADMIN_DIGIFLAZZ_BALANCE',
+    targetType: 'DIGIFLAZZ',
+    details: { ok: res.ok },
+  });
+
+  if (!res.ok) {
+    await transport.reply(
+      `❌ Gagal mengecek saldo Digiflazz:\n${res.errorMessage || 'Kesalahan saat menghubungi Digiflazz.'}`,
+      [
+        [{ text: '🔄 Coba Cek Ulang', callbackData: 'ADMIN_DIGI_BALANCE' }],
+        [{ text: '🔙 Kembali ke Admin', callbackData: 'ADMIN_PANEL' }],
+      ]
+    );
+    return;
+  }
+
+  await transport.reply(
+    `💰 *Saldo Akun Digiflazz*\n\n` +
+      `• Saldo Tersedia: *Rp ${(res.balance ?? 0).toLocaleString('id-ID')}*\n` +
+      `• Dicek Oleh: ${admin.name} (${admin.role})\n` +
+      `• Waktu: ${new Date().toLocaleString('id-ID', { timeZone: config.timezone || 'Asia/Jakarta' })}`,
+    [
+      [{ text: '🔄 Refresh Saldo Digiflazz', callbackData: 'ADMIN_DIGI_BALANCE' }],
+      [{ text: '🔙 Kembali ke Admin', callbackData: 'ADMIN_PANEL' }],
+    ]
   );
 }
 
@@ -220,21 +287,27 @@ async function sendBalancePrompt(
   userId: string,
   dryRun: boolean
 ): Promise<void> {
-  if (!checkAdminPermission(admin, 'refunds:adjust')) {
+  const canBalance =
+    checkAdminPermission(admin, 'refunds:adjust') || checkAdminPermission(admin, 'refunds:request');
+  if (!canBalance) {
     await transport.reply(
-      'Maaf, izin refunds:adjust diperlukan untuk mengatur Kredit Refund Internal user.',
+      'Maaf, izin refunds:request / refunds:adjust diperlukan untuk mengatur Kredit Refund Internal user.',
       TG_ADMIN_CONFIG_BUTTONS
     );
     return;
   }
   setTelegramAdminSession(userId, { mode: 'AWAITING_BALANCE_ADJUSTMENT', updatedAt: Date.now() }, dryRun);
+  const approvalNote =
+    admin.role === 'OWNER'
+      ? 'Anda login sebagai *OWNER* di Telegram — penyesuaian akan langsung disetujui otomatis.'
+      : 'Permintaan Anda akan otomatis dikirim ke *Telegram Owner* untuk persetujuan (ACC) terlebih dahulu.';
   await transport.reply(
     `💳 *Set Saldo User (Kredit Refund Internal)*\n\n` +
-      `Istilah internal di sistem ini adalah *Kredit Refund Internal* (*refund_ledger*).\n\n` +
+      `${approvalNote}\n\n` +
       `Kirim pesan dengan format:\n` +
-      `<ID_USER / CUS-... / TG_ID / NO_WA> <+NOMINAL|-NOMINAL> <alasan min 5 huruf>\n\n` +
+      `<NO_WA / TG_ID / USERNAME> <+NOMINAL|-NOMINAL> <alasan min 5 huruf>\n\n` +
       `Contoh:\n` +
-      `• CUS-1234ABCD +25000 Kompensasi gangguan produk\n` +
+      `• 6281234567890 +25000 Kompensasi gangguan produk\n` +
       `• 8686345389 -10000 Koreksi saldo manual`,
     CANCEL_TO_CONFIG_BUTTONS
   );
@@ -462,15 +535,17 @@ async function applyBalanceInput(
   userId: string,
   dryRun: boolean
 ): Promise<void> {
-  if (!checkAdminPermission(admin, 'refunds:adjust')) {
-    await transport.reply('Maaf, izin refunds:adjust diperlukan.', TG_ADMIN_CONFIG_BUTTONS);
+  const canBalance =
+    checkAdminPermission(admin, 'refunds:adjust') || checkAdminPermission(admin, 'refunds:request');
+  if (!canBalance) {
+    await transport.reply('Maaf, izin refunds:request / refunds:adjust diperlukan.', TG_ADMIN_CONFIG_BUTTONS);
     return;
   }
   clearTelegramAdminSession(userId, dryRun);
   const tokens = rawText.trim().split(/\s+/);
   if (tokens.length < 3) {
     await transport.reply(
-      '⚠️ Format salah. Gunakan: `<ID_USER/CUS-.../TG_ID/NO_WA> <+NOMINAL|-NOMINAL> <alasan min 5 huruf>`',
+      '⚠️ Format salah. Gunakan: `<NO_WA/TG_ID/USERNAME> <+NOMINAL|-NOMINAL> <alasan min 5 huruf>`',
       TG_ADMIN_CONFIG_BUTTONS
     );
     return;
@@ -492,7 +567,7 @@ async function applyBalanceInput(
   const found = findCustomerByIdentifier(identifier);
   if (!found) {
     await transport.reply(
-      `❌ User "${identifier}" tidak ditemukan. Cek ID Customer (CUS-...) atau User ID di menu Pelanggan.`,
+      `❌ User "${identifier}" tidak ditemukan. Masukkan Nomor WA (628...) atau ID Telegram user.`,
       TG_ADMIN_CONFIG_BUTTONS
     );
     return;
@@ -500,11 +575,12 @@ async function applyBalanceInput(
 
   const amount = Math.round(parsedAmount);
   const currentBal = getCustomerRefundCreditTotal(found.customer.id);
+  const displayId = resolveCustomerDisplayId(found.customer.id);
   const entryType = isDebit ? 'MANUAL_ADJUSTMENT_DEBIT' : 'MANUAL_ADJUSTMENT_CREDIT';
   const nextBal = isDebit ? currentBal - amount : currentBal + amount;
   if (nextBal < 0) {
     await transport.reply(
-      `⚠️ Penyesuaian ditolak: saldo user ${found.customer.customer_code} saat ini Rp${currentBal.toLocaleString('id-ID')} dan tidak boleh menjadi negatif.`,
+      `⚠️ Penyesuaian ditolak: saldo user ${displayId} saat ini Rp${currentBal.toLocaleString('id-ID')} dan tidak boleh menjadi negatif.`,
       TG_ADMIN_CONFIG_BUTTONS
     );
     return;
@@ -513,37 +589,58 @@ async function applyBalanceInput(
   if (dryRun) {
     await transport.reply(
       `💳 *[Mode Demo] Set Saldo Kredit Refund Internal*\n` +
-        `• Akun: *${found.customer.customer_code}*\n` +
+        `• Akun: *${displayId}*\n` +
         `• Aksi: ${isDebit ? `Kurangi -Rp${amount.toLocaleString('id-ID')}` : `Tambah +Rp${amount.toLocaleString('id-ID')}`}\n` +
         `• Estimasi Saldo: Rp${currentBal.toLocaleString('id-ID')} -> Rp${nextBal.toLocaleString('id-ID')}\n` +
-        `• Alasan: ${reason}\n\n_[Mode Demo: tidak menulis ke refund_ledger]_`,
+        `• Alasan: ${reason}\n` +
+        `• Status Demo: ${admin.role === 'OWNER' ? 'Auto-ACC Owner Telegram' : 'Menunggu ACC Owner via Telegram'}\n\n_[Mode Demo: tidak menulis ke refund_ledger]_`,
       TG_ADMIN_CONFIG_BUTTONS
     );
     return;
   }
 
   try {
-    const res = applyManualRefundOrAdjustment(
+    const res = submitBalanceAdjustment(
       {
         customerId: found.customer.id,
         entryType,
         amount,
         reason,
       },
-      adminActor(admin)
+      {
+        id: adminActor(admin).id,
+        role: admin.role,
+        platform: 'TELEGRAM',
+        telegramUserId: admin.platformUserId,
+      }
     );
+
+    if (res.autoApproved) {
+      await transport.reply(
+        `✅ *Saldo Kredit Refund Internal Diperbarui (Auto-ACC Owner)!*\n\n` +
+          `• Akun: *${res.customerDisplayId}*\n` +
+          `• ID Request: ${res.requestId}\n` +
+          `• ID Ledger: ${res.ledgerId}\n` +
+          `• Saldo Sebelumnya: Rp${(res.balanceBefore ?? 0).toLocaleString('id-ID')}\n` +
+          `• Saldo Terbaru: *Rp${(res.balanceAfter ?? 0).toLocaleString('id-ID')}*\n` +
+          `• Alasan: ${reason}`,
+        TG_ADMIN_CONFIG_BUTTONS
+      );
+      return;
+    }
+
     await transport.reply(
-      `✅ *Saldo Kredit Refund Internal Diperbarui!*\n\n` +
-        `• Akun: *${found.customer.customer_code}*\n` +
-        `• ID Ledger: ${res.ledgerId}\n` +
-        `• Saldo Sebelumnya: Rp${res.balanceBefore.toLocaleString('id-ID')}\n` +
-        `• Saldo Terbaru: *Rp${res.balanceAfter.toLocaleString('id-ID')}*\n` +
-        `• Alasan: ${reason}`,
+      `⏳ *Permintaan Penyesuaian Saldo Dikirim ke Owner!*\n\n` +
+        `• ID Request: *${res.requestId}*\n` +
+        `• Akun User: *${res.customerDisplayId}*\n` +
+        `• Nominal: ${isDebit ? `-Rp${amount.toLocaleString('id-ID')}` : `+Rp${amount.toLocaleString('id-ID')}`}\n` +
+        `• Alasan: ${reason}\n\n` +
+        `Menunggu persetujuan (ACC) Owner melalui akun Telegram Owner.`,
       TG_ADMIN_CONFIG_BUTTONS
     );
   } catch (err) {
     await transport.reply(
-      `❌ Gagal mengubah saldo user: ${err instanceof Error ? err.message : 'kesalahan tidak diketahui'}`,
+      `❌ Gagal memproses penyesuaian saldo user: ${err instanceof Error ? err.message : 'kesalahan tidak diketahui'}`,
       TG_ADMIN_CONFIG_BUTTONS
     );
   }
@@ -698,6 +795,10 @@ export async function handleTelegramAdminConfigCallback(params: {
 
   if (data === 'ADMIN_PANEL') {
     await sendTelegramAdminPanel(transport, admin, userId, dryRun);
+    return true;
+  }
+  if (data === 'ADMIN_DIGI_BALANCE') {
+    await sendDigiflazzBalancePanel(transport, admin, dryRun);
     return true;
   }
   if (data === 'ADMIN_CONFIG_MENU') {
@@ -888,6 +989,8 @@ export async function handleTelegramAdminConfigSlashCommand(params: {
   const { cmd, args, transport, resolveAdmin, userId, dryRun } = params;
   const configCmds = new Set([
     'konfigurasi',
+    'saldo_digiflazz',
+    'cek_saldo_digiflazz',
     'set_deskripsi',
     'refresh_harga',
     'set_margin',
@@ -908,6 +1011,10 @@ export async function handleTelegramAdminConfigSlashCommand(params: {
 
   if (cmd === 'konfigurasi') {
     await sendTelegramAdminConfigMenu(transport, admin, userId, dryRun);
+    return true;
+  }
+  if (cmd === 'saldo_digiflazz' || cmd === 'cek_saldo_digiflazz') {
+    await sendDigiflazzBalancePanel(transport, admin, dryRun);
     return true;
   }
   if (cmd === 'set_deskripsi') {

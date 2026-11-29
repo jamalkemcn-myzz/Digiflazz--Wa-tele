@@ -10,6 +10,7 @@ import {
   type TransactionRow,
 } from './transaction.service';
 import { emitTransactionLogToGroups, notifyCustomerForTransaction } from './notification.service';
+import { resolveCustomerDisplayId } from './customer.service';
 
 export type QrMessageDeleter = (ref: {
   platform: 'WHATSAPP' | 'TELEGRAM';
@@ -260,7 +261,7 @@ export async function finalizeExpiredInvoice(
   emitTransactionLogToGroups({
     eventKey: 'expired',
     transactionId: tx.transaction_id,
-    customerCode: cus.customer_code,
+    customerDisplayId: resolveCustomerDisplayId(tx.customer_id, tx.platform),
     productName: tx.product_name_snapshot,
     destination: tx.destination,
     platform: tx.platform,

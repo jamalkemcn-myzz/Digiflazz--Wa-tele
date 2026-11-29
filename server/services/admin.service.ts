@@ -2,6 +2,7 @@ import { getDb, withTransaction } from '../database/connection';
 import { getEffectivePermissions, hasPermission, type AdminRole, type Permission } from '../domain/rbac';
 import { extractWhatsappPhoneFromJid, maskDestination } from '../domain/masking';
 import { recordAuditLog } from './audit.service';
+import { getCustomerDisplayMap } from './customer.service';
 
 export interface ResolvedAdmin {
   id: number;
@@ -426,7 +427,7 @@ export function getAdminBotTransactionReport(params: {
 
   const rows = db
     .prepare(
-      `SELECT t.transaction_id, c.customer_code, t.product_name_snapshot, t.payment_amount, t.transaction_status, t.destination, t.created_at
+      `SELECT t.transaction_id, t.customer_id, c.customer_code, t.product_name_snapshot, t.payment_amount, t.transaction_status, t.destination, t.created_at
        FROM transactions t
        JOIN customers c ON c.id = t.customer_id
        ${whereSql}
@@ -434,6 +435,7 @@ export function getAdminBotTransactionReport(params: {
     )
     .all(...args, limit, offset) as Array<{
     transaction_id: string;
+    customer_id: number;
     customer_code: string;
     product_name_snapshot: string;
     payment_amount: number;
@@ -441,6 +443,8 @@ export function getAdminBotTransactionReport(params: {
     destination: string;
     created_at: string;
   }>;
+
+  const displayMap = getCustomerDisplayMap(rows.map((r) => r.customer_id));
 
   recordAuditLog({
     actorId: params.actorId,
@@ -461,6 +465,7 @@ export function getAdminBotTransactionReport(params: {
     },
     items: rows.map((r) => ({
       ...r,
+      customer_display_id: displayMap.get(r.customer_id) || `User#${r.customer_id}`,
       destination_masked: maskDestination(r.destination),
     })),
     page,

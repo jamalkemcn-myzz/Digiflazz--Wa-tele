@@ -49,6 +49,7 @@ export interface AppConfig {
     serviceLogGroup: string;
     transactionLogGroup: string;
     successLogGroup: string;
+    failedLogGroup: string;
     testimonyGroup: string;
     reconnectMinDelayMs: number;
     reconnectMaxDelayMs: number;
@@ -64,6 +65,7 @@ export interface AppConfig {
     serviceLogChatId: string;
     transactionLogChatId: string;
     successLogChatId: string;
+    failedLogChatId: string;
     testimonyChatId: string;
   };
   transaction: {
@@ -368,6 +370,7 @@ export function validateAndLoadConfig(env: NodeJS.ProcessEnv = process.env): App
       serviceLogGroup: (env.WHATSAPP_SERVICE_LOG_GROUP || '').trim(),
       transactionLogGroup: (env.WHATSAPP_TRANSACTION_LOG_GROUP || '').trim(),
       successLogGroup: (env.WHATSAPP_SUCCESS_LOG_GROUP || '').trim(),
+      failedLogGroup: (env.WHATSAPP_FAILED_LOG_GROUP || '').trim(),
       testimonyGroup: (env.WHATSAPP_TESTIMONY_GROUP || '').trim(),
       reconnectMinDelayMs: waMinDelay,
       reconnectMaxDelayMs: waMaxDelay,
@@ -383,6 +386,7 @@ export function validateAndLoadConfig(env: NodeJS.ProcessEnv = process.env): App
       serviceLogChatId: (env.TELEGRAM_SERVICE_LOG_CHAT_ID || '').trim(),
       transactionLogChatId: (env.TELEGRAM_TRANSACTION_LOG_CHAT_ID || '').trim(),
       successLogChatId: (env.TELEGRAM_SUCCESS_LOG_CHAT_ID || '').trim(),
+      failedLogChatId: (env.TELEGRAM_FAILED_LOG_CHAT_ID || '').trim(),
       testimonyChatId: (env.TELEGRAM_TESTIMONY_CHAT_ID || '').trim(),
     },
     transaction: {
@@ -519,12 +523,14 @@ export function getSafeConfigSummary(cfg: AppConfig = config) {
         serviceLog: Boolean(cfg.whatsapp.serviceLogGroup),
         transactionLog: Boolean(cfg.whatsapp.transactionLogGroup),
         successLog: Boolean(cfg.whatsapp.successLogGroup),
+        failedLog: Boolean(cfg.whatsapp.failedLogGroup),
         testimony: Boolean(cfg.whatsapp.testimonyGroup),
       },
       telegram: {
         serviceLog: Boolean(cfg.telegram.serviceLogChatId),
         transactionLog: Boolean(cfg.telegram.transactionLogChatId),
         successLog: Boolean(cfg.telegram.successLogChatId),
+        failedLog: Boolean(cfg.telegram.failedLogChatId),
         testimony: Boolean(cfg.telegram.testimonyChatId),
       },
     },

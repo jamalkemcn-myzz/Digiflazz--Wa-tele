@@ -68,12 +68,13 @@ export function enqueueNotification(params: {
   recipientId: string;
   messageType: string;
   payload: Record<string, unknown>;
+  urgent?: boolean;
 }): void {
   if (!params.recipientId) return;
   const db = getDb();
   const now = new Date().toISOString();
   try {
-    db.prepare(
+    const info = db.prepare(
       `INSERT OR IGNORE INTO notification_jobs
        (dedupe_key, transaction_id, platform, recipient_id, message_type, payload_json, status, attempts, next_attempt_at, created_at)
        VALUES (?, ?, ?, ?, ?, ?, 'PENDING', 0, ?, ?)`
@@ -87,6 +88,12 @@ export function enqueueNotification(params: {
       now,
       now
     );
+
+    if (params.urgent && info.changes > 0 && senders[params.platform]) {
+      setImmediate(() => {
+        void processPendingNotifications().catch(() => undefined);
+      });
+    }
   } catch (err) {
     logger.warn('Failed to enqueue notification job', {
       service: 'notification',
@@ -126,7 +133,8 @@ export function emitServiceLogToGroups(eventKey: string, title: string, safeSumm
 export function emitTransactionLogToGroups(params: {
   eventKey: string;
   transactionId: string;
-  customerCode: string;
+  customerCode?: string;
+  customerDisplayId?: string;
   productName: string;
   destination?: string;
   platform?: string;
@@ -135,11 +143,12 @@ export function emitTransactionLogToGroups(params: {
   note: string;
 }): void {
   const timestamp = formatGroupLogTimestamp();
+  const customerLabel = params.customerDisplayId || params.customerCode || '-';
   const text =
     `[ALL TRANSAKSI ADMIN]\n` +
     `Waktu: ${timestamp}\n` +
     `ID: ${params.transactionId}\n` +
-    `Pelanggan: ${params.customerCode}${params.platform ? ` (${params.platform})` : ''}\n` +
+    `Pelanggan: ${customerLabel}${params.platform ? ` (${params.platform})` : ''}\n` +
     `Produk: ${params.productName}\n` +
     (params.destination ? `Tujuan: ${params.destination}\n` : '') +
     `Nominal: Rp ${params.amount.toLocaleString('id-ID')}\n` +
@@ -173,6 +182,7 @@ export interface SuccessGroupLogParams {
   transactionId: string;
   platform: 'WHATSAPP' | 'TELEGRAM' | 'DASHBOARD';
   customerCode: string;
+  customerDisplayId?: string | null;
   platformUserId?: string | null;
   platformUsername?: string | null;
   categoryName?: string | null;
@@ -198,11 +208,18 @@ export function emitSuccessAdminLogToGroups(params: SuccessGroupLogParams): void
     params.categoryName && params.brand && params.categoryName.toLowerCase() !== params.brand.toLowerCase()
       ? `${params.categoryName} • ${params.brand}`
       : params.categoryName || params.brand || 'Produk PPOB';
-  const buyerIdentityParts = [params.customerCode];
+  const buyerIdentityParts: string[] = [];
+  if (params.customerDisplayId) {
+    buyerIdentityParts.push(params.customerDisplayId);
+  } else if (params.platformUserId) {
+    buyerIdentityParts.push(params.platformUserId);
+  } else if (params.customerCode) {
+    buyerIdentityParts.push(params.customerCode);
+  }
   if (params.platformUsername) {
     buyerIdentityParts.push(`@${params.platformUsername.replace(/^@+/, '')}`);
   }
-  if (params.platformUserId) {
+  if (params.platformUserId && params.customerDisplayId && params.customerDisplayId !== params.platformUserId) {
     buyerIdentityParts.push(`ID:${params.platformUserId}`);
   }
 
@@ -211,7 +228,7 @@ export function emitSuccessAdminLogToGroups(params: SuccessGroupLogParams): void
     `Waktu: ${timestamp}\n` +
     `Order ID: ${params.transactionId}\n` +
     `Platform: ${params.platform}\n` +
-    `Pembeli: ${buyerIdentityParts.join(' | ')}\n` +
+    `Pembeli: ${buyerIdentityParts.join(' | ') || '-'}\n` +
     `Layanan: ${serviceLabel}\n` +
     `Produk: ${params.productName} (${params.productSku})\n` +
     `Tujuan: ${params.destination}\n` +
@@ -242,6 +259,67 @@ export function emitSuccessAdminLogToGroups(params: SuccessGroupLogParams): void
       recipientId: config.telegram.successLogChatId,
       messageType: 'SUCCESS_ADMIN_LOG',
       payload: { text },
+    });
+  }
+}
+
+// 5. Log transaksi gagal Digiflazz (khusus grup failed admin + tombol Tembak Ulang & Penyesuaian Saldo di Telegram)
+export function emitFailedDigiflazzLogToGroups(params: {
+  eventKey: string;
+  transactionId: string;
+  customerDisplayId: string;
+  platform: string;
+  productSku: string;
+  productName: string;
+  destination: string;
+  paymentAmount: number;
+  supplierReference?: string | null;
+  supplierMessage?: string | null;
+  refundStatusText: string;
+  failedAt?: string;
+}): void {
+  const timestamp = formatGroupLogTimestamp(params.failedAt);
+  const text =
+    `❌ [TRANSAKSI DIGIFLAZZ GAGAL]\n` +
+    `Waktu: ${timestamp}\n` +
+    `Order ID: ${params.transactionId}\n` +
+    `User: ${params.customerDisplayId} (${params.platform})\n` +
+    `Produk: ${params.productName} (${params.productSku})\n` +
+    `Tujuan: ${params.destination}\n` +
+    `Nominal: Rp ${params.paymentAmount.toLocaleString('id-ID')}\n` +
+    `Ref Digiflazz: ${params.supplierReference || '-'}\n` +
+    `Pesan Digiflazz: ${params.supplierMessage || 'Gagal definitif'}\n` +
+    `Status Refund: ${params.refundStatusText}`;
+
+  if (config.whatsapp.enabled && config.whatsapp.failedLogGroup) {
+    enqueueNotification({
+      dedupeKey: `txfail-wa-${params.transactionId}-${params.eventKey}`,
+      transactionId: params.transactionId,
+      platform: 'WHATSAPP',
+      recipientId: config.whatsapp.failedLogGroup,
+      messageType: 'FAILED_DIGIFLAZZ_LOG',
+      payload: { text },
+      urgent: true,
+    });
+  }
+
+  if (config.telegram.enabled && config.telegram.failedLogChatId) {
+    enqueueNotification({
+      dedupeKey: `txfail-tg-${params.transactionId}-${params.eventKey}`,
+      transactionId: params.transactionId,
+      platform: 'TELEGRAM',
+      recipientId: config.telegram.failedLogChatId,
+      messageType: 'FAILED_DIGIFLAZZ_LOG',
+      payload: {
+        text,
+        buttons: [
+          [
+            { text: '🔁 Tembak Ulang', callbackData: `GRP_RETRY_${params.transactionId}` },
+            { text: '💳 Penyesuaian Saldo', callbackData: `GRP_ADJ_${params.transactionId}` },
+          ],
+        ],
+      },
+      urgent: true,
     });
   }
 }

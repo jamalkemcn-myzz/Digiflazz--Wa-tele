@@ -139,6 +139,50 @@ export interface SafeConfigSummary {
     whatsapp: { enabled: boolean; sessionDir: string };
     telegram: { enabled: boolean; tokenConfigured: boolean };
   };
+  logChannels?: {
+    whatsapp?: {
+      serviceLog?: boolean;
+      transactionLog?: boolean;
+      successLog?: boolean;
+      failedLog?: boolean;
+      testimony?: boolean;
+    };
+    telegram?: {
+      serviceLog?: boolean;
+      transactionLog?: boolean;
+      successLog?: boolean;
+      failedLog?: boolean;
+      testimony?: boolean;
+    };
+  };
+}
+
+export interface DigiflazzBalanceResult {
+  configured: boolean;
+  ok: boolean;
+  balance?: number | null;
+  errorMessage?: string | null;
+  checkedAt: string;
+}
+
+export interface BalanceAdjustmentRequestItem {
+  id: number;
+  request_id: string;
+  customer_id: number;
+  customer_display_id?: string;
+  transaction_id: string | null;
+  entry_type: 'MANUAL_ADJUSTMENT_CREDIT' | 'MANUAL_ADJUSTMENT_DEBIT';
+  amount: number;
+  reason: string;
+  requested_by_actor: string;
+  requested_by_role: string;
+  requested_platform: string;
+  status: 'PENDING' | 'APPROVED' | 'REJECTED';
+  approved_by: string | null;
+  decision_note: string | null;
+  ledger_id: string | null;
+  created_at: string;
+  decided_at: string | null;
 }
 
 export interface TransactionItem {
@@ -146,6 +190,7 @@ export interface TransactionItem {
   transaction_id: string;
   customer_id: number;
   customer_code: string;
+  customer_display_id?: string;
   platform: string;
   product_sku_snapshot: string;
   product_name_snapshot: string;
@@ -240,6 +285,7 @@ export interface RefundItem {
   transaction_id: string;
   customer_id: number;
   customer_code: string;
+  customer_display_id?: string;
   product_name_snapshot: string;
   amount: number;
   reason: string;
@@ -253,6 +299,7 @@ export interface RefundLedgerItem {
   ledger_id: string;
   customer_id: number;
   customer_code: string;
+  customer_display_id?: string;
   transaction_id: string | null;
   entry_type: string;
   amount: number;
@@ -275,6 +322,7 @@ export interface CustomerIdentityItem {
 export interface CustomerUserItem {
   id: number;
   customer_code: string;
+  display_user_id?: string;
   status: 'ACTIVE' | 'SUSPENDED';
   created_at: string;
   updated_at: string;

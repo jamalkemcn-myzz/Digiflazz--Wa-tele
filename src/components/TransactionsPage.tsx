@@ -1,7 +1,7 @@
 import React, { useEffect, useState, useCallback } from 'react';
-import { Search, Eye, RefreshCw, X, RotateCcw, AlertTriangle } from 'lucide-react';
+import { Search, Eye, RefreshCw, X, RotateCcw, AlertTriangle, Wallet } from 'lucide-react';
 import { api } from '../api/client';
-import type { PaginationInfo, TransactionItem } from '../types/admin';
+import type { DigiflazzBalanceResult, PaginationInfo, TransactionItem } from '../types/admin';
 
 function formatRp(n: number) {
   return `Rp${n.toLocaleString('id-ID')}`;
@@ -32,6 +32,25 @@ export function TransactionsPage({ permissions }: { permissions: string[] }) {
   const [retryingSupplier, setRetryingSupplier] = useState(false);
   const [confirmRetryTxId, setConfirmRetryTxId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [digiBalance, setDigiBalance] = useState<DigiflazzBalanceResult | null>(null);
+  const [digiLoading, setDigiLoading] = useState(false);
+
+  async function handleCheckDigiBalance() {
+    setDigiLoading(true);
+    try {
+      const res = await api.getDigiflazzBalance();
+      setDigiBalance(res.data);
+    } catch (err) {
+      setDigiBalance({
+        configured: true,
+        ok: false,
+        errorMessage: err instanceof Error ? err.message : 'Gagal cek saldo Digiflazz',
+        checkedAt: new Date().toISOString(),
+      });
+    } finally {
+      setDigiLoading(false);
+    }
+  }
 
   const load = useCallback(async (page = 1) => {
     setLoading(true);
@@ -137,14 +156,36 @@ export function TransactionsPage({ permissions }: { permissions: string[] }) {
             Total {pagination.total} transaksi tercatat pada SQLite
           </p>
         </div>
-        <button
-          onClick={() => void load(pagination.page)}
-          className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-[#60a5fa] bg-[#142b59] border border-[#254e9c] rounded-lg hover:bg-[#19356e] cursor-pointer whitespace-nowrap"
-        >
-          <RefreshCw className="w-3.5 h-3.5" />
-          Refresh
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          {permissions.includes('overview:read') && (
+            <button
+              onClick={() => void handleCheckDigiBalance()}
+              disabled={digiLoading}
+              className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold text-emerald-300 bg-emerald-950/50 border border-emerald-700/60 rounded-lg hover:bg-emerald-900/60 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+            >
+              <Wallet className="w-3.5 h-3.5" />
+              {digiLoading
+                ? 'Cek Saldo...'
+                : digiBalance?.ok && typeof digiBalance.balance === 'number'
+                  ? `Saldo Digiflazz: ${formatRp(digiBalance.balance)}`
+                  : 'Cek Saldo Digiflazz'}
+            </button>
+          )}
+          <button
+            onClick={() => void load(pagination.page)}
+            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-[#60a5fa] bg-[#142b59] border border-[#254e9c] rounded-lg hover:bg-[#19356e] cursor-pointer whitespace-nowrap"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            Refresh
+          </button>
+        </div>
       </div>
+
+      {digiBalance && !digiBalance.ok && (
+        <div className="p-3 rounded-lg bg-amber-950/50 border border-amber-800/60 text-xs text-amber-200">
+          Cek Saldo Digiflazz: {digiBalance.errorMessage || 'Tidak dapat memuat saldo'}
+        </div>
+      )}
 
       {/* Filters */}
       <form
@@ -162,7 +203,7 @@ export function TransactionsPage({ permissions }: { permissions: string[] }) {
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Cari ID transaksi, kode pelanggan, ref..."
+            placeholder="Cari ID transaksi, no WA / ID Telegram, tujuan, ref..."
             className="w-full pl-9 pr-3 py-2 text-sm bg-[#0d1422] border border-[#28354e] text-slate-100 placeholder:text-slate-500 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#1668ff]"
           />
         </div>
@@ -262,7 +303,7 @@ export function TransactionsPage({ permissions }: { permissions: string[] }) {
                       {tx.transaction_id}
                     </td>
                     <td className="py-3 px-4 text-xs text-slate-400">
-                      {tx.customer_code} · {tx.platform}
+                      {tx.customer_display_id || `User#${tx.customer_id}`} · {tx.platform}
                     </td>
                     <td className="py-3 px-4 text-slate-100">
                       <div className="font-medium text-sm">{tx.product_name_snapshot}</div>
@@ -349,7 +390,7 @@ export function TransactionsPage({ permissions }: { permissions: string[] }) {
                   {selectedDetail?.transaction?.transaction_id || 'Memuat...'}
                 </h3>
                 <p className="text-xs text-slate-400">
-                  {selectedDetail?.transaction?.customer_code} · {selectedDetail?.transaction?.platform}
+                  {selectedDetail?.transaction?.customer_display_id || `User#${selectedDetail?.transaction?.customer_id || ''}`} · {selectedDetail?.transaction?.platform}
                 </p>
               </div>
               <button

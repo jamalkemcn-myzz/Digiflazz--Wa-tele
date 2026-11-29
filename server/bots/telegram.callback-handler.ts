@@ -6,8 +6,19 @@ import {
   findCustomerByPlatform,
   requestAccountLinkCode,
   getCustomerRefundCreditTotal,
+  resolveCustomerDisplayId,
 } from '../services/customer.service';
-import { getCustomerTransactions, getTransactionDetail } from '../services/transaction.service';
+import {
+  getCustomerTransactions,
+  getTransactionDetail,
+  checkSupplierRetryEligibility,
+  retryFailedSupplierTransaction,
+  SupplierRetryError,
+} from '../services/transaction.service';
+import {
+  submitBalanceAdjustment,
+  decideBalanceAdjustmentRequest,
+} from '../services/refund.service';
 import {
   resolveAdminByPlatform,
   checkAdminPermission,
@@ -165,8 +176,13 @@ export async function dispatchTelegramCallback(
     return;
   }
 
-  const isAlertOnlyCallback = data.startsWith('STATUS_');
-  if (!isAlertOnlyCallback && transport.deleteSourceMessage) {
+  const isGroupOrApprovalCallback =
+    data.startsWith('STATUS_') ||
+    data.startsWith('BAL_ADJ_ACC_') ||
+    data.startsWith('BAL_ADJ_REJ_') ||
+    data.startsWith('GRP_RETRY_') ||
+    data.startsWith('GRP_ADJ_');
+  if (!isGroupOrApprovalCallback && transport.deleteSourceMessage) {
     await transport.deleteSourceMessage();
   }
 
@@ -787,6 +803,300 @@ export async function dispatchTelegramCallback(
     return;
   }
 
+  // Owner-only Telegram approval callbacks for balance adjustment requests
+  if (data.startsWith('BAL_ADJ_ACC_') || data.startsWith('BAL_ADJ_REJ_')) {
+    const isApprove = data.startsWith('BAL_ADJ_ACC_');
+    const requestId = data.slice(isApprove ? 'BAL_ADJ_ACC_'.length : 'BAL_ADJ_REJ_'.length).trim();
+    const resolveAdmin = (): ResolvedAdmin | null =>
+      dryRun
+        ? options?.demoAdmin
+          ? {
+              id: 0,
+              name: 'Demo Admin',
+              role: options.demoAdmin.role,
+              permissions: getEffectivePermissions(options.demoAdmin.role, []),
+              platformUserId: options.demoAdmin.platformUserId,
+            }
+          : null
+        : input.userId
+          ? resolveAdminByPlatform('TELEGRAM', input.userId)
+          : null;
+
+    const admin = resolveAdmin();
+    if (!admin || admin.role !== 'OWNER') {
+      const deniedMsg = 'Akses ditolak! Hanya akun Telegram OWNER yang dapat menyetujui (ACC) atau menolak penyesuaian saldo.';
+      if (transport.answerCbQuery) {
+        await transport.answerCbQuery(deniedMsg, true);
+      } else {
+        await transport.reply(deniedMsg);
+      }
+      return;
+    }
+
+    try {
+      const outcome = decideBalanceAdjustmentRequest({
+        requestId,
+        decision: isApprove ? 'APPROVED' : 'REJECTED',
+        ownerActor: {
+          id: `TG:${admin.platformUserId}`,
+          role: admin.role,
+          telegramUserId: admin.platformUserId,
+        },
+      });
+
+      if (outcome.alreadyDecided) {
+        const alreadyMsg = `Permintaan ${requestId} sudah diproses sebelumnya (status: ${outcome.status}).`;
+        if (transport.answerCbQuery) {
+          await transport.answerCbQuery(alreadyMsg, true);
+        } else {
+          await transport.reply(alreadyMsg);
+        }
+        return;
+      }
+
+      if (outcome.status === 'APPROVED') {
+        if (transport.answerCbQuery) {
+          await transport.answerCbQuery(`✅ Disetujui (ACC): ${requestId}`, false);
+        }
+        await transport.reply(
+          `✅ *Penyesuaian Saldo DISETUJUI (ACC)*\n\n` +
+            `• ID Request: *${requestId}*\n` +
+            `• User: *${outcome.customerDisplayId}*\n` +
+            `• ID Ledger: ${outcome.ledgerId}\n` +
+            `• Saldo: Rp${(outcome.balanceBefore ?? 0).toLocaleString('id-ID')} → *Rp${(outcome.balanceAfter ?? 0).toLocaleString('id-ID')}*\n` +
+            `• Disetujui Oleh: ${admin.name} (OWNER)`,
+          TG_ADMIN_MENU_BUTTONS
+        );
+      } else {
+        if (transport.answerCbQuery) {
+          await transport.answerCbQuery(`❌ Ditolak: ${requestId}`, false);
+        }
+        await transport.reply(
+          `❌ *Penyesuaian Saldo DITOLAK*\n\n` +
+            `• ID Request: *${requestId}*\n` +
+            `• User: *${outcome.customerDisplayId}*\n` +
+            `• Ditolak Oleh: ${admin.name} (OWNER)`,
+          TG_ADMIN_MENU_BUTTONS
+        );
+      }
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : 'Gagal memproses persetujuan saldo';
+      if (transport.answerCbQuery) {
+        await transport.answerCbQuery(formatTelegramStatusAlertText(errMsg), true);
+      } else {
+        await transport.reply(`❌ ${errMsg}`);
+      }
+    }
+    return;
+  }
+
+  // Digiflazz Failed Group Action Buttons (Retry Supplier / Balance Adjustment)
+  if (
+    data.startsWith('GRP_RETRY_') ||
+    data.startsWith('GRP_ADJ_DO_C_') ||
+    data.startsWith('GRP_ADJ_DO_D_') ||
+    data.startsWith('GRP_ADJ_')
+  ) {
+    const resolveAdmin = (): ResolvedAdmin | null =>
+      dryRun
+        ? options?.demoAdmin
+          ? {
+              id: 0,
+              name: 'Demo Admin',
+              role: options.demoAdmin.role,
+              permissions: getEffectivePermissions(options.demoAdmin.role, []),
+              platformUserId: options.demoAdmin.platformUserId,
+            }
+          : null
+        : input.userId
+          ? resolveAdminByPlatform('TELEGRAM', input.userId)
+          : null;
+
+    const admin = resolveAdmin();
+    if (!admin) {
+      const deniedMsg = 'Akses ditolak: akun Telegram Anda tidak terdaftar sebagai admin.';
+      if (transport.answerCbQuery) {
+        await transport.answerCbQuery(deniedMsg, true);
+      } else {
+        await transport.reply(deniedMsg);
+      }
+      return;
+    }
+
+    if (data.startsWith('GRP_RETRY_')) {
+      if (!checkAdminPermission(admin, 'transactions:reconcile')) {
+        const noPerm = 'Akses ditolak: izin transactions:reconcile diperlukan untuk tembak ulang.';
+        if (transport.answerCbQuery) {
+          await transport.answerCbQuery(noPerm, true);
+        } else {
+          await transport.reply(noPerm);
+        }
+        return;
+      }
+
+      const txId = data.replace('GRP_RETRY_', '').trim();
+      const eligibility = checkSupplierRetryEligibility(txId);
+      if (!eligibility.eligible) {
+        if (transport.answerCbQuery) {
+          await transport.answerCbQuery(formatTelegramStatusAlertText(eligibility.reason), true);
+        } else {
+          await transport.reply(`⚠️ Tembak ulang ${txId} ditolak: ${eligibility.reason}`);
+        }
+        return;
+      }
+
+      if (transport.answerCbQuery) {
+        await transport.answerCbQuery('🔁 Menjalankan tembak ulang Digiflazz...', false);
+      }
+      try {
+        const res = await retryFailedSupplierTransaction(txId, {
+          id: `TG:${admin.platformUserId}`,
+          role: admin.role,
+        });
+        await transport.reply(
+          `🔁 *Hasil Tembak Ulang Digiflazz*\n\n` +
+            `• Order ID: *${txId}*\n` +
+            `• Ref Ulang: ${res.retryRefId}\n` +
+            `• Status Digiflazz: *${res.mappedStatus}*\n` +
+            `• Pesan: ${res.supplierMessage}\n` +
+            `• Eksekutor: ${admin.name} (${admin.role})`
+        );
+      } catch (err) {
+        const msg =
+          err instanceof SupplierRetryError
+            ? err.message
+            : err instanceof Error
+              ? err.message
+              : 'Tembak ulang Digiflazz gagal dijalankan';
+        await transport.reply(`❌ Tembak ulang ${txId} gagal: ${msg}`);
+      }
+      return;
+    }
+
+    const canAdjustOrRequest =
+      checkAdminPermission(admin, 'refunds:adjust') ||
+      checkAdminPermission(admin, 'refunds:request') ||
+      checkAdminPermission(admin, 'transactions:reconcile');
+    if (!canAdjustOrRequest) {
+      const noPerm = 'Akses ditolak: izin penyesuaian saldo diperlukan.';
+      if (transport.answerCbQuery) {
+        await transport.answerCbQuery(noPerm, true);
+      } else {
+        await transport.reply(noPerm);
+      }
+      return;
+    }
+
+    if (data.startsWith('GRP_ADJ_DO_C_') || data.startsWith('GRP_ADJ_DO_D_')) {
+      const isCredit = data.startsWith('GRP_ADJ_DO_C_');
+      const txId = data.slice(isCredit ? 'GRP_ADJ_DO_C_'.length : 'GRP_ADJ_DO_D_'.length).trim();
+      const detail = getTransactionDetail(txId);
+      if (!detail) {
+        const notFound = `Transaksi ${txId} tidak ditemukan.`;
+        if (transport.answerCbQuery) await transport.answerCbQuery(notFound, true);
+        else await transport.reply(`❌ ${notFound}`);
+        return;
+      }
+
+      const tx = detail.transaction;
+      try {
+        const submitRes = submitBalanceAdjustment(
+          {
+            customerId: tx.customer_id,
+            transactionId: tx.transaction_id,
+            entryType: isCredit ? 'MANUAL_ADJUSTMENT_CREDIT' : 'MANUAL_ADJUSTMENT_DEBIT',
+            amount: tx.payment_amount,
+            reason: isCredit
+              ? `Penyesuaian kredit manual gagal Digiflazz ${tx.transaction_id}`
+              : `Koreksi debit manual gagal Digiflazz ${tx.transaction_id}`,
+          },
+          {
+            id: `TG:${admin.platformUserId}`,
+            role: admin.role,
+            platform: 'TELEGRAM',
+            telegramUserId: admin.platformUserId,
+          }
+        );
+
+        if (submitRes.autoApproved) {
+          if (transport.answerCbQuery) {
+            await transport.answerCbQuery('✅ Saldo disesuaikan (Auto-ACC Owner)', false);
+          }
+          await transport.reply(
+            `✅ *Penyesuaian Saldo Berhasil (Auto-ACC Owner)*\n\n` +
+              `• Order ID: ${tx.transaction_id}\n` +
+              `• User: *${submitRes.customerDisplayId}*\n` +
+              `• Aksi: ${isCredit ? `+Rp${tx.payment_amount.toLocaleString('id-ID')}` : `-Rp${tx.payment_amount.toLocaleString('id-ID')}`}\n` +
+              `• ID Ledger: ${submitRes.ledgerId}\n` +
+              `• Saldo Terbaru: *Rp${(submitRes.balanceAfter ?? 0).toLocaleString('id-ID')}*`
+          );
+        } else {
+          if (transport.answerCbQuery) {
+            await transport.answerCbQuery('⏳ Permintaan dikirim ke Telegram Owner untuk ACC', false);
+          }
+          await transport.reply(
+            `⏳ *Permintaan Penyesuaian Saldo Dikirim ke Owner*\n\n` +
+              `• ID Request: *${submitRes.requestId}*\n` +
+              `• Order ID: ${tx.transaction_id}\n` +
+              `• User: *${submitRes.customerDisplayId}*\n` +
+              `• Aksi: ${isCredit ? `+Rp${tx.payment_amount.toLocaleString('id-ID')}` : `-Rp${tx.payment_amount.toLocaleString('id-ID')}`}\n` +
+              `• Diajukan Oleh: ${admin.name} (${admin.role})\n\n` +
+              `Owner telah menerima pesan ACC/Tolak di akun Telegram Owner.`
+          );
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Gagal memproses penyesuaian saldo';
+        if (transport.answerCbQuery) {
+          await transport.answerCbQuery(formatTelegramStatusAlertText(msg), true);
+        } else {
+          await transport.reply(`❌ ${msg}`);
+        }
+      }
+      return;
+    }
+
+    // GRP_ADJ_<txId> -> show quick action buttons & manual command hint
+    const txId = data.replace('GRP_ADJ_', '').trim();
+    const detail = getTransactionDetail(txId);
+    if (!detail) {
+      const notFound = `Transaksi ${txId} tidak ditemukan.`;
+      if (transport.answerCbQuery) await transport.answerCbQuery(notFound, true);
+      else await transport.reply(`❌ ${notFound}`);
+      return;
+    }
+    const tx = detail.transaction;
+    const customerBal = getCustomerRefundCreditTotal(tx.customer_id);
+    const displayId = resolveCustomerDisplayId(tx.customer_id, tx.platform);
+    if (transport.answerCbQuery) await transport.answerCbQuery();
+    await transport.reply(
+      `💳 *Penyesuaian Saldo Transaksi Gagal*\n\n` +
+        `• Order ID: *${tx.transaction_id}*\n` +
+        `• User: *${displayId}*\n` +
+        `• Saldo User Saat Ini: *Rp${customerBal.toLocaleString('id-ID')}*\n` +
+        `• Nominal Transaksi: *Rp${tx.payment_amount.toLocaleString('id-ID')}*\n` +
+        `• Status: ${tx.transaction_status} (Digiflazz: ${tx.supplier_status})\n\n` +
+        `Pilih aksi cepat nominal transaksi di bawah, atau gunakan perintah:\n` +
+        `/set_saldo ${displayId.split(' ')[0]} +NOMINAL alasan\n\n` +
+        (admin.role === 'OWNER'
+          ? `_Karena Anda OWNER di Telegram, aksi akan langsung disetujui otomatis._`
+          : `_Permintaan akan dikirim ke akun Telegram OWNER untuk ACC._`),
+      [
+        [
+          {
+            text: `➕ Kredit +Rp${tx.payment_amount.toLocaleString('id-ID')}`,
+            callbackData: `GRP_ADJ_DO_C_${tx.transaction_id}`,
+          },
+          {
+            text: `➖ Debit -Rp${tx.payment_amount.toLocaleString('id-ID')}`,
+            callbackData: `GRP_ADJ_DO_D_${tx.transaction_id}`,
+          },
+        ],
+        [{ text: '🔁 Coba Tembak Ulang', callbackData: `GRP_RETRY_${tx.transaction_id}` }],
+      ]
+    );
+    return;
+  }
+
   if (transport.answerCbQuery) await transport.answerCbQuery();
 }
 
@@ -807,6 +1117,10 @@ export function registerTelegramCallbacks(bot: Telegraf): void {
     // STATUS_* waits for DB lookup alert text, and CONFIRM_ORDER / CANCEL_CONFIRM_ORDER answer right after lock check.
     if (
       !data.startsWith('STATUS_') &&
+      !data.startsWith('BAL_ADJ_ACC_') &&
+      !data.startsWith('BAL_ADJ_REJ_') &&
+      !data.startsWith('GRP_RETRY_') &&
+      !data.startsWith('GRP_ADJ_') &&
       data !== 'CONFIRM_ORDER' &&
       data !== 'CONFIRM_ORDER_BALANCE' &&
       data !== 'CANCEL_CONFIRM_ORDER'

@@ -22,13 +22,16 @@ import { maskDestination } from '../domain/masking';
 import {
   resolveOrCreateCustomer,
   findCustomerByPlatform,
+  getCustomerDisplayMap,
   getCustomerRefundCreditTotal,
+  resolveCustomerDisplayId,
   type CustomerPlatform,
 } from './customer.service';
 import { getGlobalMarginRule, getProductBySkuOrId } from './product.service';
 import { validateAndClaimCouponInTx, previewCouponReadOnly } from './coupon.service';
 import { isMaintenanceMode } from './settings.service';
 import {
+  emitFailedDigiflazzLogToGroups,
   emitTransactionLogToGroups,
   emitSuccessAdminLogToGroups,
   emitTestimonyToGroups,
@@ -577,7 +580,7 @@ export async function createOrder(
     emitTransactionLogToGroups({
       eventKey: 'paid',
       transactionId: createdTx.transaction_id,
-      customerCode: customer.customer_code,
+      customerDisplayId: resolveCustomerDisplayId(customer.id, createdTx.platform),
       productName: createdTx.product_name_snapshot,
       destination: createdTx.destination,
       platform: createdTx.platform,
@@ -662,7 +665,7 @@ export async function createOrder(
   emitTransactionLogToGroups({
     eventKey: 'created',
     transactionId: pendingTx.transaction_id,
-    customerCode: customer.customer_code,
+    customerDisplayId: resolveCustomerDisplayId(customer.id, pendingTx.platform),
     productName: pendingTx.product_name_snapshot,
     destination: pendingTx.destination,
     platform: pendingTx.platform,
@@ -783,7 +786,7 @@ export function handleVerifiedPaymentPaid(
     emitTransactionLogToGroups({
       eventKey: 'paid',
       transactionId,
-      customerCode: cus.customer_code,
+      customerDisplayId: resolveCustomerDisplayId(result.transaction.customer_id, result.transaction.platform),
       productName: result.transaction.product_name_snapshot,
       destination: result.transaction.destination,
       platform: result.transaction.platform,
@@ -973,10 +976,12 @@ function emitSupplierSuccessEffects(
       | { platform_user_id: string; platform_username: string | null }
       | undefined);
 
+  const customerDisplayId = resolveCustomerDisplayId(tx.customer_id, tx.platform);
+
   emitTransactionLogToGroups({
     eventKey: 'success',
     transactionId: tx.transaction_id,
-    customerCode: cusCustomerCode,
+    customerDisplayId,
     productName: tx.product_name_snapshot,
     destination: tx.destination,
     platform: tx.platform,
@@ -989,6 +994,7 @@ function emitSupplierSuccessEffects(
     transactionId: tx.transaction_id,
     platform: tx.platform,
     customerCode: cusCustomerCode,
+    customerDisplayId,
     platformUserId: identity?.platform_user_id ?? null,
     platformUsername: identity?.platform_username ?? null,
     categoryName: productMeta?.category_name ?? null,
@@ -1306,6 +1312,7 @@ export async function processSingleSupplierJob(
       .prepare('SELECT id FROM refunds WHERE transaction_id = ?')
       .get(tx.transaction_id) as { id: number } | undefined;
 
+    let refundStatusText = 'Belum direfund';
     if (existingRefund) {
       // Transaction had already been auto-refunded previously (e.g. before a manual retry that became PENDING then FAILED)
       transitionTransactionStatus(
@@ -1315,13 +1322,32 @@ export async function processSingleSupplierJob(
         'Transaksi kembali gagal setelah tembak ulang; kredit refund internal sebelumnya tetap berlaku',
         { completedAt: finishNow }
       );
+      refundStatusText = 'Sudah direfund sebelumnya (kredit saldo tetap berlaku)';
     } else {
-      processAutomaticRefund(
+      const refRes = processAutomaticRefund(
         tx.transaction_id,
         'DIGIFLAZZ_DEFINITIVE_FAILURE',
         resp.message || 'Transaksi gagal definitif di supplier'
       );
+      refundStatusText = refRes.ok
+        ? `Auto-refund Rp${(refRes.amount ?? tx.payment_amount).toLocaleString('id-ID')} dicatat ke saldo user`
+        : 'Belum direfund (perlu cek manual)';
     }
+
+    emitFailedDigiflazzLogToGroups({
+      eventKey: `poll-${resp.refId || activeRefId}`,
+      transactionId: tx.transaction_id,
+      customerDisplayId: resolveCustomerDisplayId(tx.customer_id, tx.platform),
+      platform: tx.platform,
+      productSku: tx.product_sku_snapshot,
+      productName: tx.product_name_snapshot,
+      destination: tx.destination,
+      paymentAmount: tx.payment_amount,
+      supplierReference: resp.refId || activeRefId,
+      supplierMessage: resp.message || 'Transaksi gagal definitif di Digiflazz',
+      refundStatusText,
+      failedAt: finishNow,
+    });
 
     return { handled: true, status: 'FAILED' };
   }
@@ -1357,7 +1383,7 @@ export async function processSingleSupplierJob(
       emitTransactionLogToGroups({
         eventKey: 'supplier-pending',
         transactionId: tx.transaction_id,
-        customerCode: cus.customer_code,
+        customerDisplayId: resolveCustomerDisplayId(tx.customer_id, tx.platform),
         productName: tx.product_name_snapshot,
         destination: tx.destination,
         platform: tx.platform,
@@ -1660,7 +1686,7 @@ export async function retryFailedSupplierTransaction(
     emitTransactionLogToGroups({
       eventKey: 'supplier-pending',
       transactionId: tx.transaction_id,
-      customerCode: cus.customer_code,
+      customerDisplayId: resolveCustomerDisplayId(tx.customer_id, tx.platform),
       productName: tx.product_name_snapshot,
       destination: tx.destination,
       platform: tx.platform,
@@ -1773,13 +1799,32 @@ export async function retryFailedSupplierTransaction(
     return existingRef;
   }, db);
 
+  let refundStatusText = existingRefund ? 'Sudah direfund sebelumnya' : 'Belum direfund';
   if (!existingRefund) {
-    processAutomaticRefund(
+    const refRes = processAutomaticRefund(
       tx.transaction_id,
       'DIGIFLAZZ_DEFINITIVE_FAILURE',
       failMessage || 'Transaksi gagal definitif saat tembak ulang'
     );
+    refundStatusText = refRes.ok
+      ? `Auto-refund Rp${(refRes.amount ?? tx.payment_amount).toLocaleString('id-ID')} dicatat ke saldo user`
+      : 'Belum direfund';
   }
+
+  emitFailedDigiflazzLogToGroups({
+    eventKey: `retry-${effectiveRefId}`,
+    transactionId: tx.transaction_id,
+    customerDisplayId: resolveCustomerDisplayId(tx.customer_id, tx.platform),
+    platform: tx.platform,
+    productSku: tx.product_sku_snapshot,
+    productName: tx.product_name_snapshot,
+    destination: tx.destination,
+    paymentAmount: tx.payment_amount,
+    supplierReference: effectiveRefId,
+    supplierMessage: failMessage,
+    refundStatusText,
+    failedAt: finishNow,
+  });
 
   const finalTx = db
     .prepare('SELECT * FROM transactions WHERE transaction_id = ?')
@@ -1833,9 +1878,13 @@ export function listTransactions(params: {
     args.push(params.dateTo);
   }
   if (params.search) {
-    where.push('(t.transaction_id LIKE ? OR c.customer_code LIKE ? OR t.gateway_reference LIKE ? OR t.supplier_reference LIKE ? OR t.destination LIKE ?)');
+    where.push(
+      `(t.transaction_id LIKE ? OR c.customer_code LIKE ? OR t.gateway_reference LIKE ? OR t.supplier_reference LIKE ? OR t.destination LIKE ? OR EXISTS (
+        SELECT 1 FROM customer_identities ci WHERE ci.customer_id = c.id AND (ci.platform_user_id LIKE ? OR COALESCE(ci.platform_username, '') LIKE ?)
+      ))`
+    );
     const q = `%${params.search.trim()}%`;
-    args.push(q, q, q, q, q);
+    args.push(q, q, q, q, q, q, q);
   }
 
   const whereSql = where.length > 0 ? `WHERE ${where.join(' AND ')}` : '';
@@ -1860,8 +1909,10 @@ export function listTransactions(params: {
     )
     .all(...args, limit, offset) as Array<TransactionRow & { customer_code: string }>;
 
+  const displayMap = getCustomerDisplayMap(rawItems.map((r) => r.customer_id));
   const items = rawItems.map((row) => ({
     ...row,
+    customer_display_id: displayMap.get(row.customer_id) || `User#${row.customer_id}`,
     destination_masked: maskDestination(row.destination),
   }));
 
@@ -1899,10 +1950,12 @@ export function getTransactionDetail(transactionId: string) {
     .prepare('SELECT * FROM supplier_jobs WHERE transaction_id = ?')
     .get(transactionId);
   const refund = db.prepare('SELECT * FROM refunds WHERE transaction_id = ?').get(transactionId);
+  const customerDisplayId = resolveCustomerDisplayId(tx.customer_id, tx.platform);
 
   return {
     transaction: {
       ...tx,
+      customer_display_id: customerDisplayId,
       destination_masked: maskDestination(tx.destination),
     },
     history,
@@ -2310,7 +2363,7 @@ export async function cancelCustomerTransaction(
   emitTransactionLogToGroups({
     eventKey: 'cancelled',
     transactionId: cancelled.transaction_id,
-    customerCode: resolved.customer.customer_code,
+    customerDisplayId: resolveCustomerDisplayId(resolved.customer.id, cancelled.platform),
     productName: cancelled.product_name_snapshot,
     destination: cancelled.destination,
     platform: cancelled.platform,
@@ -2674,6 +2727,7 @@ export async function applyDigiflazzWebhookUpdate(
   }
 
   if (outcome.kind === 'FAILED') {
+    let refundStatusText = outcome.existingRefund ? 'Sudah direfund sebelumnya' : 'Belum direfund';
     if (outcome.existingRefund) {
       transitionTransactionStatus(
         outcome.tx.transaction_id,
@@ -2683,12 +2737,31 @@ export async function applyDigiflazzWebhookUpdate(
         { completedAt: nowIso }
       );
     } else {
-      processAutomaticRefund(
+      const refRes = processAutomaticRefund(
         outcome.tx.transaction_id,
         'DIGIFLAZZ_WEBHOOK_FAILURE',
         payload.message || 'Transaksi gagal definitif di supplier (webhook)'
       );
+      refundStatusText = refRes.ok
+        ? `Auto-refund Rp${(refRes.amount ?? outcome.tx.payment_amount).toLocaleString('id-ID')} dicatat ke saldo user`
+        : 'Belum direfund (perlu cek manual)';
     }
+
+    emitFailedDigiflazzLogToGroups({
+      eventKey: `webhook-${refId}`,
+      transactionId: outcome.tx.transaction_id,
+      customerDisplayId: resolveCustomerDisplayId(outcome.tx.customer_id, outcome.tx.platform),
+      platform: outcome.tx.platform,
+      productSku: outcome.tx.product_sku_snapshot,
+      productName: outcome.tx.product_name_snapshot,
+      destination: outcome.tx.destination,
+      paymentAmount: outcome.tx.payment_amount,
+      supplierReference: refId,
+      supplierMessage: payload.message || 'Transaksi gagal definitif (webhook)',
+      refundStatusText,
+      failedAt: nowIso,
+    });
+
     const finalTx = db
       .prepare('SELECT transaction_status FROM transactions WHERE transaction_id = ?')
       .get(outcome.tx.transaction_id) as { transaction_status: string } | undefined;
@@ -2705,7 +2778,7 @@ export async function applyDigiflazzWebhookUpdate(
       emitTransactionLogToGroups({
         eventKey: 'supplier-pending',
         transactionId: outcome.tx.transaction_id,
-        customerCode: outcome.cusCode,
+        customerDisplayId: resolveCustomerDisplayId(outcome.tx.customer_id, outcome.tx.platform),
         productName: outcome.tx.product_name_snapshot,
         destination: outcome.tx.destination,
         platform: outcome.tx.platform,

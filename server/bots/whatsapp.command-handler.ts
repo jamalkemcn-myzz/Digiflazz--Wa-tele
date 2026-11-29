@@ -1503,7 +1503,7 @@ export async function handleWhatsappCommand(
       await sock.sendMessage(jid, {
         text:
           `*Detail Transaksi ${t.transaction_id}*\n` +
-          `Pelanggan: ${t.customer_code}\n` +
+          `Pelanggan: ${t.customer_display_id}\n` +
           `Produk: ${t.product_name_snapshot} (${t.product_sku_snapshot})\n` +
           `Tujuan: ${t.destination_masked}\n` +
           `Nominal: Rp${t.payment_amount.toLocaleString('id-ID')} (unik: ${t.unique_code})\n` +
@@ -2075,7 +2075,7 @@ export async function handleWhatsappCommand(
     });
     await sock.sendMessage(jid, {
       text: verify.ok
-        ? `Yeay! Akun WhatsApp Kakak berhasil dihubungkan dengan akun ${verify.customerCode}. Riwayat transaksi kini tergabung.`
+        ? `Yeay! Akun WhatsApp Kakak berhasil dihubungkan dengan akun ${verify.linkedDisplayId || '-'}. Riwayat transaksi kini tergabung.`
         : verify.errorMessage || 'Maaf Kak, gagal menghubungkan akun.',
       quickReplies: [[{ text: '🏠 Menu Utama', replyText: '!menu' }]],
     });

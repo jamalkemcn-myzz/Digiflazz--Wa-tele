@@ -183,7 +183,10 @@ class TelegramService {
       registerNotificationSender('TELEGRAM', async ({ recipientId, payload }) => {
         if (!this.bot || this.state !== 'CONNECTED') return false;
         const text = typeof payload.text === 'string' ? payload.text : JSON.stringify(payload);
-        return sendTelegramText(this.bot, recipientId, text);
+        const buttons = Array.isArray(payload.buttons)
+          ? (payload.buttons as Array<Array<{ text: string; callbackData?: string; url?: string }>>)
+          : undefined;
+        return sendTelegramText(this.bot, recipientId, text, buttons);
       });
 
       registerQrMessageDeleter('TELEGRAM', async ({ chatId, messageId }) => {

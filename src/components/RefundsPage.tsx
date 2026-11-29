@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { api } from '../api/client';
-import type { RefundItem, RefundLedgerItem } from '../types/admin';
+import type { BalanceAdjustmentRequestItem, RefundItem, RefundLedgerItem } from '../types/admin';
 
 function formatRp(n: number) {
   return `Rp${n.toLocaleString('id-ID')}`;
@@ -9,7 +9,8 @@ function formatRp(n: number) {
 export function RefundsPage({ permissions }: { permissions: string[] }) {
   const [refunds, setRefunds] = useState<RefundItem[]>([]);
   const [ledger, setLedger] = useState<RefundLedgerItem[]>([]);
-  const [customers, setCustomers] = useState<Array<{ id: number; customer_code: string }>>([]);
+  const [requests, setRequests] = useState<BalanceAdjustmentRequestItem[]>([]);
+  const [customers, setCustomers] = useState<Array<{ id: number; customer_code: string; display_user_id?: string }>>([]);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
@@ -28,6 +29,7 @@ export function RefundsPage({ permissions }: { permissions: string[] }) {
       const [refRes, cusRes] = await Promise.all([api.getRefunds(1), api.getCustomers()]);
       setRefunds(refRes.data.refunds.items);
       setLedger(refRes.data.ledger.items);
+      setRequests(refRes.data.requests?.items || []);
       setCustomers(cusRes.data);
     } catch (err) {
       setMessage({ type: 'err', text: err instanceof Error ? err.message : 'Gagal memuat data refund' });
@@ -62,7 +64,7 @@ export function RefundsPage({ permissions }: { permissions: string[] }) {
       setAdjForm({ ...adjForm, transactionId: '', amount: '', reason: '' });
       setMessage({
         type: 'ok',
-        text: `Entri ledger ${res.data.ledgerId} dicatat. Kredit sebelum: ${formatRp(res.data.balanceBefore)}, sesudah: ${formatRp(res.data.balanceAfter)}.`,
+        text: `Permintaan penyesuaian saldo ${res.data.requestId} untuk ${res.data.customerDisplayId} telah dikirim ke akun Telegram Owner untuk persetujuan (ACC).`,
       });
       await load();
     } catch (err) {
@@ -93,12 +95,17 @@ export function RefundsPage({ permissions }: { permissions: string[] }) {
         </div>
       )}
 
-      {permissions.includes('refunds:adjust') && (
+      {(permissions.includes('refunds:adjust') || permissions.includes('refunds:request')) && (
         <form onSubmit={handleAdjust} className="bg-[#131c2e] border border-[#1f2b42] rounded-lg p-5 space-y-4">
-          <h3 className="text-sm font-semibold text-slate-100">Penyesuaian Manual Ledger Refund (Khusus Owner)</h3>
+          <div>
+            <h3 className="text-sm font-semibold text-slate-100">Ajukan Penyesuaian Saldo User</h3>
+            <p className="text-xs text-slate-400 mt-0.5">
+              Setiap pengajuan penyesuaian saldo dari Dashboard wajib disetujui (ACC) oleh Owner melalui bot Telegram Owner.
+            </p>
+          </div>
           <div className="grid grid-cols-1 md:grid-cols-5 gap-3">
             <div>
-              <label htmlFor="adj-cus" className="block text-xs font-medium text-slate-400 mb-1">Pelanggan</label>
+              <label htmlFor="adj-cus" className="block text-xs font-medium text-slate-400 mb-1">Pelanggan (No WA / ID TG)</label>
               <select
                 id="adj-cus"
                 value={adjForm.customerId}
@@ -107,7 +114,7 @@ export function RefundsPage({ permissions }: { permissions: string[] }) {
               >
                 <option value="">Pilih pelanggan</option>
                 {customers.map((c) => (
-                  <option key={c.id} value={c.id}>{c.customer_code}</option>
+                  <option key={c.id} value={c.id}>{c.display_user_id || `User#${c.id}`}</option>
                 ))}
               </select>
             </div>
@@ -163,11 +170,73 @@ export function RefundsPage({ permissions }: { permissions: string[] }) {
               disabled={busy}
               className="px-4 py-2 text-sm font-semibold text-white bg-[#1668ff] rounded-lg hover:bg-[#2574ff] disabled:opacity-50 cursor-pointer"
             >
-              Catat Penyesuaian Ledger
+              {busy ? 'Mengirim ke Telegram Owner...' : 'Ajukan ke Telegram Owner'}
             </button>
           </div>
         </form>
       )}
+
+      {/* Permintaan Penyesuaian Saldo (ACC Owner Telegram) */}
+      <div className="bg-[#131c2e] border border-[#1f2b42] rounded-lg overflow-hidden">
+        <div className="px-5 py-3.5 border-b border-[#1f2b42]">
+          <h3 className="text-sm font-semibold text-slate-100">Permintaan Penyesuaian Saldo (ACC Owner Telegram)</h3>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full text-left border-collapse">
+            <thead>
+              <tr className="border-b border-[#1f2b42] bg-[#0f1727] text-xs font-semibold text-slate-400">
+                <th className="py-2.5 px-4">ID Request</th>
+                <th className="py-2.5 px-4">User</th>
+                <th className="py-2.5 px-4">Aksi &amp; Nominal</th>
+                <th className="py-2.5 px-4">Pengaju</th>
+                <th className="py-2.5 px-4">Status ACC</th>
+                <th className="py-2.5 px-4">Alasan / Catatan</th>
+                <th className="py-2.5 px-4">Waktu</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#1e293d] text-sm">
+              {requests.length === 0 ? (
+                <tr><td colSpan={7} className="py-8 text-center text-slate-400">Belum ada permintaan penyesuaian saldo.</td></tr>
+              ) : (
+                requests.map((req) => (
+                  <tr key={req.request_id} className="hover:bg-[#19243b]">
+                    <td className="py-2.5 px-4 font-mono text-xs font-semibold text-[#4b8bff]">{req.request_id}</td>
+                    <td className="py-2.5 px-4 font-mono text-xs text-slate-200">{req.customer_display_id || `User#${req.customer_id}`}</td>
+                    <td className="py-2.5 px-4 font-mono text-xs font-semibold tabular-nums">
+                      <span className={req.entry_type === 'MANUAL_ADJUSTMENT_CREDIT' ? 'text-emerald-400' : 'text-red-400'}>
+                        {req.entry_type === 'MANUAL_ADJUSTMENT_CREDIT' ? '+' : '-'}{formatRp(req.amount)}
+                      </span>
+                    </td>
+                    <td className="py-2.5 px-4 text-xs text-slate-300">
+                      {req.requested_by_actor} <span className="text-slate-500">({req.requested_platform})</span>
+                    </td>
+                    <td className="py-2.5 px-4 font-mono text-xs font-semibold">
+                      <span
+                        className={
+                          req.status === 'APPROVED'
+                            ? 'text-emerald-400'
+                            : req.status === 'REJECTED'
+                              ? 'text-red-400'
+                              : 'text-amber-400'
+                        }
+                      >
+                        {req.status}
+                      </span>
+                    </td>
+                    <td className="py-2.5 px-4 text-xs text-slate-400">
+                      <div>{req.reason}</div>
+                      {req.decision_note && <div className="text-[11px] text-slate-500">{req.decision_note}</div>}
+                    </td>
+                    <td className="py-2.5 px-4 font-mono text-xs text-slate-400 tabular-nums">
+                      {new Date(req.created_at).toLocaleString('id-ID')}
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
 
       {/* Refund Table */}
       <div className="bg-[#131c2e] border border-[#1f2b42] rounded-lg overflow-hidden">
@@ -195,7 +264,7 @@ export function RefundsPage({ permissions }: { permissions: string[] }) {
                 refunds.map((r) => (
                   <tr key={r.id} className="hover:bg-[#19243b]">
                     <td className="py-3 px-4 font-mono text-xs font-semibold text-[#4b8bff]">{r.transaction_id}</td>
-                    <td className="py-3 px-4 font-mono text-xs text-slate-300">{r.customer_code}</td>
+                    <td className="py-3 px-4 font-mono text-xs text-slate-300">{r.customer_display_id || `User#${r.customer_id}`}</td>
                     <td className="py-3 px-4 text-slate-100">{r.product_name_snapshot}</td>
                     <td className="py-3 px-4 text-right font-mono font-semibold tabular-nums text-emerald-400">
                       {formatRp(r.amount)}
@@ -237,7 +306,7 @@ export function RefundsPage({ permissions }: { permissions: string[] }) {
                 ledger.map((l) => (
                   <tr key={l.ledger_id} className="hover:bg-[#19243b]">
                     <td className="py-2.5 px-4 font-mono text-xs font-semibold text-[#4b8bff]">{l.ledger_id}</td>
-                    <td className="py-2.5 px-4 font-mono text-xs text-slate-300">{l.customer_code}</td>
+                    <td className="py-2.5 px-4 font-mono text-xs text-slate-300">{l.customer_display_id || `User#${l.customer_id}`}</td>
                     <td className="py-2.5 px-4 font-mono text-xs text-slate-200">{l.entry_type}</td>
                     <td className="py-2.5 px-4 text-right font-mono tabular-nums font-semibold text-slate-100">
                       {formatRp(l.amount)}

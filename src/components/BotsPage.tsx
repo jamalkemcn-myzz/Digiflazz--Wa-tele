@@ -248,12 +248,12 @@ export function BotsPage({ permissions }: { permissions: string[] }) {
       {status?.logChannels && (
         <div className="bg-[#131c2e] border border-[#1f2b42] rounded-lg p-6 space-y-4">
           <div>
-            <h3 className="text-base font-bold text-slate-100">Routing 4 Grup &amp; Channel Log Otomatis</h3>
+            <h3 className="text-base font-bold text-slate-100">Routing 5 Grup &amp; Channel Log Otomatis</h3>
             <p className="text-xs text-slate-400 mt-0.5">
-              Grup admin sukses menampilkan seluruh data tanpa sensor; grup/channel testimoni member hanya menerima transaksi sukses dengan data disensor.
+              Grup admin sukses &amp; gagal Digiflazz menampilkan detail penuh; grup/channel testimoni member hanya menerima transaksi sukses dengan data disensor.
             </p>
           </div>
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-3 text-xs">
             {[
               {
                 title: '1. Event Layanan Admin',
@@ -286,6 +286,14 @@ export function BotsPage({ permissions }: { permissions: string[] }) {
                 tgKey: 'TELEGRAM_TESTIMONY_CHAT_ID',
                 waReady: status.logChannels.whatsapp?.testimony,
                 tgReady: status.logChannels.telegram?.testimony,
+              },
+              {
+                title: '5. Transaksi Gagal Digiflazz',
+                desc: 'Khusus FAILED Digiflazz + tombol Tembak Ulang & Penyesuaian Saldo (Telegram)',
+                waKey: 'WHATSAPP_FAILED_LOG_GROUP',
+                tgKey: 'TELEGRAM_FAILED_LOG_CHAT_ID',
+                waReady: status.logChannels.whatsapp?.failedLog,
+                tgReady: status.logChannels.telegram?.failedLog,
               },
             ].map((ch) => (
               <div key={ch.title} className="p-3.5 rounded-lg bg-[#0f1727] border border-[#1f2b42] space-y-2">

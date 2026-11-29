@@ -6,6 +6,7 @@ import {
   type CouponScopeType,
 } from '../domain/coupon';
 import { recordAuditLog } from './audit.service';
+import { getCustomerDisplayMap } from './customer.service';
 
 interface CouponDbRow {
   id: number;
@@ -54,27 +55,34 @@ export function listCoupons() {
 
 export function listCouponUsages(couponId?: number, limit = 50) {
   const db = getDb();
-  if (couponId) {
-    return db
-      .prepare(
-        `SELECT cu.*, c.code, cus.customer_code
-         FROM coupon_usages cu
-         JOIN coupons c ON c.id = cu.coupon_id
-         JOIN customers cus ON cus.id = cu.customer_id
-         WHERE cu.coupon_id = ?
-         ORDER BY cu.id DESC LIMIT ?`
-      )
-      .all(couponId, limit);
-  }
-  return db
-    .prepare(
-      `SELECT cu.*, c.code, cus.customer_code
-       FROM coupon_usages cu
-       JOIN coupons c ON c.id = cu.coupon_id
-       JOIN customers cus ON cus.id = cu.customer_id
-       ORDER BY cu.id DESC LIMIT ?`
-    )
-    .all(limit);
+  const rows = (
+    couponId
+      ? db
+          .prepare(
+            `SELECT cu.*, c.code, cus.customer_code
+             FROM coupon_usages cu
+             JOIN coupons c ON c.id = cu.coupon_id
+             JOIN customers cus ON cus.id = cu.customer_id
+             WHERE cu.coupon_id = ?
+             ORDER BY cu.id DESC LIMIT ?`
+          )
+          .all(couponId, limit)
+      : db
+          .prepare(
+            `SELECT cu.*, c.code, cus.customer_code
+             FROM coupon_usages cu
+             JOIN coupons c ON c.id = cu.coupon_id
+             JOIN customers cus ON cus.id = cu.customer_id
+             ORDER BY cu.id DESC LIMIT ?`
+          )
+          .all(limit)
+  ) as Array<{ customer_id: number; [key: string]: unknown }>;
+
+  const displayMap = getCustomerDisplayMap(rows.map((r) => r.customer_id));
+  return rows.map((r) => ({
+    ...r,
+    customer_display_id: displayMap.get(r.customer_id) || `User#${r.customer_id}`,
+  }));
 }
 
 export function createCoupon(

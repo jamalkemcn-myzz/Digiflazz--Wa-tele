@@ -77,6 +77,17 @@ export async function logoutSession(): Promise<void> {
 
 export const api = {
   getOverview: () => requestJson<{ ok: true; data: any }>('/api/admin/overview'),
+  getDigiflazzBalance: () =>
+    requestJson<{
+      ok: true;
+      data: {
+        configured: boolean;
+        ok: boolean;
+        balance?: number | null;
+        errorMessage?: string | null;
+        checkedAt: string;
+      };
+    }>('/api/admin/digiflazz/balance'),
 
   getTransactions: (params: Record<string, string | number | undefined>) => {
     const qs = new URLSearchParams();

@@ -115,6 +115,75 @@ export function getCustomerIdentities(customerId: number): CustomerIdentityRow[]
     .all(customerId) as CustomerIdentityRow[];
 }
 
+function formatSinglePlatformId(platform: string, rawId: string): string {
+  if (platform === 'WHATSAPP') {
+    try {
+      return extractWhatsappPhoneFromJid(rawId);
+    } catch {
+      return rawId.trim();
+    }
+  }
+  return rawId.trim();
+}
+
+export function formatIdentitiesDisplayId(
+  identities: Array<{ platform: string; platform_user_id: string }>,
+  preferredPlatform?: string | null,
+  customerIdFallback?: number
+): string {
+  if (preferredPlatform) {
+    const preferred = identities.find((i) => i.platform === preferredPlatform);
+    if (preferred) {
+      return formatSinglePlatformId(preferred.platform, preferred.platform_user_id);
+    }
+  }
+  const wa = identities.find((i) => i.platform === 'WHATSAPP');
+  const tg = identities.find((i) => i.platform === 'TELEGRAM');
+  if (wa && tg) {
+    return `${formatSinglePlatformId('WHATSAPP', wa.platform_user_id)} / TG:${formatSinglePlatformId('TELEGRAM', tg.platform_user_id)}`;
+  }
+  if (wa) return formatSinglePlatformId('WHATSAPP', wa.platform_user_id);
+  if (tg) return formatSinglePlatformId('TELEGRAM', tg.platform_user_id);
+  const first = identities[0];
+  if (first) return formatSinglePlatformId(first.platform, first.platform_user_id);
+  return customerIdFallback ? `User#${customerIdFallback}` : 'User';
+}
+
+export function resolveCustomerDisplayId(
+  customerId: number,
+  preferredPlatform?: string | null
+): string {
+  const identities = getCustomerIdentities(customerId);
+  return formatIdentitiesDisplayId(identities, preferredPlatform, customerId);
+}
+
+export function getCustomerDisplayMap(customerIds: number[]): Map<number, string> {
+  const result = new Map<number, string>();
+  const uniqueIds = Array.from(new Set(customerIds.filter((id) => Number.isFinite(id) && id > 0)));
+  if (uniqueIds.length === 0) return result;
+  const db = getDb();
+  const placeholders = uniqueIds.map(() => '?').join(',');
+  const rows = db
+    .prepare(
+      `SELECT customer_id, platform, platform_user_id
+       FROM customer_identities
+       WHERE customer_id IN (${placeholders})
+       ORDER BY id ASC`
+    )
+    .all(...uniqueIds) as Array<{ customer_id: number; platform: string; platform_user_id: string }>;
+
+  const grouped = new Map<number, Array<{ platform: string; platform_user_id: string }>>();
+  for (const row of rows) {
+    const arr = grouped.get(row.customer_id) ?? [];
+    arr.push(row);
+    grouped.set(row.customer_id, arr);
+  }
+  for (const id of uniqueIds) {
+    result.set(id, formatIdentitiesDisplayId(grouped.get(id) ?? [], null, id));
+  }
+  return result;
+}
+
 export function findCustomerByIdentifier(query: string): {
   customer: CustomerRow;
   identities: CustomerIdentityRow[];
@@ -243,7 +312,7 @@ export function verifyAndLinkAccount(params: {
   targetPlatformUserId: string;
   targetPlatformUsername?: string | null;
   rawCode: string;
-}): { ok: boolean; customerCode?: string; errorMessage?: string } {
+}): { ok: boolean; customerCode?: string; linkedDisplayId?: string; errorMessage?: string } {
   const cleanedCode = params.rawCode.trim().toUpperCase();
   if (!cleanedCode || cleanedCode.length < 6) {
     return { ok: false, errorMessage: 'Format kode penghubung tidak valid' };
@@ -361,7 +430,15 @@ export function verifyAndLinkAccount(params: {
         now
       );
 
-    return { ok: true, customerCode: customer.customer_code };
+    const linkedIdentities = txDb
+      .prepare('SELECT platform, platform_user_id FROM customer_identities WHERE customer_id = ? ORDER BY id ASC')
+      .all(codeRow.customer_id) as Array<{ platform: string; platform_user_id: string }>;
+    const sourceIdentity = linkedIdentities.find((i) => i.platform !== params.targetPlatform);
+    const linkedDisplayId = sourceIdentity
+      ? formatSinglePlatformId(sourceIdentity.platform, sourceIdentity.platform_user_id)
+      : formatIdentitiesDisplayId(linkedIdentities, null, codeRow.customer_id);
+
+    return { ok: true, customerCode: customer.customer_code, linkedDisplayId };
   });
 }
 
@@ -504,10 +581,14 @@ export function listCustomersDetailed(params: { page?: number; limit?: number; s
      ORDER BY id ASC`
   );
 
-  const items = customers.map((cus) => ({
-    ...cus,
-    identities: identityStmt.all(cus.id) as CustomerIdentityRow[],
-  }));
+  const items = customers.map((cus) => {
+    const identities = identityStmt.all(cus.id) as CustomerIdentityRow[];
+    return {
+      ...cus,
+      display_user_id: formatIdentitiesDisplayId(identities, null, cus.id),
+      identities,
+    };
+  });
 
   return {
     items,
@@ -610,7 +691,7 @@ export function getCustomerProfileSummary(params: {
 
   return {
     customerId: resolved.customer.id,
-    userId: platformUserDisplayId || fallbackId || resolved.customer.customer_code,
+    userId: platformUserDisplayId || fallbackId || `User#${resolved.customer.id}`,
     username: resolvedUsername,
     joinedAt: resolved.customer.created_at,
     balance,

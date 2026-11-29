@@ -194,9 +194,28 @@ async function uploadPhotoResilient(
   return msg.message_id;
 }
 
-export async function sendTelegramText(bot: Telegraf, chatId: string, text: string): Promise<boolean> {
+export async function sendTelegramText(
+  bot: Telegraf,
+  chatId: string,
+  text: string,
+  buttons?: Array<Array<{ text: string; callbackData?: string; url?: string }>>
+): Promise<boolean> {
   try {
-    await bot.telegram.sendMessage(chatId, text);
+    const extra =
+      buttons && buttons.length > 0
+        ? {
+            reply_markup: {
+              inline_keyboard: buttons.map((row) =>
+                row.map((btn) =>
+                  btn.url
+                    ? { text: btn.text, url: btn.url }
+                    : { text: btn.text, callback_data: btn.callbackData || btn.text }
+                )
+              ),
+            },
+          }
+        : undefined;
+    await bot.telegram.sendMessage(chatId, text, extra);
     return true;
   } catch (err) {
     logger.warn('Telegram sendMessage failed', {

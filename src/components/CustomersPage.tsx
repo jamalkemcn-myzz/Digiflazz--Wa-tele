@@ -74,7 +74,7 @@ export function CustomersPage() {
                 setSearch(e.target.value);
                 setPage(1);
               }}
-              placeholder="Cari kode pelanggan, ID Telegram, no WA, username..."
+              placeholder="Cari nomor WA, ID Telegram, username..."
               className="w-full pl-9 pr-3 py-2 text-sm bg-[#0d1422] border border-[#28354e] text-slate-100 placeholder:text-slate-500 rounded-lg"
             />
           </div>
@@ -88,7 +88,7 @@ export function CustomersPage() {
           <table className="w-full text-left border-collapse">
             <thead>
               <tr className="border-b border-[#1f2b42] bg-[#0f1727] text-xs font-semibold text-slate-400">
-                <th className="py-2.5 px-4">Kode Pelanggan</th>
+                <th className="py-2.5 px-4">ID User</th>
                 <th className="py-2.5 px-4">Identitas Platform</th>
                 <th className="py-2.5 px-4 text-right">Total Transaksi</th>
                 <th className="py-2.5 px-4 text-right">Total Belanja Sukses</th>
@@ -114,7 +114,7 @@ export function CustomersPage() {
                 users.map((u) => (
                   <tr key={u.id} className="hover:bg-[#19243b]">
                     <td className="py-3 px-4 font-mono text-xs font-semibold text-[#4b8bff] whitespace-nowrap">
-                      {u.customer_code}
+                      {u.display_user_id || `User#${u.id}`}
                     </td>
                     <td className="py-3 px-4">
                       {u.identities.length === 0 ? (

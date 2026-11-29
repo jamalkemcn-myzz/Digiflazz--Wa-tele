@@ -2,6 +2,7 @@ import { Router, type Request, type Response } from 'express';
 import { getDb } from '../../database/connection';
 import { config, getSafeConfigSummary, getDigiflazzEnvDiagnostic } from '../../config/env';
 import { requireDashboardAuth, requirePermission } from '../middleware/auth';
+import { hasPermission } from '../../domain/rbac';
 import { adminRateLimiter } from '../middleware/rate-limit';
 import {
   getOverviewMetrics,
@@ -22,7 +23,7 @@ import {
   deleteProductSafely,
   getGlobalMarginRule,
 } from '../../services/product.service';
-import { listCustomersDetailed } from '../../services/customer.service';
+import { listCustomersDetailed, getCustomerDisplayMap } from '../../services/customer.service';
 import {
   setGlobalMargin,
   setCategoryMargin,
@@ -39,7 +40,8 @@ import {
 import {
   listRefunds,
   listRefundLedger,
-  applyManualRefundOrAdjustment,
+  listBalanceAdjustmentRequests,
+  submitBalanceAdjustment,
   checkTransactionRefundEligibility,
 } from '../../services/refund.service';
 import {
@@ -94,6 +96,42 @@ adminRouter.get('/overview', requirePermission('overview:read'), (_req: Request,
         notifications: getNotificationQueueStats(),
       },
       config: getSafeConfigSummary(),
+    },
+  });
+});
+
+adminRouter.get('/digiflazz/balance', requirePermission('overview:read'), async (req: Request, res: Response) => {
+  const configured = digiflazzService.isConfigured();
+  if (!configured) {
+    res.json({
+      ok: true,
+      data: {
+        configured: false,
+        ok: false,
+        checkedAt: new Date().toISOString(),
+        errorMessage: 'Kredensial Digiflazz belum dikonfigurasi pada server (.env).',
+      },
+    });
+    return;
+  }
+
+  const bal = await digiflazzService.checkBalance();
+  recordAuditLog({
+    actorId: req.admin!.username,
+    actorRole: req.admin!.role,
+    action: 'DIGIFLAZZ_BALANCE_CHECKED',
+    targetType: 'DIGIFLAZZ',
+    details: { ok: bal.ok, source: 'DASHBOARD' },
+  });
+
+  res.json({
+    ok: true,
+    data: {
+      configured: true,
+      ok: bal.ok,
+      balance: bal.balance ?? null,
+      errorMessage: bal.errorMessage ?? null,
+      checkedAt: new Date().toISOString(),
     },
   });
 });
@@ -457,6 +495,7 @@ adminRouter.get('/refunds', requirePermission('refunds:read'), (req: Request, re
     data: {
       refunds: listRefunds(page, 25),
       ledger: listRefundLedger(page, 30),
+      requests: listBalanceAdjustmentRequests(page, 25),
     },
   });
 });
@@ -465,8 +504,15 @@ adminRouter.get('/customers', requirePermission('refunds:read'), (_req: Request,
   const db = getDb();
   const customers = db
     .prepare('SELECT id, customer_code, status, created_at FROM customers ORDER BY id DESC LIMIT 100')
-    .all();
-  res.json({ ok: true, data: customers });
+    .all() as Array<{ id: number; customer_code: string; status: string; created_at: string }>;
+  const displayMap = getCustomerDisplayMap(customers.map((c) => c.id));
+  res.json({
+    ok: true,
+    data: customers.map((c) => ({
+      ...c,
+      display_user_id: displayMap.get(c.id) || `User#${c.id}`,
+    })),
+  });
 });
 
 adminRouter.get('/users', requirePermission('overview:read'), (req: Request, res: Response) => {
@@ -478,9 +524,25 @@ adminRouter.get('/users', requirePermission('overview:read'), (req: Request, res
   res.json({ ok: true, data });
 });
 
-adminRouter.post('/refunds/adjust', requirePermission('refunds:adjust'), (req: Request, res: Response, next) => {
+adminRouter.post('/refunds/adjust', (req: Request, res: Response, next) => {
   try {
-    const result = applyManualRefundOrAdjustment(
+    const canAdjust =
+      hasPermission(req.admin!.role, req.admin!.permissions, 'refunds:adjust') ||
+      hasPermission(req.admin!.role, req.admin!.permissions, 'refunds:request');
+    if (!canAdjust) {
+      recordAuditLog({
+        actorId: req.admin!.username,
+        actorRole: req.admin!.role,
+        action: 'PERMISSION_DENIED',
+        targetType: 'API',
+        targetId: req.originalUrl,
+        details: { requiredPermission: 'refunds:request' },
+      });
+      res.status(403).json({ ok: false, error: 'Akses ditolak: membutuhkan izin penyesuaian saldo' });
+      return;
+    }
+
+    const result = submitBalanceAdjustment(
       {
         customerId: Number(req.body.customerId),
         transactionId: req.body.transactionId || null,
@@ -488,7 +550,7 @@ adminRouter.post('/refunds/adjust', requirePermission('refunds:adjust'), (req: R
         amount: Number(req.body.amount),
         reason: String(req.body.reason || ''),
       },
-      { id: req.admin!.username, role: req.admin!.role }
+      { id: req.admin!.username, role: req.admin!.role, platform: 'DASHBOARD' }
     );
     res.status(201).json({ ok: true, data: result });
   } catch (err) {

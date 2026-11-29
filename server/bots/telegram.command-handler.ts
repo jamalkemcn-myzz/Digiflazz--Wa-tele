@@ -1879,7 +1879,7 @@ export async function dispatchTelegramCommand(
 
     await transport.reply(
       verify.ok
-        ? `Yeay! Akun Telegram Kakak berhasil dihubungkan ke akun ${verify.customerCode}.`
+        ? `Yeay! Akun Telegram Kakak berhasil dihubungkan ke akun ${verify.linkedDisplayId || '-'}.`
         : verify.errorMessage || 'Maaf Kak, gagal menghubungkan akun.',
       [[{ text: '🏠 Menu Utama', callbackData: 'MAIN_MENU' }]]
     );
@@ -2000,7 +2000,7 @@ export async function dispatchTelegramCommand(
     const t = detail.transaction;
     await transport.reply(
       `Detail ${t.transaction_id}\n` +
-        `Pelanggan: ${t.customer_code}\n` +
+        `Pelanggan: ${t.customer_display_id}\n` +
         `Produk: ${t.product_name_snapshot} (${t.product_sku_snapshot})\n` +
         `Tujuan: ${t.destination_masked}\n` +
         `Nominal: Rp${t.payment_amount.toLocaleString('id-ID')}\n` +
@@ -2123,6 +2123,8 @@ export function registerTelegramCommands(bot: Telegraf): void {
       'hubungkan',
       'unlink',
       'admin',
+      'saldo_digiflazz',
+      'cek_saldo_digiflazz',
       'konfigurasi',
       'set_deskripsi',
       'refresh_harga',

@@ -602,6 +602,34 @@ const MIGRATIONS: Migration[] = [
       }
     },
   },
+  {
+    id: '007',
+    name: 'add_balance_adjustment_requests',
+    up: (db) => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS balance_adjustment_requests (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          request_id TEXT NOT NULL UNIQUE,
+          customer_id INTEGER NOT NULL REFERENCES customers(id) ON DELETE RESTRICT,
+          transaction_id TEXT REFERENCES transactions(transaction_id) ON DELETE SET NULL,
+          entry_type TEXT NOT NULL CHECK(entry_type IN ('MANUAL_ADJUSTMENT_CREDIT', 'MANUAL_ADJUSTMENT_DEBIT')),
+          amount INTEGER NOT NULL CHECK(amount > 0),
+          reason TEXT NOT NULL,
+          requested_by_actor TEXT NOT NULL,
+          requested_by_role TEXT NOT NULL,
+          requested_platform TEXT NOT NULL CHECK(requested_platform IN ('DASHBOARD', 'TELEGRAM', 'WHATSAPP', 'SYSTEM')),
+          status TEXT NOT NULL DEFAULT 'PENDING' CHECK(status IN ('PENDING', 'APPROVED', 'REJECTED')),
+          approved_by TEXT,
+          decision_note TEXT,
+          ledger_id TEXT,
+          created_at TEXT NOT NULL,
+          decided_at TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_bal_adj_req_status ON balance_adjustment_requests(status, created_at);
+        CREATE INDEX IF NOT EXISTS idx_bal_adj_req_cus ON balance_adjustment_requests(customer_id);
+      `);
+    },
+  },
 ];
 
 export function runMigrations(customDb?: Database.Database): void {
@@ -659,6 +687,7 @@ export function verifyDatabaseIntegrity(customDb?: Database.Database): boolean {
     'coupon_usages',
     'refund_ledger',
     'refunds',
+    'balance_adjustment_requests',
     'settings',
     'audit_logs',
     'notification_jobs',

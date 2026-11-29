@@ -4016,6 +4016,514 @@ test('Digiflazz Webhook (/api/webhooks/digiflazz): X-Hub-Signature HMAC-SHA1 ver
   }
 });
 
+test('Admin Digiflazz Balance Menu, Owner Telegram ACC for Balance Adjustments, Failed Digiflazz Group Buttons, and Hidden CUS- Display Codes', async () => {
+  const { config } = await import('../config/env');
+  const { digiflazzService } = await import('../integrations/digiflazz.service');
+  const { dispatchTelegramCommand } = await import('../bots/telegram.command-handler');
+  const { dispatchTelegramCallback } = await import('../bots/telegram.callback-handler');
+  const { handleWhatsappCommand, clearWhatsappCooldown } = await import('../bots/whatsapp.command-handler');
+  const { listBalanceAdjustmentRequests, listRefunds, listRefundLedger } = await import('./refund.service');
+
+  clearWhatsappCooldown();
+  const db = getDb();
+  const dbBeforeBal = db.prepare('SELECT COUNT(*) as c FROM balance_adjustment_requests').get() as { c: number };
+  assert.ok(dbBeforeBal.c >= 0);
+
+  // 1. Setup OWNER & non-Owner ADMIN Telegram identities + target user with platform IDs
+  const ownerTgId = '99110001';
+  const staffAdminTgId = '99110002';
+  createAdmin(
+    { name: 'Owner Telegram ACC', role: 'OWNER', platform: 'TELEGRAM', platformUserId: ownerTgId },
+    { id: 'testowner', role: 'OWNER' }
+  );
+  createAdmin(
+    { name: 'Staff Admin TG', role: 'ADMIN', platform: 'TELEGRAM', platformUserId: staffAdminTgId },
+    { id: 'testowner', role: 'OWNER' }
+  );
+
+  const prevDigiUser = config.digiflazz.username;
+  const prevDigiKey = config.digiflazz.apiKey;
+  const prevDigiBase = config.digiflazz.baseUrl;
+  const prevWaFailedGroup = config.whatsapp.failedLogGroup;
+  const prevTgFailedChat = config.telegram.failedLogChatId;
+  const prevWaEnabled = config.whatsapp.enabled;
+  const prevTgEnabled = config.telegram.enabled;
+  const prevFetch = globalThis.fetch;
+
+  const targetCustomer = resolveOrCreateCustomer({
+    platform: 'TELEGRAM',
+    platformUserId: '77440011',
+    platformUsername: '@user_acc_test',
+  });
+  const waCustomer = resolveOrCreateCustomer({
+    platform: 'WHATSAPP',
+    platformUserId: '6281377889900',
+    platformUsername: 'Budi WA',
+  });
+
+  const catId = listCategories(true)[0].id;
+  upsertProduct(
+    {
+      sku: 'FAIL_GRP_SKU',
+      name: 'Paket Data Gagal Test 5GB',
+      categoryId: catId,
+      supplierPrice: 12000,
+    },
+    { id: 'testowner', role: 'OWNER' }
+  );
+
+  const app = createExpressApp();
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const addr = server.address() as { port: number };
+  const base = `http://127.0.0.1:${addr.port}`;
+  const goodCreds = Buffer.from('testowner:test-strong-password-999').toString('base64');
+
+  try {
+    // Mock Digiflazz check-saldo HTTP response
+    config.digiflazz.username = 'digi-test-user';
+    config.digiflazz.apiKey = 'digi-test-key';
+    config.digiflazz.baseUrl = 'https://digiflazz.mock.local';
+    config.whatsapp.enabled = true;
+    config.telegram.enabled = true;
+    config.whatsapp.failedLogGroup = '120363999888777@g.us';
+    config.telegram.failedLogChatId = '-100999888777';
+
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const urlStr = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (urlStr.startsWith('https://digiflazz.mock.local/cek-saldo')) {
+        return new Response(JSON.stringify({ data: { deposit: 2450000 } }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return prevFetch(input, init);
+    }) as typeof fetch;
+
+    // 2. Test Admin Digiflazz Balance via HTTP API & Telegram Menu + Slash Command
+    const unauthBal = await fetch(`${base}/api/admin/digiflazz/balance`);
+    assert.equal(unauthBal.status, 401);
+
+    const balRes = await fetch(`${base}/api/admin/digiflazz/balance`, {
+      headers: { Authorization: `Basic ${goodCreds}` },
+    });
+    assert.equal(balRes.status, 200);
+    const balJson = (await balRes.json()) as { ok: boolean; data: { balance: number; configured: boolean } };
+    assert.equal(balJson.ok, true);
+    assert.equal(balJson.data.configured, true);
+    assert.equal(balJson.data.balance, 2450000);
+
+    // Telegram Admin callback ADMIN_DIGI_BALANCE & /saldo_digiflazz
+    const digiTgReplies: Array<{ text: string; buttons?: Array<Array<{ text: string; callbackData?: string }>> }> = [];
+    await dispatchTelegramCallback(
+      {
+        async reply(text, buttons) {
+          digiTgReplies.push({ text, buttons });
+        },
+        async answerCbQuery() {},
+      },
+      { data: 'ADMIN_DIGI_BALANCE', userId: staffAdminTgId, username: '@staff_tg' }
+    );
+    assert.match(digiTgReplies[0].text, /Saldo Akun Digiflazz/);
+    assert.ok(digiTgReplies[0].text.includes('2.450.000'));
+
+    const digiSlashReplies: string[] = [];
+    await dispatchTelegramCommand(
+      {
+        async reply(text) {
+          digiSlashReplies.push(text);
+        },
+      },
+      { userId: staffAdminTgId, username: '@staff_tg', text: '/saldo_digiflazz' }
+    );
+    assert.ok(digiSlashReplies[0].includes('2.450.000'));
+
+    // Non-admin customer denied on /saldo_digiflazz
+    const custDigiReplies: string[] = [];
+    await dispatchTelegramCommand(
+      {
+        async reply(text) {
+          custDigiReplies.push(text);
+        },
+      },
+      { userId: '77440011', username: '@user_acc_test', text: '/saldo_digiflazz' }
+    );
+    assert.match(custDigiReplies[0], /akses.*ditolak/i);
+
+    // Sanity check digiflazzService direct call
+    const svcBal = await digiflazzService.checkBalance();
+    assert.equal(svcBal.ok, true);
+    assert.equal(svcBal.balance, 2450000);
+
+    // 3. Test Balance Adjustment Owner Telegram ACC Workflow
+    // 3a. Submission from Dashboard HTTP -> creates PENDING request & queues Telegram ACC buttons to OWNER
+    const balBeforeAcc = getCustomerRefundCreditTotal(targetCustomer.customer.id);
+    const httpAdjRes = await fetch(`${base}/api/admin/refunds/adjust`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Basic ${goodCreds}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        customerId: targetCustomer.customer.id,
+        entryType: 'MANUAL_ADJUSTMENT_CREDIT',
+        amount: 25000,
+        reason: 'Kompensasi dashboard butuh ACC owner',
+      }),
+    });
+    assert.equal(httpAdjRes.status, 201);
+    const httpAdjJson = (await httpAdjRes.json()) as {
+      ok: boolean;
+      data: {
+        autoApproved: boolean;
+        status: string;
+        requestId: string;
+        customerDisplayId: string;
+        ownerTargetsCount: number;
+      };
+    };
+    assert.equal(httpAdjJson.ok, true);
+    assert.equal(httpAdjJson.data.autoApproved, false);
+    assert.equal(httpAdjJson.data.status, 'PENDING');
+    assert.ok(httpAdjJson.data.ownerTargetsCount >= 1);
+    assert.equal(httpAdjJson.data.customerDisplayId.includes('CUS-'), false);
+    assert.ok(httpAdjJson.data.customerDisplayId.includes('77440011'));
+    // Balance MUST remain unchanged before Owner approves!
+    assert.equal(getCustomerRefundCreditTotal(targetCustomer.customer.id), balBeforeAcc);
+
+    const ownerApprovalJob = db
+      .prepare(
+        `SELECT * FROM notification_jobs
+         WHERE platform = 'TELEGRAM' AND recipient_id = ? AND message_type = 'OWNER_BALANCE_APPROVAL_REQUEST'
+           AND payload_json LIKE ?
+         ORDER BY id DESC LIMIT 1`
+      )
+      .get(ownerTgId, `%${httpAdjJson.data.requestId}%`) as
+      | { payload_json: string }
+      | undefined;
+    assert.ok(ownerApprovalJob, 'Owner Telegram account should receive ACC approval request');
+    const approvalPayload = JSON.parse(ownerApprovalJob.payload_json) as {
+      text: string;
+      buttons?: Array<Array<{ text: string; callbackData?: string }>>;
+    };
+    assert.equal(approvalPayload.text.includes('CUS-'), false);
+    const flatApprovalBtns = (approvalPayload.buttons || []).flat();
+    assert.ok(flatApprovalBtns.some((b) => b.callbackData === `BAL_ADJ_ACC_${httpAdjJson.data.requestId}`));
+    assert.ok(flatApprovalBtns.some((b) => b.callbackData === `BAL_ADJ_REJ_${httpAdjJson.data.requestId}`));
+
+    // 3b. Non-Owner ADMIN trying to tap BAL_ADJ_ACC_ must be denied with alert
+    const staffAccAlerts: Array<{ text?: string; showAlert?: boolean }> = [];
+    await dispatchTelegramCallback(
+      {
+        async reply() {},
+        async answerCbQuery(text, showAlert) {
+          staffAccAlerts.push({ text, showAlert });
+        },
+      },
+      { data: `BAL_ADJ_ACC_${httpAdjJson.data.requestId}`, userId: staffAdminTgId, username: '@staff_tg' }
+    );
+    assert.equal(staffAccAlerts[0]?.showAlert, true);
+    assert.match(staffAccAlerts[0]?.text || '', /Hanya akun Telegram OWNER/i);
+    assert.equal(getCustomerRefundCreditTotal(targetCustomer.customer.id), balBeforeAcc);
+
+    // 3c. OWNER taps BAL_ADJ_ACC_ -> approves atomically & credits balance
+    const ownerAccReplies: string[] = [];
+    const ownerAccAlerts: Array<{ text?: string; showAlert?: boolean }> = [];
+    await dispatchTelegramCallback(
+      {
+        async reply(text) {
+          ownerAccReplies.push(text);
+        },
+        async answerCbQuery(text, showAlert) {
+          ownerAccAlerts.push({ text, showAlert });
+        },
+      },
+      { data: `BAL_ADJ_ACC_${httpAdjJson.data.requestId}`, userId: ownerTgId, username: '@owner_tg' }
+    );
+    assert.match(ownerAccReplies[0], /DISETUJUI \(ACC\)/i);
+    assert.equal(ownerAccReplies[0].includes('CUS-'), false);
+    assert.equal(getCustomerRefundCreditTotal(targetCustomer.customer.id), balBeforeAcc + 25000);
+
+    // Re-tapping BAL_ADJ_ACC_ again is idempotent and does NOT double-credit
+    const dupAccAlerts: Array<{ text?: string; showAlert?: boolean }> = [];
+    await dispatchTelegramCallback(
+      {
+        async reply() {},
+        async answerCbQuery(text, showAlert) {
+          dupAccAlerts.push({ text, showAlert });
+        },
+      },
+      { data: `BAL_ADJ_ACC_${httpAdjJson.data.requestId}`, userId: ownerTgId, username: '@owner_tg' }
+    );
+    assert.equal(dupAccAlerts[0]?.showAlert, true);
+    assert.match(dupAccAlerts[0]?.text || '', /sudah diproses/i);
+    assert.equal(getCustomerRefundCreditTotal(targetCustomer.customer.id), balBeforeAcc + 25000);
+
+    // 3d. Non-Owner ADMIN via Telegram /set_saldo -> creates PENDING request & waits for Owner ACC
+    const staffSetSaldoReplies: string[] = [];
+    await dispatchTelegramCommand(
+      {
+        async reply(text) {
+          staffSetSaldoReplies.push(text);
+        },
+      },
+      { userId: staffAdminTgId, username: '@staff_tg', text: '/set_saldo 77440011 +10000 Dari staff admin' }
+    );
+    assert.match(staffSetSaldoReplies[0], /Menunggu persetujuan.*Owner/i);
+    assert.equal(getCustomerRefundCreditTotal(targetCustomer.customer.id), balBeforeAcc + 25000);
+
+    const pendingReqs = listBalanceAdjustmentRequests(1, 20).items;
+    const staffReq = pendingReqs.find((r) => r.reason === 'Dari staff admin' && r.status === 'PENDING');
+    assert.ok(staffReq);
+
+    // Owner REJECTS staffReq via BAL_ADJ_REJ_
+    const ownerRejReplies: string[] = [];
+    await dispatchTelegramCallback(
+      {
+        async reply(text) {
+          ownerRejReplies.push(text);
+        },
+        async answerCbQuery() {},
+      },
+      { data: `BAL_ADJ_REJ_${staffReq.request_id}`, userId: ownerTgId, username: '@owner_tg' }
+    );
+    assert.match(ownerRejReplies[0], /DITOLAK/);
+    assert.equal(getCustomerRefundCreditTotal(targetCustomer.customer.id), balBeforeAcc + 25000);
+
+    // 3e. OWNER submitting directly via Telegram /set_saldo -> AUTO-APPROVED immediately!
+    const ownerDirectReplies: string[] = [];
+    await dispatchTelegramCommand(
+      {
+        async reply(text) {
+          ownerDirectReplies.push(text);
+        },
+      },
+      { userId: ownerTgId, username: '@owner_tg', text: '/set_saldo 77440011 +15000 Langsung owner TG' }
+    );
+    assert.match(ownerDirectReplies[0], /Auto-ACC Owner/i);
+    assert.equal(ownerDirectReplies[0].includes('CUS-'), false);
+    assert.equal(getCustomerRefundCreditTotal(targetCustomer.customer.id), balBeforeAcc + 25000 + 15000);
+
+    // 4. Test Failed Digiflazz Group (5th Log Channel) + Inline Retry & Balance Adjustment Buttons
+    const gw = new TestPaymentGateway();
+    const orderFail = await createOrder(
+      {
+        platform: 'TELEGRAM',
+        platformUserId: '77440011',
+        productSkuOrId: 'FAIL_GRP_SKU',
+        destination: '081234567890',
+      },
+      gw
+    );
+    const failTxId = orderFail.transaction!.transaction_id;
+    handleVerifiedPaymentPaid(failTxId, 'TEST_CALLBACK', new Date().toISOString());
+
+    const failPort = new TestDigiflazzPort();
+    failPort.nextStatus = 'FAILED';
+    const failSupplier = new DigiflazzService(failPort);
+
+    await processSingleSupplierJob(failTxId, 'fail-grp-worker', failSupplier);
+
+    // Verify both WA & TG Failed Log Group jobs created with no CUS- and inline action buttons for Telegram
+    const waFailedJob = db
+      .prepare(
+        `SELECT * FROM notification_jobs WHERE platform = 'WHATSAPP' AND recipient_id = ? AND transaction_id = ? AND message_type = 'FAILED_DIGIFLAZZ_LOG'`
+      )
+      .get(config.whatsapp.failedLogGroup, failTxId) as { payload_json: string } | undefined;
+    assert.ok(waFailedJob, 'WA Failed Log Group should receive FAILED_DIGIFLAZZ_LOG');
+    assert.equal(waFailedJob.payload_json.includes('CUS-'), false);
+
+    const tgFailedJob = db
+      .prepare(
+        `SELECT * FROM notification_jobs WHERE platform = 'TELEGRAM' AND recipient_id = ? AND transaction_id = ? AND message_type = 'FAILED_DIGIFLAZZ_LOG'`
+      )
+      .get(config.telegram.failedLogChatId, failTxId) as { payload_json: string } | undefined;
+    assert.ok(tgFailedJob, 'TG Failed Log Group should receive FAILED_DIGIFLAZZ_LOG');
+    const tgFailedPayload = JSON.parse(tgFailedJob.payload_json) as {
+      text: string;
+      buttons?: Array<Array<{ text: string; callbackData?: string }>>;
+    };
+    assert.equal(tgFailedPayload.text.includes('CUS-'), false);
+    assert.ok(tgFailedPayload.text.includes('77440011'));
+    const failedBtns = (tgFailedPayload.buttons || []).flat();
+    assert.ok(failedBtns.some((b) => b.callbackData === `GRP_RETRY_${failTxId}`));
+    assert.ok(failedBtns.some((b) => b.callbackData === `GRP_ADJ_${failTxId}`));
+
+    // Non-admin tapping GRP_RETRY_ is denied
+    const custRetryAlerts: Array<{ text?: string; showAlert?: boolean }> = [];
+    await dispatchTelegramCallback(
+      {
+        async reply() {},
+        async answerCbQuery(text, showAlert) {
+          custRetryAlerts.push({ text, showAlert });
+        },
+      },
+      { data: `GRP_RETRY_${failTxId}`, userId: '77440011', username: '@user_acc_test' }
+    );
+    assert.equal(custRetryAlerts[0]?.showAlert, true);
+    assert.match(custRetryAlerts[0]?.text || '', /Akses ditolak/i);
+
+    // Since failTx was auto-refunded immediately after Digiflazz failure, GRP_RETRY_ must enforce the 1h & unrefunded rule!
+    const adminRetryRefundedAlerts: Array<{ text?: string; showAlert?: boolean }> = [];
+    await dispatchTelegramCallback(
+      {
+        async reply() {},
+        async answerCbQuery(text, showAlert) {
+          adminRetryRefundedAlerts.push({ text, showAlert });
+        },
+      },
+      { data: `GRP_RETRY_${failTxId}`, userId: staffAdminTgId, username: '@staff_tg' }
+    );
+    assert.equal(adminRetryRefundedAlerts[0]?.showAlert, true);
+    assert.match(adminRetryRefundedAlerts[0]?.text || '', /refund/i);
+
+    // Tapping GRP_ADJ_<failTxId> displays quick adjustment buttons & non-CUS- User ID
+    const grpAdjMenuReplies: Array<{ text: string; buttons?: Array<Array<{ text: string; callbackData?: string }>> }> = [];
+    await dispatchTelegramCallback(
+      {
+        async reply(text, buttons) {
+          grpAdjMenuReplies.push({ text, buttons });
+        },
+        async answerCbQuery() {},
+      },
+      { data: `GRP_ADJ_${failTxId}`, userId: staffAdminTgId, username: '@staff_tg' }
+    );
+    assert.match(grpAdjMenuReplies[0].text, /Penyesuaian Saldo Transaksi Gagal/);
+    assert.equal(grpAdjMenuReplies[0].text.includes('CUS-'), false);
+    const quickAdjBtns = (grpAdjMenuReplies[0].buttons || []).flat();
+    assert.ok(quickAdjBtns.some((b) => b.callbackData === `GRP_ADJ_DO_C_${failTxId}`));
+    assert.ok(quickAdjBtns.some((b) => b.callbackData === `GRP_ADJ_DO_D_${failTxId}`));
+
+    // Staff admin tapping GRP_ADJ_DO_C_<failTxId> queues Owner ACC
+    const grpAdjStaffReplies: string[] = [];
+    await dispatchTelegramCallback(
+      {
+        async reply(text) {
+          grpAdjStaffReplies.push(text);
+        },
+        async answerCbQuery() {},
+      },
+      { data: `GRP_ADJ_DO_C_${failTxId}`, userId: staffAdminTgId, username: '@staff_tg' }
+    );
+    assert.match(grpAdjStaffReplies[0], /Dikirim ke Owner/i);
+
+    // OWNER tapping GRP_ADJ_DO_C_<failTxId> executes Auto-ACC immediately!
+    const balBeforeGrpOwner = getCustomerRefundCreditTotal(targetCustomer.customer.id);
+    const grpAdjOwnerReplies: string[] = [];
+    await dispatchTelegramCallback(
+      {
+        async reply(text) {
+          grpAdjOwnerReplies.push(text);
+        },
+        async answerCbQuery() {},
+      },
+      { data: `GRP_ADJ_DO_C_${failTxId}`, userId: ownerTgId, username: '@owner_tg' }
+    );
+    assert.match(grpAdjOwnerReplies[0], /Auto-ACC Owner/i);
+    assert.equal(
+      getCustomerRefundCreditTotal(targetCustomer.customer.id),
+      balBeforeGrpOwner + orderFail.transaction!.payment_amount
+    );
+
+    // 5. Verify CUS- is absent across Admin API responses, Bot /cari, WA !cari, and Account Linking
+    const custApiRes = await fetch(`${base}/api/admin/customers`, {
+      headers: { Authorization: `Basic ${goodCreds}` },
+    });
+    const custApiJson = (await custApiRes.json()) as {
+      ok: boolean;
+      data: Array<{ display_user_id: string }>;
+    };
+    assert.equal(custApiJson.ok, true);
+    assert.ok(custApiJson.data.every((c) => c.display_user_id && !c.display_user_id.includes('CUS-')));
+
+    const refundsApiRes = await fetch(`${base}/api/admin/refunds`, {
+      headers: { Authorization: `Basic ${goodCreds}` },
+    });
+    const refundsApiJson = (await refundsApiRes.json()) as {
+      ok: boolean;
+      data: {
+        refunds: { items: Array<{ customer_display_id?: string }> };
+        ledger: { items: Array<{ customer_display_id?: string }> };
+        requests: { items: Array<{ customer_display_id?: string }> };
+      };
+    };
+    assert.equal(refundsApiJson.ok, true);
+    assert.ok(refundsApiJson.data.requests.items.length >= 2);
+    assert.ok(refundsApiJson.data.requests.items.every((r) => !String(r.customer_display_id || '').includes('CUS-')));
+
+    // Service-level refunds / ledger also expose non-CUS display IDs
+    assert.ok(listRefunds(1, 10).items.every((r) => !String(r.customer_display_id || '').includes('CUS-')));
+    assert.ok(listRefundLedger(1, 10).items.every((l) => !String(l.customer_display_id || '').includes('CUS-')));
+
+    // Telegram /cari & WhatsApp !cari do not print CUS-
+    const tgCariReplies: string[] = [];
+    await dispatchTelegramCommand(
+      {
+        async reply(text) {
+          tgCariReplies.push(text);
+        },
+      },
+      { userId: ownerTgId, username: '@owner_tg', text: `/cari ${failTxId}` }
+    );
+    assert.ok(tgCariReplies[0].includes(failTxId));
+    assert.equal(tgCariReplies[0].includes('CUS-'), false);
+
+    const waOwnerPhone = '628111222333';
+    createAdmin(
+      { name: 'WA Owner', role: 'OWNER', platform: 'WHATSAPP', platformUserId: waOwnerPhone },
+      { id: 'testowner', role: 'OWNER' }
+    );
+    const waCariReplies: string[] = [];
+    await handleWhatsappCommand(
+      {
+        async sendMessage(_jid, content) {
+          waCariReplies.push('text' in content ? content.text : content.caption || '');
+          return undefined;
+        },
+      },
+      waOwnerPhone,
+      `!cari ${failTxId}`,
+      'WA Owner',
+      { now: 120_000 }
+    );
+    assert.ok(waCariReplies[0].includes(failTxId));
+    assert.equal(waCariReplies[0].includes('CUS-'), false);
+
+    // Account link verification reply uses linkedDisplayId (not CUS-)
+    const linkReq = requestAccountLinkCode({
+      platform: 'WHATSAPP',
+      platformUserId: waCustomer.identity.platform_user_id,
+    });
+    assert.equal(linkReq.ok, true);
+    const linkVerifyReplies: string[] = [];
+    await dispatchTelegramCommand(
+      {
+        async reply(text) {
+          linkVerifyReplies.push(text);
+        },
+      },
+      {
+        userId: '77440099',
+        username: '@user_link_test',
+        text: `/hubungkan ${linkReq.code}`,
+      }
+    );
+    assert.match(linkVerifyReplies[0], /berhasil dihubungkan/i);
+    assert.equal(linkVerifyReplies[0].includes('CUS-'), false);
+    assert.ok(linkVerifyReplies[0].includes('6281377889900'));
+  } finally {
+    globalThis.fetch = prevFetch;
+    config.digiflazz.username = prevDigiUser;
+    config.digiflazz.apiKey = prevDigiKey;
+    config.digiflazz.baseUrl = prevDigiBase;
+    config.whatsapp.failedLogGroup = prevWaFailedGroup;
+    config.telegram.failedLogChatId = prevTgFailedChat;
+    config.whatsapp.enabled = prevWaEnabled;
+    config.telegram.enabled = prevTgEnabled;
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
 test.after(() => {
   closeDb();
   fs.rmSync(tempDir, { recursive: true, force: true });

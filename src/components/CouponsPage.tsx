@@ -282,7 +282,7 @@ export function CouponsPage({ permissions }: { permissions: string[] }) {
             {usages.slice(0, 15).map((u: any) => (
               <div key={u.id} className="py-2 flex justify-between gap-4">
                 <span className="font-mono text-slate-300">
-                  {u.code} · {u.customer_code} · {u.transaction_id} · -{formatRp(u.discount_amount)}
+                  {u.code} · {u.customer_display_id || `User#${u.customer_id}`} · {u.transaction_id} · -{formatRp(u.discount_amount)}
                 </span>
                 <span className="font-mono text-slate-400 tabular-nums">{new Date(u.created_at).toLocaleString('id-ID')}</span>
               </div>
