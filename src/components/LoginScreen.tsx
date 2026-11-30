@@ -1,18 +1,154 @@
-import React, { useState } from 'react';
-import { Lock, AlertTriangle } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { Lock, AlertTriangle, ShieldCheck } from 'lucide-react';
 import { loginBasicAuth } from '../api/client';
 import type { AdminSession } from '../types/admin';
 
+declare global {
+  interface Window {
+    turnstile?: {
+      render: (
+        container: HTMLElement | string,
+        options: {
+          sitekey: string;
+          theme?: 'light' | 'dark' | 'auto';
+          language?: string;
+          action?: string;
+          callback?: (token: string) => void;
+          'expired-callback'?: () => void;
+          'error-callback'?: () => void;
+        }
+      ) => string;
+      reset: (widgetId?: string) => void;
+      remove: (widgetId: string) => void;
+    };
+  }
+}
+
+const TURNSTILE_SCRIPT_ID = 'cf-turnstile-script';
+const TURNSTILE_SCRIPT_SRC = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
+
 interface LoginScreenProps {
   authConfigured: boolean;
+  turnstileEnabled?: boolean;
+  turnstileSiteKey?: string | null;
   onSuccess: (admin: AdminSession) => void;
 }
 
-export function LoginScreen({ authConfigured, onSuccess }: LoginScreenProps) {
+export function LoginScreen({
+  authConfigured,
+  turnstileEnabled = false,
+  turnstileSiteKey = null,
+  onSuccess,
+}: LoginScreenProps) {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const requireTurnstile = Boolean(turnstileEnabled && turnstileSiteKey);
+  const [turnstileToken, setTurnstileToken] = useState('');
+  const [turnstileReady, setTurnstileReady] = useState(false);
+  const [turnstileLoadError, setTurnstileLoadError] = useState<string | null>(null);
+  const turnstileContainerRef = useRef<HTMLDivElement | null>(null);
+  const turnstileWidgetIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!requireTurnstile || !turnstileSiteKey || !authConfigured) {
+      return;
+    }
+
+    let cancelled = false;
+
+    const mountWidget = () => {
+      if (cancelled || !turnstileContainerRef.current || !window.turnstile) return;
+      if (turnstileWidgetIdRef.current) return;
+
+      try {
+        turnstileWidgetIdRef.current = window.turnstile.render(turnstileContainerRef.current, {
+          sitekey: turnstileSiteKey,
+          theme: 'dark',
+          language: 'id',
+          action: 'admin_login',
+          callback: (token: string) => {
+            if (cancelled) return;
+            setTurnstileToken(token);
+            setTurnstileLoadError(null);
+          },
+          'expired-callback': () => {
+            if (cancelled) return;
+            setTurnstileToken('');
+          },
+          'error-callback': () => {
+            if (cancelled) return;
+            setTurnstileToken('');
+            setTurnstileLoadError('Widget verifikasi Cloudflare gagal dimuat. Pastikan domain ini terdaftar di Cloudflare Turnstile.');
+          },
+        });
+        setTurnstileReady(true);
+      } catch {
+        setTurnstileLoadError('Gagal menginisialisasi verifikasi manusia Cloudflare.');
+      }
+    };
+
+    if (window.turnstile) {
+      mountWidget();
+    } else {
+      let script = document.getElementById(TURNSTILE_SCRIPT_ID) as HTMLScriptElement | null;
+      if (!script) {
+        script = document.createElement('script');
+        script.id = TURNSTILE_SCRIPT_ID;
+        script.src = TURNSTILE_SCRIPT_SRC;
+        script.async = true;
+        script.defer = true;
+        document.head.appendChild(script);
+      }
+
+      const onLoad = () => mountWidget();
+      const onError = () => {
+        if (!cancelled) {
+          setTurnstileLoadError('Tidak dapat memuat script Cloudflare Turnstile. Periksa koneksi internet Anda.');
+        }
+      };
+
+      script.addEventListener('load', onLoad);
+      script.addEventListener('error', onError);
+
+      // In case script finished loading right before listener attached
+      const pollTimer = window.setInterval(() => {
+        if (window.turnstile) {
+          window.clearInterval(pollTimer);
+          mountWidget();
+        }
+      }, 150);
+
+      return () => {
+        cancelled = true;
+        window.clearInterval(pollTimer);
+        script?.removeEventListener('load', onLoad);
+        script?.removeEventListener('error', onError);
+        if (turnstileWidgetIdRef.current && window.turnstile) {
+          try {
+            window.turnstile.remove(turnstileWidgetIdRef.current);
+          } catch {
+            // ignore cleanup failure
+          }
+          turnstileWidgetIdRef.current = null;
+        }
+      };
+    }
+
+    return () => {
+      cancelled = true;
+      if (turnstileWidgetIdRef.current && window.turnstile) {
+        try {
+          window.turnstile.remove(turnstileWidgetIdRef.current);
+        } catch {
+          // ignore cleanup failure
+        }
+        turnstileWidgetIdRef.current = null;
+      }
+    };
+  }, [requireTurnstile, turnstileSiteKey, authConfigured]);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -20,15 +156,29 @@ export function LoginScreen({ authConfigured, onSuccess }: LoginScreenProps) {
       setError('Username dan password wajib diisi.');
       return;
     }
+    if (requireTurnstile && !turnstileToken) {
+      setError('Silakan selesaikan verifikasi manusia Cloudflare terlebih dahulu.');
+      return;
+    }
 
     setSubmitting(true);
     setError(null);
     try {
-      const res = await loginBasicAuth(username.trim(), password);
+      const res = await loginBasicAuth(username.trim(), password, requireTurnstile ? turnstileToken : undefined);
       setPassword('');
       onSuccess(res.admin);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Autentikasi gagal.');
+      if (requireTurnstile) {
+        setTurnstileToken('');
+        if (turnstileWidgetIdRef.current && window.turnstile) {
+          try {
+            window.turnstile.reset(turnstileWidgetIdRef.current);
+          } catch {
+            // ignore reset error
+          }
+        }
+      }
     } finally {
       setSubmitting(false);
     }
@@ -100,9 +250,30 @@ export function LoginScreen({ authConfigured, onSuccess }: LoginScreenProps) {
             />
           </div>
 
+          {requireTurnstile && authConfigured && (
+            <div className="pt-1">
+              <div className="flex items-center justify-between mb-1.5">
+                <span className="text-xs font-medium text-slate-300 flex items-center gap-1.5">
+                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
+                  Verifikasi Keamanan Cloudflare
+                </span>
+                <span className="text-[11px] text-slate-400">
+                  {turnstileToken ? 'Terverifikasi' : turnstileReady ? 'Menunggu verifikasi...' : 'Memuat widget...'}
+                </span>
+              </div>
+              <div
+                ref={turnstileContainerRef}
+                className="min-h-[66px] rounded-lg bg-[#0d1422] border border-[#28354e] flex items-center justify-center p-2 overflow-hidden"
+              />
+              {turnstileLoadError && (
+                <p className="mt-1.5 text-xs text-amber-300">{turnstileLoadError}</p>
+              )}
+            </div>
+          )}
+
           <button
             type="submit"
-            disabled={!authConfigured || submitting}
+            disabled={!authConfigured || submitting || (requireTurnstile && !turnstileToken)}
             className="w-full py-2.5 px-4 text-sm font-semibold text-white bg-[#1668ff] rounded-lg hover:bg-[#2574ff] disabled:opacity-50 transition-colors cursor-pointer whitespace-nowrap"
           >
             {submitting ? 'Memverifikasi...' : 'Masuk ke Dashboard'}
@@ -111,6 +282,7 @@ export function LoginScreen({ authConfigured, onSuccess }: LoginScreenProps) {
 
         <p className="mt-6 text-xs text-slate-400 leading-relaxed">
           Kredensial diverifikasi di backend menggunakan constant-time comparison dan tidak pernah disimpan di localStorage atau sessionStorage.
+          {requireTurnstile && ' Dilindungi oleh Cloudflare Turnstile.'}
         </p>
       </div>
     </div>

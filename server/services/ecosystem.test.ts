@@ -4524,6 +4524,119 @@ test('Admin Digiflazz Balance Menu, Owner Telegram ACC for Balance Adjustments, 
   }
 });
 
+test('Cloudflare Turnstile human verification: /api/auth/status, server-side siteverify, and secret protection', async () => {
+  const { config } = await import('../config/env');
+  const prevTurnstile = { ...config.auth.turnstile };
+  const prevFetch = globalThis.fetch;
+
+  const app = createExpressApp();
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const addr = server.address() as { port: number };
+  const base = `http://127.0.0.1:${addr.port}`;
+  const goodCreds = Buffer.from('testowner:test-strong-password-999').toString('base64');
+
+  try {
+    // 1. Disabled by default when env vars not set
+    config.auth.turnstile = { enabled: false, siteKey: '', secretKey: '' };
+    const statusOffRes = await fetch(`${base}/api/auth/status`);
+    assert.equal(statusOffRes.status, 200);
+    const statusOffJson = (await statusOffRes.json()) as {
+      turnstileEnabled: boolean;
+      turnstileSiteKey: string | null;
+    };
+    assert.equal(statusOffJson.turnstileEnabled, false);
+    assert.equal(statusOffJson.turnstileSiteKey, null);
+
+    // 2. Enabled when both Site Key & Secret Key are configured
+    config.auth.turnstile = {
+      enabled: true,
+      siteKey: '0x4AAAAAAATESTSITEKEY',
+      secretKey: '0x4AAAAAAATESTSECRETKEY',
+    };
+
+    const statusOnRes = await fetch(`${base}/api/auth/status`);
+    const statusOnText = await statusOnRes.text();
+    assert.equal(statusOnRes.status, 200);
+    assert.equal(statusOnText.includes('0x4AAAAAAATESTSECRETKEY'), false);
+    const statusOnJson = JSON.parse(statusOnText) as {
+      turnstileEnabled: boolean;
+      turnstileSiteKey: string | null;
+    };
+    assert.equal(statusOnJson.turnstileEnabled, true);
+    assert.equal(statusOnJson.turnstileSiteKey, '0x4AAAAAAATESTSITEKEY');
+
+    // Mock Cloudflare siteverify endpoint
+    let lastVerifyBody = '';
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const urlStr = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (urlStr === 'https://challenges.cloudflare.com/turnstile/v0/siteverify') {
+        lastVerifyBody = typeof init?.body === 'string' ? init.body : '';
+        const params = new URLSearchParams(lastVerifyBody);
+        const ok =
+          params.get('secret') === '0x4AAAAAAATESTSECRETKEY' &&
+          params.get('response') === 'valid-cf-token-123';
+        return new Response(
+          JSON.stringify(
+            ok
+              ? { success: true, hostname: 'dashboard.example.com', action: 'admin_login' }
+              : { success: false, 'error-codes': ['invalid-input-response'] }
+          ),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return prevFetch(input, init);
+    }) as typeof fetch;
+
+    // 3. Login missing token rejected with 403
+    const missingTokenRes = await fetch(`${base}/api/auth/login`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Basic ${goodCreds}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({}),
+    });
+    assert.equal(missingTokenRes.status, 403);
+
+    // 4. Login invalid token rejected with 403 and audited
+    const badTokenRes = await fetch(`${base}/api/auth/login`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Basic ${goodCreds}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ turnstileToken: 'forged-token' }),
+    });
+    assert.equal(badTokenRes.status, 403);
+
+    const captchaAudit = getDb()
+      .prepare("SELECT action FROM audit_logs WHERE action = 'DASHBOARD_LOGIN_CAPTCHA_FAILED' ORDER BY id DESC LIMIT 1")
+      .get() as { action: string } | undefined;
+    assert.equal(captchaAudit?.action, 'DASHBOARD_LOGIN_CAPTCHA_FAILED');
+
+    // 5. Login valid token succeeds with 200 and sends secret + response to Cloudflare
+    const okLoginRes = await fetch(`${base}/api/auth/login`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Basic ${goodCreds}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ turnstileToken: 'valid-cf-token-123' }),
+    });
+    assert.equal(okLoginRes.status, 200);
+    const okLoginJson = (await okLoginRes.json()) as { ok: boolean; sessionToken?: string };
+    assert.equal(okLoginJson.ok, true);
+    assert.ok(okLoginJson.sessionToken);
+    assert.ok(lastVerifyBody.includes('secret=0x4AAAAAAATESTSECRETKEY'));
+    assert.ok(lastVerifyBody.includes('response=valid-cf-token-123'));
+  } finally {
+    globalThis.fetch = prevFetch;
+    config.auth.turnstile = prevTurnstile;
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
 test.after(() => {
   closeDb();
   fs.rmSync(tempDir, { recursive: true, force: true });

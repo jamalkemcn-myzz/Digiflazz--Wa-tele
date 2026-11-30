@@ -21,6 +21,7 @@ import { whatsappService } from '../bots/whatsapp.service';
 import { telegramService } from '../bots/telegram.service';
 import { centralScheduler } from '../workers/scheduler';
 import { recordAuditLog } from '../services/audit.service';
+import { resolveTurnstileRemoteIp, verifyTurnstileToken } from '../services/turnstile.service';
 
 export function createExpressApp() {
   const app = express();
@@ -111,15 +112,18 @@ export function createExpressApp() {
   // Auth status & Basic Auth login/logout
   app.get('/api/auth/status', (req: Request, res: Response) => {
     const admin = tryAuthenticateDashboardRequest(req);
+    const turnstileEnabled = config.auth.turnstile.enabled;
     res.json({
       ok: true,
       authConfigured: isAuthConfigured(),
       authenticated: Boolean(admin),
       admin,
+      turnstileEnabled,
+      turnstileSiteKey: turnstileEnabled ? config.auth.turnstile.siteKey : null,
     });
   });
 
-  app.post('/api/auth/login', authRateLimiter, (req: Request, res: Response) => {
+  app.post('/api/auth/login', authRateLimiter, async (req: Request, res: Response) => {
     if (!isAuthConfigured()) {
       res.status(503).json({
         ok: false,
@@ -132,6 +136,29 @@ export function createExpressApp() {
     if (!basic) {
       res.status(401).json({ ok: false, error: 'Header Basic Authentication wajib dikirim' });
       return;
+    }
+
+    if (config.auth.turnstile.enabled) {
+      const turnstileToken =
+        typeof req.body?.turnstileToken === 'string' ? req.body.turnstileToken.trim() : '';
+      const verify = await verifyTurnstileToken({
+        token: turnstileToken,
+        remoteIp: resolveTurnstileRemoteIp(req),
+      });
+      if (!verify.ok) {
+        recordAuditLog({
+          actorId: basic.username || 'unknown',
+          actorRole: 'ANONYMOUS',
+          action: 'DASHBOARD_LOGIN_CAPTCHA_FAILED',
+          targetType: 'AUTH',
+          details: { ip: req.ip, errorCodes: verify.errorCodes },
+        });
+        res.status(403).json({
+          ok: false,
+          error: verify.errorMessage || 'Verifikasi manusia Cloudflare gagal.',
+        });
+        return;
+      }
     }
 
     const admin = verifyBasicCredentials(basic.username, basic.password);

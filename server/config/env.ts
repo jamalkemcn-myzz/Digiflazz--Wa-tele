@@ -22,6 +22,11 @@ export interface AppConfig {
     ownerWhatsappJid: string;
     ownerTelegramId: string;
     ownerTelegramUsername: string;
+    turnstile: {
+      enabled: boolean;
+      siteKey: string;
+      secretKey: string;
+    };
   };
   paymentGateway: {
     baseUrl: string;
@@ -296,6 +301,20 @@ export function validateAndLoadConfig(env: NodeJS.ProcessEnv = process.env): App
     errors.push('TELEGRAM_ENABLED is true but TELEGRAM_BOT_TOKEN is empty');
   }
 
+  const turnstileSiteKey = (env.CLOUDFLARE_TURNSTILE_SITE_KEY || '').trim();
+  const turnstileSecretKey = (env.CLOUDFLARE_TURNSTILE_SECRET_KEY || '').trim();
+  if ((turnstileSiteKey && !turnstileSecretKey) || (!turnstileSiteKey && turnstileSecretKey)) {
+    console.warn(
+      JSON.stringify({
+        timestamp: new Date().toISOString(),
+        level: 'warn',
+        service: 'config',
+        message:
+          'Cloudflare Turnstile partially configured: set BOTH CLOUDFLARE_TURNSTILE_SITE_KEY and CLOUDFLARE_TURNSTILE_SECRET_KEY to enable human verification.',
+      })
+    );
+  }
+
   if (errors.length > 0) {
     throw new Error(`Configuration validation failed:\n- ${errors.join('\n- ')}`);
   }
@@ -343,6 +362,11 @@ export function validateAndLoadConfig(env: NodeJS.ProcessEnv = process.env): App
       ownerWhatsappJid: (env.OWNER_WHATSAPP_JID || '').trim(),
       ownerTelegramId: (env.OWNER_TELEGRAM_ID || '').trim(),
       ownerTelegramUsername: (env.OWNER_TELEGRAM_USERNAME || '').trim().replace(/^@+/, ''),
+      turnstile: {
+        enabled: Boolean(turnstileSiteKey && turnstileSecretKey),
+        siteKey: turnstileSiteKey,
+        secretKey: turnstileSecretKey,
+      },
     },
     paymentGateway: {
       baseUrl: gatewayBaseUrl,
@@ -504,6 +528,7 @@ export function getSafeConfigSummary(cfg: AppConfig = config) {
       rateLimitWindowMs: cfg.security.rateLimitWindowMs,
       rateLimitMaxRequests: cfg.security.rateLimitMaxRequests,
       trustProxy: cfg.security.trustProxy,
+      turnstileEnabled: cfg.auth.turnstile.enabled,
     },
     digiflazz: {
       baseUrl: cfg.digiflazz.baseUrl,

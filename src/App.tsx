@@ -62,6 +62,8 @@ const NAV_ITEMS: Array<{ key: NavKey; label: string; icon: React.ComponentType<{
 export default function App() {
   const [booting, setBooting] = useState(true);
   const [authConfigured, setAuthConfigured] = useState(true);
+  const [turnstileEnabled, setTurnstileEnabled] = useState(false);
+  const [turnstileSiteKey, setTurnstileSiteKey] = useState<string | null>(null);
   const [admin, setAdmin] = useState<AdminSession | null>(null);
   const [activeNav, setActiveNav] = useState<NavKey>('overview');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -71,6 +73,8 @@ export default function App() {
       try {
         const status = await getAuthStatus();
         setAuthConfigured(status.authConfigured);
+        setTurnstileEnabled(Boolean(status.turnstileEnabled));
+        setTurnstileSiteKey(status.turnstileSiteKey ?? null);
         setAdmin(status.authenticated ? status.admin : null);
       } catch {
         setAdmin(null);
@@ -95,7 +99,14 @@ export default function App() {
   }
 
   if (!admin) {
-    return <LoginScreen authConfigured={authConfigured} onSuccess={(a) => setAdmin(a)} />;
+    return (
+      <LoginScreen
+        authConfigured={authConfigured}
+        turnstileEnabled={turnstileEnabled}
+        turnstileSiteKey={turnstileSiteKey}
+        onSuccess={(a) => setAdmin(a)}
+      />
+    );
   }
 
   const activeItem = NAV_ITEMS.find((n) => n.key === activeNav)!;

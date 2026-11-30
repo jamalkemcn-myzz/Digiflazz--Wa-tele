@@ -42,6 +42,8 @@ export async function getAuthStatus(): Promise<{
   authConfigured: boolean;
   authenticated: boolean;
   admin: AdminSession | null;
+  turnstileEnabled?: boolean;
+  turnstileSiteKey?: string | null;
 }> {
   return requestJson('/api/auth/status');
 }
@@ -52,7 +54,8 @@ export async function getSessionMe(): Promise<{ admin: AdminSession }> {
 
 export async function loginBasicAuth(
   username: string,
-  password: string
+  password: string,
+  turnstileToken?: string
 ): Promise<{ admin: AdminSession; sessionToken?: string }> {
   // Encode UTF-8 credentials safely for HTTP Basic Auth header without storing password in storage
   const bytes = new TextEncoder().encode(`${username}:${password}`);
@@ -65,6 +68,7 @@ export async function loginBasicAuth(
     headers: {
       Authorization: `Basic ${encoded}`,
     },
+    body: JSON.stringify(turnstileToken ? { turnstileToken } : {}),
   });
   inMemorySessionToken = res.sessionToken || null;
   return res;
