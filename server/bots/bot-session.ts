@@ -94,6 +94,14 @@ export type TelegramAdminSessionState =
   | { mode: 'AWAITING_PRODUCT_DESC'; updatedAt: number }
   | { mode: 'AWAITING_MARGIN_INPUT'; marginType: 'FIXED' | 'PERCENT'; updatedAt: number }
   | { mode: 'AWAITING_BALANCE_ADJUSTMENT'; updatedAt: number }
+  | { mode: 'AWAITING_TOPUP_USER'; updatedAt: number }
+  | {
+      mode: 'AWAITING_TOPUP_AMOUNT';
+      targetCustomerId: number;
+      targetDisplayId: string;
+      currentBalance: number;
+      updatedAt: number;
+    }
   | { mode: 'AWAITING_VOUCHER_CREATE'; updatedAt: number }
   | { mode: 'AWAITING_WA_PAIRING_PHONE'; updatedAt: number };
 

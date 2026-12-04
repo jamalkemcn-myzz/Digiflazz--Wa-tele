@@ -230,6 +230,30 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+  adminTopUp: (payload: {
+    customerId?: number;
+    identifier?: string;
+    platform?: 'WHATSAPP' | 'TELEGRAM';
+    createIfMissing?: boolean;
+    amount: number;
+    reason?: string;
+  }) =>
+    requestJson<{
+      ok: true;
+      data: {
+        status: 'APPROVED' | 'PENDING';
+        autoApproved: boolean;
+        requestId: string;
+        customerDisplayId: string;
+        ledgerId?: string;
+        balanceBefore?: number;
+        balanceAfter?: number;
+        ownerTargetsCount?: number;
+      };
+    }>('/api/admin/topup', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 
   getBotsStatus: () => requestJson<{ ok: true; data: any }>('/api/admin/bots/status'),
   generateWaPairingCode: (phoneNumber: string) =>

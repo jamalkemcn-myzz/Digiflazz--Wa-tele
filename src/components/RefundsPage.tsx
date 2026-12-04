@@ -79,7 +79,7 @@ export function RefundsPage({ permissions }: { permissions: string[] }) {
       <div>
         <h2 className="text-xl font-bold text-slate-100">Refund Internal & Ledger</h2>
         <p className="text-sm text-slate-400">
-          Kredit refund hanya dibuat untuk transaksi terverifikasi PAID yang gagal definitif oleh supplier. Sistem tidak menyediakan fitur deposit atau top-up saldo.
+          Kredit refund otomatis dibuat untuk transaksi PAID yang gagal definitif oleh supplier. Penambahan saldo manual (Top Up Admin &amp; penyesuaian) wajib disetujui (ACC) oleh Owner via Telegram; tidak tersedia fitur self-deposit bagi pelanggan.
         </p>
       </div>
 

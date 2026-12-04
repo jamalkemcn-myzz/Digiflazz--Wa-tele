@@ -4637,6 +4637,204 @@ test('Cloudflare Turnstile human verification: /api/auth/status, server-side sit
   }
 });
 
+test('Admin Top Up Saldo Menu on Web Dashboard & Telegram Bot (RBAC, Owner Telegram ACC, Auto-ACC & Customer Notification)', async () => {
+  const { createAdmin } = await import('./admin.service');
+  const { resolveOrCreateCustomer, getCustomerRefundCreditTotal } = await import('./customer.service');
+  const { dispatchTelegramCommand, TG_ADMIN_MENU_BUTTONS, TG_MAIN_MENU_BUTTONS } = await import('../bots/telegram.command-handler');
+  const { dispatchTelegramCallback } = await import('../bots/telegram.callback-handler');
+  const { listBalanceAdjustmentRequests } = await import('./refund.service');
+
+  const ownerTgId = '99880071';
+  const staffTgId = '99880072';
+  createAdmin(
+    { name: 'TopUp Owner TG', role: 'OWNER', platform: 'TELEGRAM', platformUserId: ownerTgId },
+    { id: 'testowner', role: 'OWNER' }
+  );
+  createAdmin(
+    { name: 'TopUp Staff TG', role: 'ADMIN', platform: 'TELEGRAM', platformUserId: staffTgId },
+    { id: 'testowner', role: 'OWNER' }
+  );
+
+  const { customer: existingCust } = resolveOrCreateCustomer({
+    platform: 'WHATSAPP',
+    platformUserId: '6281299001122',
+  });
+
+  // Customer menu must remain free of self-deposit/top-up buttons
+  for (const btn of TG_MAIN_MENU_BUTTONS.flat()) {
+    assert.doesNotMatch(btn.text, /deposit|top\s*up/i);
+  }
+  assert.ok(TG_ADMIN_MENU_BUTTONS.flat().some((b) => b.callbackData === 'ADMIN_TOPUP_MENU' && b.text.includes('Top Up Saldo')));
+
+  const app = createExpressApp();
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const addr = server.address() as { port: number };
+  const base = `http://127.0.0.1:${addr.port}`;
+  const goodCreds = Buffer.from('testowner:test-strong-password-999').toString('base64');
+
+  try {
+    // 1. Unauthenticated POST /api/admin/topup -> 401
+    const unauthRes = await fetch(`${base}/api/admin/topup`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ customerId: existingCust.id, amount: 25000 }),
+    });
+    assert.equal(unauthRes.status, 401);
+
+    // 2. Invalid amount -> 400
+    const badAmtRes = await fetch(`${base}/api/admin/topup`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Basic ${goodCreds}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ customerId: existingCust.id, amount: 0 }),
+    });
+    assert.equal(badAmtRes.status, 400);
+
+    // 3. Valid Web Dashboard Top Up -> PENDING, Owner TG receives ACC request, customer balance unchanged until Owner ACC
+    const balStart = getCustomerRefundCreditTotal(existingCust.id);
+    const webTopUpRes = await fetch(`${base}/api/admin/topup`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Basic ${goodCreds}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        customerId: existingCust.id,
+        amount: 50000,
+        reason: 'Transfer BCA masuk a.n Pelanggan WA',
+      }),
+    });
+    assert.equal(webTopUpRes.status, 201);
+    const webTopUpJson = (await webTopUpRes.json()) as {
+      ok: boolean;
+      data: { status: string; autoApproved: boolean; requestId: string; customerDisplayId: string };
+    };
+    assert.equal(webTopUpJson.ok, true);
+    assert.equal(webTopUpJson.data.status, 'PENDING');
+    assert.equal(webTopUpJson.data.autoApproved, false);
+    assert.equal(getCustomerRefundCreditTotal(existingCust.id), balStart);
+
+    const db = getDb();
+    const ownerApprovalJob = db
+      .prepare(
+        `SELECT payload_json FROM notification_jobs
+         WHERE platform = 'TELEGRAM' AND recipient_id = ? AND message_type = 'OWNER_BALANCE_APPROVAL_REQUEST'
+           AND payload_json LIKE ?
+         ORDER BY id DESC LIMIT 1`
+      )
+      .get(ownerTgId, `%${webTopUpJson.data.requestId}%`) as { payload_json: string } | undefined;
+    assert.ok(ownerApprovalJob);
+    assert.match(ownerApprovalJob.payload_json, /TOP UP SALDO/i);
+
+    // Owner ACC via Telegram callback -> credits balance & enqueues customer notification
+    const accReplies: string[] = [];
+    await dispatchTelegramCallback(
+      {
+        async reply(text) {
+          accReplies.push(text);
+        },
+        async answerCbQuery() {},
+      },
+      { data: `BAL_ADJ_ACC_${webTopUpJson.data.requestId}`, userId: ownerTgId, username: '@owner_topup' }
+    );
+    assert.match(accReplies[0], /DISETUJUI \(ACC\)/i);
+    assert.equal(getCustomerRefundCreditTotal(existingCust.id), balStart + 50000);
+
+    const custNotif = db
+      .prepare(
+        `SELECT payload_json FROM notification_jobs
+         WHERE platform = 'WHATSAPP' AND recipient_id = '6281299001122' AND message_type = 'BALANCE_TOPUP_CREDITED'
+           AND payload_json LIKE ?
+         ORDER BY id DESC LIMIT 1`
+      )
+      .get(`%${webTopUpJson.data.requestId}%`) as { payload_json: string } | undefined;
+    assert.ok(custNotif, 'Customer should receive top-up credited notification after Owner ACC');
+
+    // 4. Web Dashboard Top Up creating a new customer when createIfMissing=true
+    const newWaTopUpRes = await fetch(`${base}/api/admin/topup`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Basic ${goodCreds}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        identifier: '6287700112233',
+        createIfMissing: true,
+        platform: 'WHATSAPP',
+        amount: 25000,
+      }),
+    });
+    assert.equal(newWaTopUpRes.status, 201);
+    const newWaTopUpJson = (await newWaTopUpRes.json()) as {
+      ok: boolean;
+      data: { requestId: string; customerDisplayId: string };
+    };
+    assert.ok(newWaTopUpJson.data.customerDisplayId.includes('6287700112233'));
+
+    // 5. Telegram Non-Owner Staff /topup -> creates PENDING request
+    const staffReplies: string[] = [];
+    await dispatchTelegramCommand(
+      {
+        async reply(text) {
+          staffReplies.push(text);
+        },
+      },
+      { userId: staffTgId, username: '@staff_topup', text: '/topup 6281299001122 10000 Topup staff TG' }
+    );
+    assert.match(staffReplies[0], /Menunggu persetujuan.*Owner/i);
+    assert.equal(getCustomerRefundCreditTotal(existingCust.id), balStart + 50000);
+    const staffReq = listBalanceAdjustmentRequests(1, 20).items.find(
+      (r) => r.reason === 'Topup staff TG' && r.status === 'PENDING'
+    );
+    assert.ok(staffReq);
+
+    // 6. Telegram OWNER interactive flow (ADMIN_TOPUP_MENU -> enter WA -> tap preset Rp100.000 -> Auto-ACC)
+    const ownerFlowReplies: Array<{ text: string; buttons?: Array<Array<{ text: string; callbackData?: string }>> }> = [];
+    await dispatchTelegramCallback(
+      {
+        async reply(text, buttons) {
+          ownerFlowReplies.push({ text, buttons });
+        },
+        async answerCbQuery() {},
+      },
+      { data: 'ADMIN_TOPUP_MENU', userId: ownerTgId, username: '@owner_topup' }
+    );
+    assert.match(ownerFlowReplies.at(-1)!.text, /Top Up Saldo User/i);
+
+    await dispatchTelegramCommand(
+      {
+        async reply(text, buttons) {
+          ownerFlowReplies.push({ text, buttons });
+        },
+      },
+      { userId: ownerTgId, username: '@owner_topup', text: '6281299001122' }
+    );
+    const presetReply = ownerFlowReplies.at(-1)!;
+    assert.match(presetReply.text, /Pilih Nominal Top Up Saldo/i);
+    const preset100k = (presetReply.buttons || [])
+      .flat()
+      .find((b) => b.callbackData === `ADMIN_TOPUP_EXEC_${existingCust.id}_100000`);
+    assert.ok(preset100k, 'Should display Rp100.000 quick top-up button');
+
+    await dispatchTelegramCallback(
+      {
+        async reply(text, buttons) {
+          ownerFlowReplies.push({ text, buttons });
+        },
+        async answerCbQuery() {},
+      },
+      { data: preset100k.callbackData!, userId: ownerTgId, username: '@owner_topup' }
+    );
+    assert.match(ownerFlowReplies.at(-1)!.text, /Top Up Saldo User Berhasil \(Auto-ACC Owner\)/i);
+    assert.equal(getCustomerRefundCreditTotal(existingCust.id), balStart + 50000 + 100000);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
 test.after(() => {
   closeDb();
   fs.rmSync(tempDir, { recursive: true, force: true });

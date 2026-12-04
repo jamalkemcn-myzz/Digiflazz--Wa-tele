@@ -2123,6 +2123,8 @@ export function registerTelegramCommands(bot: Telegraf): void {
       'hubungkan',
       'unlink',
       'admin',
+      'topup',
+      'topup_saldo',
       'saldo_digiflazz',
       'cek_saldo_digiflazz',
       'konfigurasi',

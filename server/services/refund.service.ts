@@ -218,6 +218,44 @@ export function processAutomaticRefund(
   };
 }
 
+const MAX_MANUAL_BALANCE_AMOUNT = 100_000_000;
+
+function notifyCustomerBalanceCredited(params: {
+  customerId: number;
+  requestId: string;
+  amount: number;
+  balanceAfter: number;
+  reason: string;
+  isTopUp?: boolean;
+}): void {
+  const db = getDb();
+  const identities = db
+    .prepare('SELECT platform, platform_user_id FROM customer_identities WHERE customer_id = ?')
+    .all(params.customerId) as Array<{ platform: 'WHATSAPP' | 'TELEGRAM' | 'DASHBOARD'; platform_user_id: string }>;
+
+  const title = params.isTopUp ? '💳 *Top Up Saldo Berhasil!*' : '💳 *Saldo Akun Bertambah!*';
+  const text =
+    `${title}\n\n` +
+    `• Nominal Masuk: +Rp${params.amount.toLocaleString('id-ID')}\n` +
+    `• Saldo Terbaru: *Rp${params.balanceAfter.toLocaleString('id-ID')}*\n` +
+    `• Keterangan: ${params.reason}\n` +
+    `• Ref: ${params.requestId}\n\n` +
+    `Saldo dapat langsung digunakan untuk transaksi lewat menu *Bayar via Saldo*.`;
+
+  for (const id of identities) {
+    if (id.platform === 'WHATSAPP' || id.platform === 'TELEGRAM') {
+      enqueueNotification({
+        dedupeKey: `baltopup-${id.platform}-${params.requestId}`,
+        platform: id.platform,
+        recipientId: id.platform_user_id,
+        messageType: 'BALANCE_TOPUP_CREDITED',
+        payload: { text },
+        urgent: true,
+      });
+    }
+  }
+}
+
 export function applyManualRefundOrAdjustment(
   input: {
     customerId: number;
@@ -232,8 +270,8 @@ export function applyManualRefundOrAdjustment(
   if (reason.length < 5) {
     throw new Error('Alasan penyesuaian wajib diisi minimal 5 karakter');
   }
-  if (!Number.isFinite(input.amount) || input.amount <= 0) {
-    throw new Error('Nominal penyesuaian harus lebih dari 0');
+  if (!Number.isFinite(input.amount) || input.amount <= 0 || input.amount > MAX_MANUAL_BALANCE_AMOUNT) {
+    throw new Error(`Nominal penyesuaian harus antara Rp1 hingga Rp${MAX_MANUAL_BALANCE_AMOUNT.toLocaleString('id-ID')}`);
   }
   const amount = Math.round(input.amount);
 
@@ -368,6 +406,7 @@ export function submitBalanceAdjustment(
     entryType: 'MANUAL_ADJUSTMENT_CREDIT' | 'MANUAL_ADJUSTMENT_DEBIT';
     amount: number;
     reason: string;
+    kind?: 'TOPUP' | 'ADJUSTMENT';
   },
   actor: {
     id: string;
@@ -380,10 +419,11 @@ export function submitBalanceAdjustment(
   if (reason.length < 5) {
     throw new Error('Alasan penyesuaian wajib diisi minimal 5 karakter');
   }
-  if (!Number.isFinite(input.amount) || input.amount <= 0) {
-    throw new Error('Nominal penyesuaian harus lebih dari 0');
+  if (!Number.isFinite(input.amount) || input.amount <= 0 || input.amount > MAX_MANUAL_BALANCE_AMOUNT) {
+    throw new Error(`Nominal harus antara Rp1 hingga Rp${MAX_MANUAL_BALANCE_AMOUNT.toLocaleString('id-ID')}`);
   }
   const amount = Math.round(input.amount);
+  const isTopUp = input.kind === 'TOPUP' && input.entryType === 'MANUAL_ADJUSTMENT_CREDIT';
   const db = getDb();
 
   const cus = db.prepare('SELECT id FROM customers WHERE id = ?').get(input.customerId) as { id: number } | undefined;
@@ -442,6 +482,17 @@ export function submitBalanceAdjustment(
       now
     );
 
+    if (input.entryType === 'MANUAL_ADJUSTMENT_CREDIT') {
+      notifyCustomerBalanceCredited({
+        customerId: input.customerId,
+        requestId,
+        amount,
+        balanceAfter: execRes.balanceAfter,
+        reason,
+        isTopUp,
+      });
+    }
+
     return {
       status: 'APPROVED',
       autoApproved: true,
@@ -478,19 +529,24 @@ export function submitBalanceAdjustment(
     now
   );
 
-  const actionLabel =
-    input.entryType === 'MANUAL_ADJUSTMENT_CREDIT'
+  const actionLabel = isTopUp
+    ? `Top Up Saldo (+Rp${amount.toLocaleString('id-ID')})`
+    : input.entryType === 'MANUAL_ADJUSTMENT_CREDIT'
       ? `Tambah Kredit (+Rp${amount.toLocaleString('id-ID')})`
       : `Kurangi Debit (-Rp${amount.toLocaleString('id-ID')})`;
 
+  const headerLine = isTopUp
+    ? `💳 PERMINTAAN ACC TOP UP SALDO USER`
+    : `🔐 PERMINTAAN PERSETUJUAN PENYESUAIAN SALDO`;
+
   const approvalText =
-    `🔐 PERMINTAAN PERSETUJUAN PENYESUAIAN SALDO\n\n` +
+    `${headerLine}\n\n` +
     `ID Request: ${requestId}\n` +
     `Pelanggan: ${customerDisplayId}\n` +
     `Saldo Saat Ini: Rp${currentBal.toLocaleString('id-ID')}\n` +
     `Aksi: ${actionLabel}\n` +
     (input.transactionId ? `Ref Transaksi: ${input.transactionId}\n` : '') +
-    `Alasan: ${reason}\n` +
+    `${isTopUp ? 'Catatan' : 'Alasan'}: ${reason}\n` +
     `Diajukan Oleh: ${actor.id} (${actor.role} · ${actor.platform})\n\n` +
     `Silakan klik tombol di bawah untuk ACC atau Tolak permintaan ini:`;
 
@@ -733,6 +789,20 @@ export function decideBalanceAdjustmentRequest(params: {
         : 'Penyesuaian Saldo Ditolak Owner',
       `Req ${params.requestId} | User: ${customerDisplayId} | Nominal: Rp${txOutcome.request.amount.toLocaleString('id-ID')} | Oleh: ${txOutcome.request.requested_by_actor}`
     );
+
+    if (
+      txOutcome.status === 'APPROVED' &&
+      txOutcome.request.entry_type === 'MANUAL_ADJUSTMENT_CREDIT'
+    ) {
+      notifyCustomerBalanceCredited({
+        customerId: txOutcome.request.customer_id,
+        requestId: params.requestId,
+        amount: txOutcome.request.amount,
+        balanceAfter: txOutcome.balanceAfter ?? 0,
+        reason: txOutcome.request.reason,
+        isTopUp: /top\s*up/i.test(txOutcome.request.reason),
+      });
+    }
 
     // Notify requester via Telegram if initiated from Telegram by a different admin
     if (

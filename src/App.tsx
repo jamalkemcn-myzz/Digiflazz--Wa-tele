@@ -15,6 +15,7 @@ import {
   X,
   MessageSquareCode,
   Users,
+  Wallet,
 } from 'lucide-react';
 import { getAuthStatus, logoutSession } from './api/client';
 import type { AdminSession } from './types/admin';
@@ -24,6 +25,7 @@ import { TransactionsPage } from './components/TransactionsPage';
 import { CatalogPage } from './components/CatalogPage';
 import { CouponsPage } from './components/CouponsPage';
 import { RefundsPage } from './components/RefundsPage';
+import { TopUpSaldoPage } from './components/TopUpSaldoPage';
 import { BotsPage } from './components/BotsPage';
 import { BotDemoPage } from './components/BotDemoPage';
 import { LogsPage } from './components/LogsPage';
@@ -37,6 +39,7 @@ type NavKey =
   | 'categories'
   | 'margins'
   | 'coupons'
+  | 'topup'
   | 'refunds'
   | 'bots'
   | 'bot-demo'
@@ -51,6 +54,7 @@ const NAV_ITEMS: Array<{ key: NavKey; label: string; icon: React.ComponentType<{
   { key: 'categories', label: 'Categories', icon: Tags },
   { key: 'margins', label: 'Margin Settings', icon: Percent },
   { key: 'coupons', label: 'Coupons', icon: TicketPercent },
+  { key: 'topup', label: 'Top Up Saldo', icon: Wallet },
   { key: 'refunds', label: 'Refund Ledger', icon: RotateCcw },
   { key: 'customers', label: 'Users', icon: Users },
   { key: 'bots', label: 'Bot Management', icon: Bot },
@@ -67,6 +71,7 @@ export default function App() {
   const [admin, setAdmin] = useState<AdminSession | null>(null);
   const [activeNav, setActiveNav] = useState<NavKey>('overview');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [topUpTargetCustomerId, setTopUpTargetCustomerId] = useState<number | null>(null);
 
   useEffect(() => {
     async function init() {
@@ -227,8 +232,25 @@ export default function App() {
           {activeNav === 'categories' && <CatalogPage initialTab="categories" permissions={admin.permissions} />}
           {activeNav === 'margins' && <CatalogPage initialTab="margins" permissions={admin.permissions} />}
           {activeNav === 'coupons' && <CouponsPage permissions={admin.permissions} />}
+          {activeNav === 'topup' && (
+            <TopUpSaldoPage
+              permissions={admin.permissions}
+              initialCustomerId={topUpTargetCustomerId}
+            />
+          )}
           {activeNav === 'refunds' && <RefundsPage permissions={admin.permissions} />}
-          {activeNav === 'customers' && <CustomersPage />}
+          {activeNav === 'customers' && (
+            <CustomersPage
+              canTopUp={
+                admin.permissions.includes('refunds:adjust') ||
+                admin.permissions.includes('refunds:request')
+              }
+              onTopUpUser={(customerId) => {
+                setTopUpTargetCustomerId(customerId);
+                setActiveNav('topup');
+              }}
+            />
+          )}
           {activeNav === 'bots' && <BotsPage permissions={admin.permissions} />}
           {activeNav === 'bot-demo' && <BotDemoPage admin={admin} />}
           {activeNav === 'logs' && <LogsPage />}
