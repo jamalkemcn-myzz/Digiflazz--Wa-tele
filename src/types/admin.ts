@@ -165,6 +165,30 @@ export interface DigiflazzBalanceResult {
   checkedAt: string;
 }
 
+export interface DigiflazzDepositTicket {
+  id: number;
+  ticket_id: string;
+  requested_amount: number;
+  transfer_amount: number;
+  bank: string;
+  payment_method: string | null;
+  account_no: string | null;
+  notes: string | null;
+  owner_name: string;
+  rc: string | null;
+  actor_id: string;
+  actor_role: string;
+  source_platform: 'DASHBOARD' | 'TELEGRAM';
+  created_at: string;
+}
+
+export interface DigiflazzDepositInfo {
+  configured: boolean;
+  supportedBanks: string[];
+  savedOwnerName: string | null;
+  tickets: DigiflazzDepositTicket[];
+}
+
 export interface BalanceAdjustmentRequestItem {
   id: number;
   request_id: string;

@@ -1,4 +1,4 @@
-import { defaultDigiflazzClient, type DigiflazzPort } from './digiflazz.client';
+import { defaultDigiflazzClient, type DigiflazzDepositResult, type DigiflazzPort } from './digiflazz.client';
 import { runDigiflazzPriceSync, isPriceSyncRunning } from './digiflazz.price-sync';
 import { inquireSupplierTransaction } from './digiflazz.inquiry.service';
 import { dispatchSupplierTransaction } from './digiflazz.transaction.service';
@@ -28,6 +28,16 @@ export class DigiflazzService {
 
   checkBalance() {
     return this.client.checkBalance();
+  }
+
+  createDeposit(params: { amount: number; bank: string; ownerName: string }): Promise<DigiflazzDepositResult> {
+    if (!this.client.createDeposit) {
+      return Promise.resolve({
+        ok: false,
+        errorMessage: 'Client Digiflazz tidak mendukung endpoint deposit',
+      });
+    }
+    return this.client.createDeposit(params);
   }
 }
 

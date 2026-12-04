@@ -92,6 +92,24 @@ export const api = {
         checkedAt: string;
       };
     }>('/api/admin/digiflazz/balance'),
+  getDigiflazzDepositInfo: () =>
+    requestJson<{
+      ok: true;
+      data: {
+        configured: boolean;
+        supportedBanks: string[];
+        savedOwnerName: string | null;
+        tickets: any[];
+      };
+    }>('/api/admin/digiflazz/deposit'),
+  createDigiflazzDeposit: (payload: { bank: string; amount: number; ownerName: string }) =>
+    requestJson<{
+      ok: true;
+      data: any;
+    }>('/api/admin/digiflazz/deposit', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 
   getTransactions: (params: Record<string, string | number | undefined>) => {
     const qs = new URLSearchParams();
@@ -227,30 +245,6 @@ export const api = {
   },
   adjustRefundLedger: (payload: Record<string, unknown>) =>
     requestJson<{ ok: true; data: any }>('/api/admin/refunds/adjust', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    }),
-  adminTopUp: (payload: {
-    customerId?: number;
-    identifier?: string;
-    platform?: 'WHATSAPP' | 'TELEGRAM';
-    createIfMissing?: boolean;
-    amount: number;
-    reason?: string;
-  }) =>
-    requestJson<{
-      ok: true;
-      data: {
-        status: 'APPROVED' | 'PENDING';
-        autoApproved: boolean;
-        requestId: string;
-        customerDisplayId: string;
-        ledgerId?: string;
-        balanceBefore?: number;
-        balanceAfter?: number;
-        ownerTargetsCount?: number;
-      };
-    }>('/api/admin/topup', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),

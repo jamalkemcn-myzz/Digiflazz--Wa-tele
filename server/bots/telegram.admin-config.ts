@@ -1,4 +1,12 @@
 import { config } from '../config/env';
+import {
+  DIGIFLAZZ_DEPOSIT_BANKS,
+  DIGIFLAZZ_MAX_DEPOSIT_AMOUNT,
+  DIGIFLAZZ_MIN_DEPOSIT_AMOUNT,
+  getSavedDepositOwnerName,
+  normalizeDigiflazzDepositBank,
+  requestDigiflazzDepositTicket,
+} from '../integrations/digiflazz.deposit.service';
 import { digiflazzService } from '../integrations/digiflazz.service';
 import { checkAdminPermission, type ResolvedAdmin } from '../services/admin.service';
 import { recordAuditLog } from '../services/audit.service';
@@ -27,7 +35,7 @@ export const TG_ADMIN_MENU_BUTTONS: TelegramInlineButton[][] = [
     { text: '🩺 Status Layanan', callbackData: 'ADMIN_STATUS' },
   ],
   [
-    { text: '➕ Top Up Saldo', callbackData: 'ADMIN_TOPUP_MENU' },
+    { text: '➕ Top Up Digiflazz', callbackData: 'ADMIN_DIGI_TOPUP_MENU' },
     { text: '⚙️ Konfigurasi Bot', callbackData: 'ADMIN_CONFIG_MENU' },
   ],
   [{ text: '🏠 Menu Pelanggan', callbackData: 'MAIN_MENU' }],
@@ -51,10 +59,6 @@ export const TG_ADMIN_CONFIG_BUTTONS: TelegramInlineButton[][] = [
 
 const CANCEL_TO_CONFIG_BUTTONS: TelegramInlineButton[][] = [
   [{ text: '❌ Batal / Menu Konfigurasi', callbackData: 'ADMIN_CONFIG_MENU' }],
-];
-
-const CANCEL_TO_ADMIN_BUTTONS: TelegramInlineButton[][] = [
-  [{ text: '❌ Batal / Panel Admin', callbackData: 'ADMIN_PANEL' }],
 ];
 
 function adminActor(admin: ResolvedAdmin): { id: string; role: string } {
@@ -86,7 +90,7 @@ export async function sendTelegramAdminPanel(
   await transport.reply(
     `🛠️ *Panel Admin Telegram (${admin.role})*\n` +
       `Halo Admin, pilih menu cepat di bawah atau gunakan perintah:\n\n` +
-      `• /topup — Top up saldo user\n` +
+      `• /topup_digiflazz — Top up saldo H2H Digiflazz (tiket deposit)\n` +
       `• /saldo_digiflazz — Cek saldo akun Digiflazz\n` +
       `• /konfigurasi — Menu pengaturan toko & bot\n` +
       `• /set_saldo — Penyesuaian saldo (+/-) user\n` +
@@ -116,6 +120,7 @@ export async function sendDigiflazzBalancePanel(
         `_[Mode Demo: tidak menghubungi server Digiflazz live]_`,
       [
         [{ text: '🔄 Cek Saldo Lagi', callbackData: 'ADMIN_DIGI_BALANCE' }],
+        [{ text: '➕ Top Up Digiflazz', callbackData: 'ADMIN_DIGI_TOPUP_MENU' }],
         [{ text: '🔙 Kembali ke Admin', callbackData: 'ADMIN_PANEL' }],
       ]
     );
@@ -156,6 +161,7 @@ export async function sendDigiflazzBalancePanel(
       `• Waktu: ${new Date().toLocaleString('id-ID', { timeZone: config.timezone || 'Asia/Jakarta' })}`,
     [
       [{ text: '🔄 Refresh Saldo Digiflazz', callbackData: 'ADMIN_DIGI_BALANCE' }],
+      [{ text: '➕ Top Up Digiflazz', callbackData: 'ADMIN_DIGI_TOPUP_MENU' }],
       [{ text: '🔙 Kembali ke Admin', callbackData: 'ADMIN_PANEL' }],
     ]
   );
@@ -319,268 +325,338 @@ async function sendBalancePrompt(
   );
 }
 
-const TOPUP_PRESET_AMOUNTS = [10_000, 25_000, 50_000, 100_000, 250_000, 500_000];
+const DIGI_DEPOSIT_PRESET_AMOUNTS = [50_000, 100_000, 250_000, 500_000, 1_000_000, 2_000_000];
 
-function parseTopUpAmountToken(raw: string): number {
+function parseDigiflazzDepositAmount(raw: string): number {
   const cleaned = raw.trim().replace(/^[+Rp\s]+/i, '').replace(/[.,](?=\d{3}(?:\D|$))/g, '');
   const val = Number(cleaned);
   return Number.isFinite(val) ? Math.round(val) : NaN;
 }
 
-async function executeAdminTopUp(
-  transport: TelegramReplyTransport,
-  admin: ResolvedAdmin,
-  params: {
-    customerId: number;
-    amount: number;
-    reason?: string;
-  },
-  userId: string,
-  dryRun: boolean
-): Promise<void> {
-  const canTopUp =
-    checkAdminPermission(admin, 'refunds:adjust') || checkAdminPermission(admin, 'refunds:request');
-  if (!canTopUp) {
-    await transport.reply('Maaf, izin refunds:request / refunds:adjust diperlukan untuk top up saldo user.', TG_ADMIN_MENU_BUTTONS);
-    return;
-  }
-
-  clearTelegramAdminSession(userId, dryRun);
-
-  if (!Number.isFinite(params.amount) || params.amount < 1 || params.amount > 100_000_000) {
-    await transport.reply('⚠️ Nominal top up harus antara Rp1 hingga Rp100.000.000.', TG_ADMIN_MENU_BUTTONS);
-    return;
-  }
-
-  const amount = Math.round(params.amount);
-  const rawReason = (params.reason || '').trim();
-  if (rawReason.length > 0 && rawReason.length < 5) {
-    await transport.reply('⚠️ Catatan top up minimal 5 karakter (atau kosongkan untuk otomatis).', TG_ADMIN_MENU_BUTTONS);
-    return;
-  }
-  const reason = rawReason || `Top up saldo oleh Admin (${admin.name})`;
-  const currentBal = getCustomerRefundCreditTotal(params.customerId);
-  const displayId = resolveCustomerDisplayId(params.customerId);
-
-  if (dryRun) {
-    await transport.reply(
-      `➕ *[Mode Demo] Top Up Saldo User*\n\n` +
-        `• User: *${displayId}*\n` +
-        `• Nominal Top Up: *+Rp${amount.toLocaleString('id-ID')}*\n` +
-        `• Estimasi Saldo: Rp${currentBal.toLocaleString('id-ID')} -> *Rp${(currentBal + amount).toLocaleString('id-ID')}*\n` +
-        `• Catatan: ${reason}\n` +
-        `• Status Demo: ${admin.role === 'OWNER' ? 'Auto-ACC Owner Telegram' : 'Menunggu ACC Owner via Telegram'}\n\n_[Mode Demo: tidak menulis ke database]_`,
-      TG_ADMIN_MENU_BUTTONS
-    );
-    return;
-  }
-
-  try {
-    const res = submitBalanceAdjustment(
-      {
-        customerId: params.customerId,
-        entryType: 'MANUAL_ADJUSTMENT_CREDIT',
-        amount,
-        reason,
-        kind: 'TOPUP',
-      },
-      {
-        id: adminActor(admin).id,
-        role: admin.role,
-        platform: 'TELEGRAM',
-        telegramUserId: admin.platformUserId,
-      }
-    );
-
-    if (res.autoApproved) {
-      await transport.reply(
-        `✅ *Top Up Saldo User Berhasil (Auto-ACC Owner)!*\n\n` +
-          `• User: *${res.customerDisplayId}*\n` +
-          `• Nominal Top Up: *+Rp${amount.toLocaleString('id-ID')}*\n` +
-          `• Saldo Sebelumnya: Rp${(res.balanceBefore ?? 0).toLocaleString('id-ID')}\n` +
-          `• Saldo Terbaru: *Rp${(res.balanceAfter ?? 0).toLocaleString('id-ID')}*\n` +
-          `• ID Request: ${res.requestId}\n` +
-          `• ID Ledger: ${res.ledgerId}\n` +
-          `• Catatan: ${reason}`,
-        TG_ADMIN_MENU_BUTTONS
-      );
-      return;
-    }
-
-    await transport.reply(
-      `⏳ *Permintaan Top Up Saldo Dikirim ke Owner!*\n\n` +
-        `• ID Request: *${res.requestId}*\n` +
-        `• User: *${res.customerDisplayId}*\n` +
-        `• Nominal Top Up: *+Rp${amount.toLocaleString('id-ID')}*\n` +
-        `• Catatan: ${reason}\n\n` +
-        `Menunggu persetujuan (ACC) Owner melalui akun Telegram Owner.`,
-      TG_ADMIN_MENU_BUTTONS
-    );
-  } catch (err) {
-    await transport.reply(
-      `❌ Gagal memproses top up saldo user: ${err instanceof Error ? err.message : 'kesalahan tidak diketahui'}`,
-      TG_ADMIN_MENU_BUTTONS
-    );
-  }
+function formatBankButtonLabel(bank: string): string {
+  if (bank === 'Flip') return '📱 Flip';
+  if (bank === 'ShopeePay') return '🛒 ShopeePay';
+  return `🏦 ${bank}`;
 }
 
-async function sendTopUpUserPrompt(
+async function sendDigiflazzTopUpMenu(
   transport: TelegramReplyTransport,
   admin: ResolvedAdmin,
   userId: string,
   dryRun: boolean
 ): Promise<void> {
-  const canTopUp =
-    checkAdminPermission(admin, 'refunds:adjust') || checkAdminPermission(admin, 'refunds:request');
-  if (!canTopUp) {
+  if (!checkAdminPermission(admin, 'digiflazz:deposit')) {
     await transport.reply(
-      'Maaf, izin refunds:request / refunds:adjust diperlukan untuk top up saldo user.',
+      'Maaf, izin digiflazz:deposit (OWNER/ADMIN) diperlukan untuk top up saldo H2H Digiflazz.',
       TG_ADMIN_MENU_BUTTONS
     );
     return;
   }
-  setTelegramAdminSession(userId, { mode: 'AWAITING_TOPUP_USER', updatedAt: Date.now() }, dryRun);
-  const approvalNote =
-    admin.role === 'OWNER'
-      ? 'Anda login sebagai *OWNER* di Telegram — top up akan langsung masuk (Auto-ACC).'
-      : 'Permintaan top up akan otomatis dikirim ke *Telegram Owner* untuk persetujuan (ACC).';
+  clearTelegramAdminSession(userId, dryRun);
+
+  if (!dryRun && !digiflazzService.isConfigured()) {
+    await transport.reply(
+      '⚠️ Kredensial Digiflazz belum dikonfigurasi pada server (.env), sehingga tiket deposit H2H belum dapat dibuat.',
+      TG_ADMIN_MENU_BUTTONS
+    );
+    return;
+  }
+
+  let balanceNote = '';
+  if (!dryRun && digiflazzService.isConfigured()) {
+    const bal = await digiflazzService.checkBalance().catch(() => null);
+    if (bal?.ok && typeof bal.balance === 'number') {
+      balanceNote = `• Saldo Digiflazz Saat Ini: *Rp${bal.balance.toLocaleString('id-ID')}*\n`;
+    }
+  } else if (dryRun) {
+    balanceNote = `• Saldo Digiflazz (Demo): *Rp1.250.000*\n`;
+  }
+
+  const savedOwner = getSavedDepositOwnerName();
+  const bankRows: TelegramInlineButton[][] = [];
+  for (let i = 0; i < DIGIFLAZZ_DEPOSIT_BANKS.length; i += 2) {
+    bankRows.push(
+      DIGIFLAZZ_DEPOSIT_BANKS.slice(i, i + 2).map((bank) => ({
+        text: formatBankButtonLabel(bank),
+        callbackData: `ADMIN_DIGI_BANK_${bank}`,
+      }))
+    );
+  }
+  bankRows.push([{ text: '💰 Cek Saldo Digiflazz', callbackData: 'ADMIN_DIGI_BALANCE' }]);
+  bankRows.push([{ text: '🔙 Kembali ke Admin', callbackData: 'ADMIN_PANEL' }]);
+
   await transport.reply(
-    `➕ *Top Up Saldo User*\n\n` +
-      `${approvalNote}\n\n` +
-      `Kirim *No WA / ID Telegram / Username* user tujuan:\n` +
-      `• Contoh 1 (pilih nominal): \`6281234567890\` atau \`8686345389\`\n` +
-      `• Contoh 2 (langsung proses): \`6281234567890 50000 Transfer BCA\``,
-    CANCEL_TO_ADMIN_BUTTONS
+    `➕ *Top Up Saldo H2H Digiflazz*\n\n` +
+      balanceNote +
+      (savedOwner ? `• Rekening Pengirim Tersimpan: *${savedOwner}*\n` : '') +
+      `\nPilih Bank / Metode Deposit tujuan, atau kirim perintah cepat:\n` +
+      `\`/topup_digiflazz <BANK> <NOMINAL> [NAMA_REK_PENGIRIM]\`\n` +
+      `Contoh: \`/topup_digiflazz BCA 500000 Budi Santoso\``,
+    bankRows
   );
 }
 
-async function promptTopUpAmountSelection(
+async function promptDigiflazzDepositAmount(
   transport: TelegramReplyTransport,
   admin: ResolvedAdmin,
-  customerId: number,
+  bank: string,
   userId: string,
   dryRun: boolean
 ): Promise<void> {
-  const currentBal = getCustomerRefundCreditTotal(customerId);
-  const displayId = resolveCustomerDisplayId(customerId);
+  if (!checkAdminPermission(admin, 'digiflazz:deposit')) {
+    await transport.reply('Maaf, izin digiflazz:deposit diperlukan.', TG_ADMIN_MENU_BUTTONS);
+    return;
+  }
+  const normalizedBank = normalizeDigiflazzDepositBank(bank);
+  if (!normalizedBank) {
+    await transport.reply(
+      `⚠️ Bank tidak dikenali. Pilih dari: ${DIGIFLAZZ_DEPOSIT_BANKS.join(', ')}.`,
+      TG_ADMIN_MENU_BUTTONS
+    );
+    return;
+  }
+
   setTelegramAdminSession(
     userId,
-    {
-      mode: 'AWAITING_TOPUP_AMOUNT',
-      targetCustomerId: customerId,
-      targetDisplayId: displayId,
-      currentBalance: currentBal,
-      updatedAt: Date.now(),
-    },
+    { mode: 'AWAITING_DIGI_TOPUP_AMOUNT', bank: normalizedBank, updatedAt: Date.now() },
     dryRun
   );
 
   const presetRows: TelegramInlineButton[][] = [];
-  for (let i = 0; i < TOPUP_PRESET_AMOUNTS.length; i += 2) {
+  for (let i = 0; i < DIGI_DEPOSIT_PRESET_AMOUNTS.length; i += 2) {
     presetRows.push(
-      TOPUP_PRESET_AMOUNTS.slice(i, i + 2).map((amt) => ({
-        text: `➕ Rp${amt.toLocaleString('id-ID')}`,
-        callbackData: `ADMIN_TOPUP_EXEC_${customerId}_${amt}`,
+      DIGI_DEPOSIT_PRESET_AMOUNTS.slice(i, i + 2).map((amt) => ({
+        text: `💵 Rp${amt.toLocaleString('id-ID')}`,
+        callbackData: `ADMIN_DIGI_AMT_${normalizedBank}_${amt}`,
       }))
     );
   }
-  presetRows.push([{ text: '🔄 Ganti User Tujuan', callbackData: 'ADMIN_TOPUP_MENU' }]);
+  presetRows.push([{ text: '🔄 Ganti Bank', callbackData: 'ADMIN_DIGI_TOPUP_MENU' }]);
   presetRows.push([{ text: '❌ Batal / Panel Admin', callbackData: 'ADMIN_PANEL' }]);
 
   await transport.reply(
-    `💳 *Pilih Nominal Top Up Saldo*\n\n` +
-      `• User Tujuan: *${displayId}*\n` +
-      `• Saldo Saat Ini: *Rp${currentBal.toLocaleString('id-ID')}*\n` +
-      `• Approval: ${admin.role === 'OWNER' ? 'Auto-ACC Owner' : 'Butuh ACC Telegram Owner'}\n\n` +
-      `Tap tombol nominal di bawah, atau ketik nominal manual (contoh: \`75000\` atau \`75000 Transfer Mandiri\`):`,
+    `🏦 *Pilih Nominal Deposit Digiflazz (${normalizedBank})*\n\n` +
+      `• Minimal Deposit: *Rp${DIGIFLAZZ_MIN_DEPOSIT_AMOUNT.toLocaleString('id-ID')}*\n` +
+      `• Maksimal Deposit: *Rp${DIGIFLAZZ_MAX_DEPOSIT_AMOUNT.toLocaleString('id-ID')}*\n\n` +
+      `Tap tombol nominal di bawah, atau ketik nominal manual (contoh: \`350000\`):`,
     presetRows
   );
 }
 
-async function applyTopUpUserInput(
+async function promptDigiflazzDepositOwner(
   transport: TelegramReplyTransport,
   admin: ResolvedAdmin,
-  rawText: string,
+  bank: string,
+  amount: number,
   userId: string,
   dryRun: boolean
 ): Promise<void> {
-  const canTopUp =
-    checkAdminPermission(admin, 'refunds:adjust') || checkAdminPermission(admin, 'refunds:request');
-  if (!canTopUp) {
-    clearTelegramAdminSession(userId, dryRun);
-    await transport.reply('Maaf, izin refunds:request / refunds:adjust diperlukan.', TG_ADMIN_MENU_BUTTONS);
+  if (!checkAdminPermission(admin, 'digiflazz:deposit')) {
+    await transport.reply('Maaf, izin digiflazz:deposit diperlukan.', TG_ADMIN_MENU_BUTTONS);
     return;
   }
-
-  const tokens = rawText.trim().split(/\s+/);
-  const identifier = tokens[0] || '';
-  const found = findCustomerByIdentifier(identifier);
-  if (!found) {
+  const normalizedBank = normalizeDigiflazzDepositBank(bank);
+  if (!normalizedBank) {
     clearTelegramAdminSession(userId, dryRun);
+    await transport.reply('⚠️ Bank deposit tidak valid.', TG_ADMIN_MENU_BUTTONS);
+    return;
+  }
+  const cleanAmount = Math.round(amount);
+  if (
+    !Number.isFinite(cleanAmount) ||
+    cleanAmount < DIGIFLAZZ_MIN_DEPOSIT_AMOUNT ||
+    cleanAmount > DIGIFLAZZ_MAX_DEPOSIT_AMOUNT
+  ) {
     await transport.reply(
-      `❌ User "${identifier}" tidak ditemukan.\nPastikan user sudah pernah chat bot atau masukkan Nomor WA / ID Telegram yang benar.`,
+      `⚠️ Nominal top up Digiflazz harus antara Rp${DIGIFLAZZ_MIN_DEPOSIT_AMOUNT.toLocaleString('id-ID')} hingga Rp${DIGIFLAZZ_MAX_DEPOSIT_AMOUNT.toLocaleString('id-ID')}.`,
       [
-        [{ text: '🔄 Coba Lagi Top Up', callbackData: 'ADMIN_TOPUP_MENU' }],
+        [{ text: '🔄 Ulangi Nominal', callbackData: `ADMIN_DIGI_BANK_${normalizedBank}` }],
         [{ text: '🔙 Kembali ke Admin', callbackData: 'ADMIN_PANEL' }],
       ]
     );
     return;
   }
 
-  if (tokens.length === 1) {
-    await promptTopUpAmountSelection(transport, admin, found.customer.id, userId, dryRun);
-    return;
-  }
-
-  const amount = parseTopUpAmountToken(tokens[1]);
-  if (!Number.isFinite(amount) || amount <= 0) {
-    clearTelegramAdminSession(userId, dryRun);
-    await transport.reply(
-      '⚠️ Nominal tidak valid. Contoh: `/topup 6281234567890 50000 Transfer BCA`',
-      [
-        [{ text: '🔄 Coba Lagi Top Up', callbackData: 'ADMIN_TOPUP_MENU' }],
-        [{ text: '🔙 Kembali ke Admin', callbackData: 'ADMIN_PANEL' }],
-      ]
-    );
-    return;
-  }
-
-  const reason = tokens.slice(2).join(' ').trim() || undefined;
-  await executeAdminTopUp(
-    transport,
-    admin,
-    { customerId: found.customer.id, amount, reason },
+  setTelegramAdminSession(
     userId,
+    { mode: 'AWAITING_DIGI_TOPUP_OWNER', bank: normalizedBank, amount: cleanAmount, updatedAt: Date.now() },
     dryRun
+  );
+
+  const savedOwner = getSavedDepositOwnerName();
+  const buttons: TelegramInlineButton[][] = [];
+  if (savedOwner) {
+    buttons.push([
+      {
+        text: `👤 Gunakan: ${savedOwner.slice(0, 28)}`,
+        callbackData: `ADMIN_DIGI_EXEC_${normalizedBank}_${cleanAmount}`,
+      },
+    ]);
+  }
+  buttons.push([{ text: '🔄 Ganti Nominal', callbackData: `ADMIN_DIGI_BANK_${normalizedBank}` }]);
+  buttons.push([{ text: '❌ Batal / Panel Admin', callbackData: 'ADMIN_PANEL' }]);
+
+  await transport.reply(
+    `👤 *Masukkan Nama Pemilik Rekening Pengirim*\n\n` +
+      `• Bank Tujuan: *${normalizedBank}*\n` +
+      `• Nominal Request: *Rp${cleanAmount.toLocaleString('id-ID')}*\n\n` +
+      `Kirim *nama lengkap pemilik rekening bank/e-wallet pengirim* (sesuai \`owner_name\` mutasi transfer agar deposit otomatis masuk ke akun Digiflazz Anda)` +
+      (savedOwner ? `, atau tap tombol di bawah untuk memakai *${savedOwner}*:` : ':'),
+    buttons
   );
 }
 
-async function applyTopUpAmountInput(
+async function executeDigiflazzDeposit(
   transport: TelegramReplyTransport,
   admin: ResolvedAdmin,
-  targetCustomerId: number,
-  rawText: string,
+  params: {
+    bank: string;
+    amount: number;
+    ownerName: string;
+  },
   userId: string,
   dryRun: boolean
 ): Promise<void> {
-  const tokens = rawText.trim().split(/\s+/);
-  const amount = parseTopUpAmountToken(tokens[0] || '');
-  if (!Number.isFinite(amount) || amount <= 0) {
+  if (!checkAdminPermission(admin, 'digiflazz:deposit')) {
     clearTelegramAdminSession(userId, dryRun);
+    await transport.reply('Maaf, izin digiflazz:deposit diperlukan untuk membuat tiket top up Digiflazz.', TG_ADMIN_MENU_BUTTONS);
+    return;
+  }
+
+  clearTelegramAdminSession(userId, dryRun);
+  const normalizedBank = normalizeDigiflazzDepositBank(params.bank);
+  if (!normalizedBank) {
     await transport.reply(
-      '⚠️ Nominal top up tidak valid. Masukkan angka positif (contoh: `50000` atau `50000 Transfer BCA`).',
+      `⚠️ Bank tidak didukung. Pilihan: ${DIGIFLAZZ_DEPOSIT_BANKS.join(', ')}.`,
+      TG_ADMIN_MENU_BUTTONS
+    );
+    return;
+  }
+  const cleanAmount = Math.round(params.amount);
+  const cleanOwner = params.ownerName.replace(/[\r\n\t]+/g, ' ').trim();
+
+  if (dryRun) {
+    const demoUnique = 321;
+    const demoTotal = cleanAmount + demoUnique;
+    await transport.reply(
+      `🎫 *[Mode Demo] Tiket Deposit H2H Digiflazz*\n\n` +
+        `• Bank Tujuan: *${normalizedBank}* (Bank Transfer)\n` +
+        `• No. Rekening Tujuan: \`880012345678\`\n` +
+        `• Nominal Transfer Tepat: *Rp${demoTotal.toLocaleString('id-ID')}*\n` +
+        `• Berita Transfer Wajib: \`DFD-DEMO-991\`\n` +
+        `• Atas Nama Pengirim: *${cleanOwner}*\n\n` +
+        `⚠️ _Transfer WAJIB sesuai nominal tepat sampai 3 digit terakhir + berita transfer agar saldo H2H masuk otomatis._\n\n` +
+        `_[Mode Demo: tidak memanggil API live /v1/deposit Digiflazz]_`,
       [
-        [{ text: '🔄 Ulangi Top Up', callbackData: 'ADMIN_TOPUP_MENU' }],
+        [{ text: '💰 Cek Saldo Digiflazz', callbackData: 'ADMIN_DIGI_BALANCE' }],
+        [{ text: '➕ Top Up Lagi', callbackData: 'ADMIN_DIGI_TOPUP_MENU' }],
         [{ text: '🔙 Kembali ke Admin', callbackData: 'ADMIN_PANEL' }],
       ]
     );
     return;
   }
-  const reason = tokens.slice(1).join(' ').trim() || undefined;
-  await executeAdminTopUp(
+
+  const outcome = await requestDigiflazzDepositTicket(
+    {
+      bank: normalizedBank,
+      amount: cleanAmount,
+      ownerName: cleanOwner,
+    },
+    {
+      id: adminActor(admin).id,
+      role: admin.role,
+      platform: 'TELEGRAM',
+    }
+  );
+
+  if (!outcome.ok) {
+    await transport.reply(
+      `❌ *Gagal Membuat Tiket Deposit Digiflazz*\n${outcome.errorMessage}`,
+      [
+        [{ text: '🔄 Coba Lagi', callbackData: 'ADMIN_DIGI_TOPUP_MENU' }],
+        [{ text: '🔙 Kembali ke Admin', callbackData: 'ADMIN_PANEL' }],
+      ]
+    );
+    return;
+  }
+
+  const t = outcome.ticket;
+  await transport.reply(
+    `✅ *Tiket Deposit H2H Digiflazz Berhasil Dibuat!*\n\n` +
+      `• ID Tiket Internal: *${t.ticket_id}*\n` +
+      `• Bank / Metode: *${t.bank}* (${t.payment_method || 'Bank Transfer'})\n` +
+      `• Rekening Tujuan: \`${t.account_no || '-'}\`\n` +
+      `• Nominal Request: Rp${t.requested_amount.toLocaleString('id-ID')}\n` +
+      `• *NOMINAL TRANSFER TEPAT*: *Rp${t.transfer_amount.toLocaleString('id-ID')}*\n` +
+      `• *BERITA TRANSFER WAJIB*: \`${t.notes || '-'}\`\n` +
+      `• Nama Pengirim: ${t.owner_name}\n\n` +
+      `⚠️ *Penting:* Transfer persis sebesar *Rp${t.transfer_amount.toLocaleString('id-ID')}* (termasuk kode unik) dan cantumkan berita \`${t.notes || '-'}\` dari rekening atas nama *${t.owner_name}*.`,
+    [
+      [{ text: '💰 Cek Saldo Digiflazz', callbackData: 'ADMIN_DIGI_BALANCE' }],
+      [{ text: '➕ Top Up Lagi', callbackData: 'ADMIN_DIGI_TOPUP_MENU' }],
+      [{ text: '🔙 Kembali ke Admin', callbackData: 'ADMIN_PANEL' }],
+    ]
+  );
+}
+
+async function applyDigiflazzDepositSlashArgs(
+  transport: TelegramReplyTransport,
+  admin: ResolvedAdmin,
+  args: string[],
+  userId: string,
+  dryRun: boolean
+): Promise<void> {
+  if (!checkAdminPermission(admin, 'digiflazz:deposit')) {
+    await transport.reply(
+      'Maaf, izin digiflazz:deposit (OWNER/ADMIN) diperlukan untuk top up saldo H2H Digiflazz.',
+      TG_ADMIN_MENU_BUTTONS
+    );
+    return;
+  }
+
+  if (args.length === 0) {
+    await sendDigiflazzTopUpMenu(transport, admin, userId, dryRun);
+    return;
+  }
+
+  const bank = normalizeDigiflazzDepositBank(args[0]);
+  if (!bank) {
+    await transport.reply(
+      `⚠️ Bank "${args[0]}" tidak valid.\nFormat: \`/topup_digiflazz <BANK> <NOMINAL> [NAMA_REK_PENGIRIM]\`\nPilihan bank: ${DIGIFLAZZ_DEPOSIT_BANKS.join(', ')}`,
+      TG_ADMIN_MENU_BUTTONS
+    );
+    return;
+  }
+
+  if (args.length === 1) {
+    await promptDigiflazzDepositAmount(transport, admin, bank, userId, dryRun);
+    return;
+  }
+
+  const amount = parseDigiflazzDepositAmount(args[1]);
+  if (
+    !Number.isFinite(amount) ||
+    amount < DIGIFLAZZ_MIN_DEPOSIT_AMOUNT ||
+    amount > DIGIFLAZZ_MAX_DEPOSIT_AMOUNT
+  ) {
+    await transport.reply(
+      `⚠️ Nominal top up Digiflazz harus antara Rp${DIGIFLAZZ_MIN_DEPOSIT_AMOUNT.toLocaleString('id-ID')} hingga Rp${DIGIFLAZZ_MAX_DEPOSIT_AMOUNT.toLocaleString('id-ID')}.`,
+      TG_ADMIN_MENU_BUTTONS
+    );
+    return;
+  }
+
+  const inlineOwner = args.slice(2).join(' ').trim();
+  const ownerName = inlineOwner || getSavedDepositOwnerName() || '';
+  if (!ownerName) {
+    await promptDigiflazzDepositOwner(transport, admin, bank, amount, userId, dryRun);
+    return;
+  }
+
+  await executeDigiflazzDeposit(
     transport,
     admin,
-    { customerId: targetCustomerId, amount, reason },
+    { bank, amount, ownerName },
     userId,
     dryRun
   );
@@ -1070,23 +1146,37 @@ export async function handleTelegramAdminConfigCallback(params: {
     await sendTelegramAdminPanel(transport, admin, userId, dryRun);
     return true;
   }
-  if (data === 'ADMIN_TOPUP_MENU') {
-    await sendTopUpUserPrompt(transport, admin, userId, dryRun);
+  if (data === 'ADMIN_DIGI_TOPUP_MENU') {
+    await sendDigiflazzTopUpMenu(transport, admin, userId, dryRun);
     return true;
   }
-  if (data.startsWith('ADMIN_TOPUP_EXEC_')) {
-    const rest = data.slice('ADMIN_TOPUP_EXEC_'.length);
-    const parts = rest.split('_');
-    const customerId = Number(parts[0]);
-    const amount = Number(parts[1]);
-    if (!Number.isInteger(customerId) || customerId <= 0 || !Number.isFinite(amount) || amount <= 0) {
-      await transport.reply('⚠️ Parameter top up tidak valid.', TG_ADMIN_MENU_BUTTONS);
+  if (data.startsWith('ADMIN_DIGI_BANK_')) {
+    const bank = data.slice('ADMIN_DIGI_BANK_'.length);
+    await promptDigiflazzDepositAmount(transport, admin, bank, userId, dryRun);
+    return true;
+  }
+  if (data.startsWith('ADMIN_DIGI_AMT_')) {
+    const rest = data.slice('ADMIN_DIGI_AMT_'.length);
+    const sep = rest.lastIndexOf('_');
+    const bank = sep > 0 ? rest.slice(0, sep) : '';
+    const amount = sep > 0 ? Number(rest.slice(sep + 1)) : NaN;
+    await promptDigiflazzDepositOwner(transport, admin, bank, amount, userId, dryRun);
+    return true;
+  }
+  if (data.startsWith('ADMIN_DIGI_EXEC_')) {
+    const rest = data.slice('ADMIN_DIGI_EXEC_'.length);
+    const sep = rest.lastIndexOf('_');
+    const bank = sep > 0 ? rest.slice(0, sep) : '';
+    const amount = sep > 0 ? Number(rest.slice(sep + 1)) : NaN;
+    const savedOwner = getSavedDepositOwnerName();
+    if (!savedOwner) {
+      await promptDigiflazzDepositOwner(transport, admin, bank, amount, userId, dryRun);
       return true;
     }
-    await executeAdminTopUp(
+    await executeDigiflazzDeposit(
       transport,
       admin,
-      { customerId, amount, reason: `Top up saldo oleh Admin (${admin.name})` },
+      { bank, amount, ownerName: savedOwner },
       userId,
       dryRun
     );
@@ -1242,7 +1332,7 @@ export async function handleTelegramAdminPendingSessionInput(params: {
 
   const lower = text.trim().toLowerCase();
   if (lower === 'batal' || lower === 'cancel') {
-    if (session.mode === 'AWAITING_TOPUP_USER' || session.mode === 'AWAITING_TOPUP_AMOUNT') {
+    if (session.mode === 'AWAITING_DIGI_TOPUP_AMOUNT' || session.mode === 'AWAITING_DIGI_TOPUP_OWNER') {
       await sendTelegramAdminPanel(transport, admin, userId, dryRun);
     } else {
       await sendTelegramAdminConfigMenu(transport, admin, userId, dryRun);
@@ -1266,12 +1356,19 @@ export async function handleTelegramAdminPendingSessionInput(params: {
     await applyBalanceInput(transport, admin, text, userId, dryRun);
     return true;
   }
-  if (session.mode === 'AWAITING_TOPUP_USER') {
-    await applyTopUpUserInput(transport, admin, text, userId, dryRun);
+  if (session.mode === 'AWAITING_DIGI_TOPUP_AMOUNT') {
+    const amount = parseDigiflazzDepositAmount(text);
+    await promptDigiflazzDepositOwner(transport, admin, session.bank, amount, userId, dryRun);
     return true;
   }
-  if (session.mode === 'AWAITING_TOPUP_AMOUNT') {
-    await applyTopUpAmountInput(transport, admin, session.targetCustomerId, text, userId, dryRun);
+  if (session.mode === 'AWAITING_DIGI_TOPUP_OWNER') {
+    await executeDigiflazzDeposit(
+      transport,
+      admin,
+      { bank: session.bank, amount: session.amount, ownerName: text },
+      userId,
+      dryRun
+    );
     return true;
   }
   if (session.mode === 'AWAITING_VOUCHER_CREATE') {
@@ -1297,7 +1394,7 @@ export async function handleTelegramAdminConfigSlashCommand(params: {
   const configCmds = new Set([
     'konfigurasi',
     'topup',
-    'topup_saldo',
+    'topup_digiflazz',
     'saldo_digiflazz',
     'cek_saldo_digiflazz',
     'set_deskripsi',
@@ -1322,12 +1419,8 @@ export async function handleTelegramAdminConfigSlashCommand(params: {
     await sendTelegramAdminConfigMenu(transport, admin, userId, dryRun);
     return true;
   }
-  if (cmd === 'topup' || cmd === 'topup_saldo') {
-    if (args.length === 0) {
-      await sendTopUpUserPrompt(transport, admin, userId, dryRun);
-      return true;
-    }
-    await applyTopUpUserInput(transport, admin, args.join(' '), userId, dryRun);
+  if (cmd === 'topup' || cmd === 'topup_digiflazz') {
+    await applyDigiflazzDepositSlashArgs(transport, admin, args, userId, dryRun);
     return true;
   }
   if (cmd === 'saldo_digiflazz' || cmd === 'cek_saldo_digiflazz') {

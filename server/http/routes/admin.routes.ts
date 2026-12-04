@@ -26,10 +26,13 @@ import {
 import {
   listCustomersDetailed,
   getCustomerDisplayMap,
-  findCustomerByIdentifier,
-  resolveOrCreateCustomer,
 } from '../../services/customer.service';
-import { extractWhatsappPhoneFromJid } from '../../domain/masking';
+import {
+  DIGIFLAZZ_DEPOSIT_BANKS,
+  getSavedDepositOwnerName,
+  listDigiflazzDepositTickets,
+  requestDigiflazzDepositTicket,
+} from '../../integrations/digiflazz.deposit.service';
 import {
   setGlobalMargin,
   setCategoryMargin,
@@ -140,6 +143,40 @@ adminRouter.get('/digiflazz/balance', requirePermission('overview:read'), async 
       checkedAt: new Date().toISOString(),
     },
   });
+});
+
+adminRouter.get('/digiflazz/deposit', requirePermission('overview:read'), (_req: Request, res: Response) => {
+  res.json({
+    ok: true,
+    data: {
+      configured: digiflazzService.isConfigured(),
+      supportedBanks: [...DIGIFLAZZ_DEPOSIT_BANKS],
+      savedOwnerName: getSavedDepositOwnerName(),
+      tickets: listDigiflazzDepositTickets(20),
+    },
+  });
+});
+
+adminRouter.post('/digiflazz/deposit', requirePermission('digiflazz:deposit'), async (req: Request, res: Response) => {
+  const amount = Number(req.body?.amount);
+  const bank = typeof req.body?.bank === 'string' ? req.body.bank : '';
+  const ownerName = typeof req.body?.ownerName === 'string' ? req.body.ownerName : '';
+
+  const outcome = await requestDigiflazzDepositTicket(
+    { amount, bank, ownerName },
+    {
+      id: req.admin!.username,
+      role: req.admin!.role,
+      platform: 'DASHBOARD',
+    }
+  );
+
+  if (!outcome.ok) {
+    res.status(400).json({ ok: false, error: outcome.errorMessage });
+    return;
+  }
+
+  res.status(201).json({ ok: true, data: outcome.ticket });
 });
 
 // B. TRANSACTIONS
@@ -493,7 +530,7 @@ adminRouter.put('/margins/product/:id', requirePermission('margins:write'), (req
   }
 });
 
-// G. REFUNDS & ADMIN TOP UP (Internal only - no customer self-deposit endpoints)
+// G. REFUNDS (Internal only - zero customer self-deposit endpoints)
 adminRouter.get('/refunds', requirePermission('refunds:read'), (req: Request, res: Response) => {
   const page = Number(req.query.page) || 1;
   res.json({
@@ -528,107 +565,6 @@ adminRouter.get('/users', requirePermission('overview:read'), (req: Request, res
     search: typeof req.query.search === 'string' ? req.query.search : undefined,
   });
   res.json({ ok: true, data });
-});
-
-adminRouter.post('/topup', (req: Request, res: Response, next) => {
-  try {
-    const canTopUp =
-      hasPermission(req.admin!.role, req.admin!.permissions, 'refunds:adjust') ||
-      hasPermission(req.admin!.role, req.admin!.permissions, 'refunds:request');
-    if (!canTopUp) {
-      recordAuditLog({
-        actorId: req.admin!.username,
-        actorRole: req.admin!.role,
-        action: 'PERMISSION_DENIED',
-        targetType: 'API',
-        targetId: req.originalUrl,
-        details: { requiredPermission: 'refunds:request' },
-      });
-      res.status(403).json({ ok: false, error: 'Akses ditolak: membutuhkan izin top up saldo user' });
-      return;
-    }
-
-    const rawAmount = Number(req.body?.amount);
-    if (!Number.isFinite(rawAmount) || rawAmount < 1 || rawAmount > 100_000_000) {
-      res.status(400).json({ ok: false, error: 'Nominal top up wajib berupa angka positif (Rp1 - Rp100.000.000)' });
-      return;
-    }
-    const amount = Math.round(rawAmount);
-
-    const rawReason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : '';
-    if (rawReason.length > 0 && rawReason.length < 5) {
-      res.status(400).json({ ok: false, error: 'Catatan top up minimal 5 karakter (atau kosongkan untuk otomatis)' });
-      return;
-    }
-    const reason = rawReason || `Top up saldo oleh Admin (${req.admin!.username})`;
-
-    let targetCustomerId: number | null = null;
-    const rawCustomerId = req.body?.customerId;
-    if (rawCustomerId !== undefined && rawCustomerId !== null && rawCustomerId !== '') {
-      const parsedId = Number(rawCustomerId);
-      if (!Number.isInteger(parsedId) || parsedId <= 0) {
-        res.status(400).json({ ok: false, error: 'ID pelanggan tidak valid' });
-        return;
-      }
-      targetCustomerId = parsedId;
-    } else {
-      const identifier = typeof req.body?.identifier === 'string' ? req.body.identifier.trim() : '';
-      if (!identifier) {
-        res.status(400).json({ ok: false, error: 'Pilih user atau masukkan Nomor WhatsApp / ID Telegram tujuan' });
-        return;
-      }
-      const existing = findCustomerByIdentifier(identifier);
-      if (existing) {
-        targetCustomerId = existing.customer.id;
-      } else if (req.body?.createIfMissing) {
-        const platform = req.body?.platform === 'WHATSAPP' || req.body?.platform === 'TELEGRAM' ? req.body.platform : null;
-        if (!platform) {
-          res.status(400).json({ ok: false, error: 'Pilih platform (WHATSAPP atau TELEGRAM) untuk user baru' });
-          return;
-        }
-        if (platform === 'WHATSAPP') {
-          const normalizedPhone = extractWhatsappPhoneFromJid(identifier);
-          if (!/^\d{8,16}$/.test(normalizedPhone)) {
-            res.status(400).json({ ok: false, error: 'Nomor WhatsApp tidak valid (gunakan format 628xxx / 08xxx, 8-16 digit)' });
-            return;
-          }
-          targetCustomerId = resolveOrCreateCustomer({
-            platform: 'WHATSAPP',
-            platformUserId: normalizedPhone,
-          }).customer.id;
-        } else {
-          if (!/^\d{4,20}$/.test(identifier)) {
-            res.status(400).json({ ok: false, error: 'ID Telegram user harus berupa angka 4-20 digit' });
-            return;
-          }
-          targetCustomerId = resolveOrCreateCustomer({
-            platform: 'TELEGRAM',
-            platformUserId: identifier,
-          }).customer.id;
-        }
-      } else {
-        res.status(404).json({
-          ok: false,
-          error: `User "${identifier}" belum terdaftar. Pilih user dari daftar atau aktifkan opsi daftarkan user baru.`,
-        });
-        return;
-      }
-    }
-
-    const result = submitBalanceAdjustment(
-      {
-        customerId: targetCustomerId,
-        entryType: 'MANUAL_ADJUSTMENT_CREDIT',
-        amount,
-        reason,
-        kind: 'TOPUP',
-      },
-      { id: req.admin!.username, role: req.admin!.role, platform: 'DASHBOARD' }
-    );
-    res.status(201).json({ ok: true, data: result });
-  } catch (err) {
-    next(err);
-  }
 });
 
 adminRouter.post('/refunds/adjust', (req: Request, res: Response, next) => {

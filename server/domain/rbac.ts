@@ -22,6 +22,7 @@ export const ALL_PERMISSIONS = [
   'maintenance:toggle',
   'backups:manage',
   'admins:manage',
+  'digiflazz:deposit',
 ] as const;
 
 export type Permission = (typeof ALL_PERMISSIONS)[number];
@@ -47,6 +48,7 @@ const ROLE_DEFAULT_PERMISSIONS: Record<AdminRole, ReadonlySet<Permission>> = {
     'settings:read',
     'maintenance:toggle',
     'backups:manage',
+    'digiflazz:deposit',
   ]),
   OPERATOR: new Set([
     'overview:read',

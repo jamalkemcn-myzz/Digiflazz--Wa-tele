@@ -30,6 +30,17 @@ export interface DigiflazzTxResponse {
   errorMessage?: string;
 }
 
+export interface DigiflazzDepositResult {
+  ok: boolean;
+  rc?: string;
+  bank?: string;
+  paymentMethod?: string;
+  accountNo?: string;
+  notes?: string;
+  amount?: number;
+  errorMessage?: string;
+}
+
 export interface DigiflazzPort {
   isConfigured(): boolean;
   fetchPriceList(): Promise<{ ok: boolean; items: DigiflazzPriceItem[]; errorMessage?: string }>;
@@ -44,6 +55,11 @@ export interface DigiflazzPort {
     refId: string;
   }): Promise<DigiflazzTxResponse>;
   checkBalance(): Promise<{ ok: boolean; balance?: number; errorMessage?: string }>;
+  createDeposit?(params: {
+    amount: number;
+    bank: string;
+    ownerName: string;
+  }): Promise<DigiflazzDepositResult>;
 }
 
 export function mapDigiflazzStatus(rawStatus?: string): DigiflazzMappedStatus {
@@ -335,6 +351,76 @@ export class DigiflazzClient implements DigiflazzPort {
       };
     } catch (err) {
       return { ok: false, errorMessage: err instanceof Error ? err.message : 'Cek saldo gagal' };
+    }
+  }
+
+  async createDeposit(params: {
+    amount: number;
+    bank: string;
+    ownerName: string;
+  }): Promise<DigiflazzDepositResult> {
+    if (!this.isConfigured()) {
+      return { ok: false, errorMessage: 'Kredensial Digiflazz belum dikonfigurasi' };
+    }
+
+    try {
+      const res = await this.postJsonRaw<{
+        message?: string;
+        rc?: string;
+        data?: {
+          rc?: string;
+          bank?: string;
+          payment_method?: string;
+          account_no?: string;
+          notes?: string;
+          amount?: number;
+          message?: string;
+        };
+      }>('/deposit', {
+        username: config.digiflazz.username,
+        amount: Math.round(params.amount),
+        Bank: params.bank,
+        owner_name: params.ownerName,
+        sign: this.sign('deposit'),
+      });
+
+      const d = res.body?.data;
+      const rc = d?.rc ?? res.body?.rc;
+      const transferAmount = Number(d?.amount);
+
+      if (res.httpOk && d && (!rc || rc === '00') && Number.isFinite(transferAmount) && transferAmount > 0) {
+        return {
+          ok: true,
+          rc: rc || '00',
+          bank: d.bank || params.bank,
+          paymentMethod: d.payment_method || 'Bank Transfer',
+          accountNo: d.account_no ? String(d.account_no).trim() : undefined,
+          notes: d.notes ? String(d.notes).trim() : undefined,
+          amount: Math.round(transferAmount),
+        };
+      }
+
+      const errorMessage = formatDigiflazzErrorMessage({
+        httpStatus: res.httpStatus,
+        rc,
+        message: d?.message || res.body?.message || res.rawText || 'Permintaan tiket deposit Digiflazz gagal',
+      });
+      logger.warn('Digiflazz createDeposit failed', {
+        service: 'digiflazz',
+        details: { httpStatus: res.httpStatus, rc: rc || null, bank: params.bank, error: errorMessage },
+      });
+      return {
+        ok: false,
+        rc,
+        errorMessage,
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Gagal menghubungi API deposit Digiflazz';
+      logger.warn('Digiflazz createDeposit network error', {
+        service: 'digiflazz',
+        details: { bank: params.bank, error: msg },
+      });
+      return { ok: false, errorMessage: msg };
     }
   }
 }

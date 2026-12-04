@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useCallback } from 'react';
-import { PlusCircle, RefreshCw, Search, Users } from 'lucide-react';
+import { RefreshCw, Search, Users } from 'lucide-react';
 import { api } from '../api/client';
 import type { CustomerUserItem, PaginationInfo } from '../types/admin';
 
@@ -7,13 +7,7 @@ function formatRp(n: number) {
   return `Rp${n.toLocaleString('id-ID')}`;
 }
 
-export function CustomersPage({
-  canTopUp = false,
-  onTopUpUser,
-}: {
-  canTopUp?: boolean;
-  onTopUpUser?: (customerId: number) => void;
-}) {
+export function CustomersPage() {
   const [users, setUsers] = useState<CustomerUserItem[]>([]);
   const [pagination, setPagination] = useState<PaginationInfo>({ page: 1, limit: 25, total: 0, totalPages: 1 });
   const [search, setSearch] = useState('');
@@ -101,19 +95,18 @@ export function CustomersPage({
                 <th className="py-2.5 px-4 text-right">Saldo Refund</th>
                 <th className="py-2.5 px-4">Status</th>
                 <th className="py-2.5 px-4">Terdaftar</th>
-                {canTopUp && onTopUpUser && <th className="py-2.5 px-4 text-right">Aksi</th>}
               </tr>
             </thead>
             <tbody className="divide-y divide-[#1e293d] text-sm">
               {loading ? (
                 <tr>
-                  <td colSpan={canTopUp && onTopUpUser ? 8 : 7} className="py-8 px-4 text-center text-slate-400">
+                  <td colSpan={7} className="py-8 px-4 text-center text-slate-400">
                     Memuat daftar pengguna...
                   </td>
                 </tr>
               ) : users.length === 0 ? (
                 <tr>
-                  <td colSpan={canTopUp && onTopUpUser ? 8 : 7} className="py-10 px-4 text-center text-slate-400">
+                  <td colSpan={7} className="py-10 px-4 text-center text-slate-400">
                     Belum ada pengguna pelanggan tercatat.
                   </td>
                 </tr>
@@ -173,18 +166,6 @@ export function CustomersPage({
                         </div>
                       )}
                     </td>
-                    {canTopUp && onTopUpUser && (
-                      <td className="py-3 px-4 text-right whitespace-nowrap">
-                        <button
-                          type="button"
-                          onClick={() => onTopUpUser(u.id)}
-                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-[#6ba2ff] bg-[#1668ff]/15 border border-[#1668ff]/40 rounded-lg hover:bg-[#1668ff] hover:text-white transition-colors cursor-pointer"
-                        >
-                          <PlusCircle className="w-3.5 h-3.5" />
-                          Top Up
-                        </button>
-                      </td>
-                    )}
                   </tr>
                 ))
               )}

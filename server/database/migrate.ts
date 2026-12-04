@@ -630,6 +630,31 @@ const MIGRATIONS: Migration[] = [
       `);
     },
   },
+  {
+    id: '008',
+    name: 'add_digiflazz_deposits',
+    up: (db) => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS digiflazz_deposits (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          ticket_id TEXT NOT NULL UNIQUE,
+          requested_amount INTEGER NOT NULL CHECK(requested_amount > 0),
+          transfer_amount INTEGER NOT NULL CHECK(transfer_amount > 0),
+          bank TEXT NOT NULL,
+          payment_method TEXT,
+          account_no TEXT,
+          notes TEXT,
+          owner_name TEXT NOT NULL,
+          rc TEXT,
+          actor_id TEXT NOT NULL,
+          actor_role TEXT NOT NULL,
+          source_platform TEXT NOT NULL CHECK(source_platform IN ('DASHBOARD', 'TELEGRAM')),
+          created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_digiflazz_deposits_created ON digiflazz_deposits(created_at DESC);
+      `);
+    },
+  },
 ];
 
 export function runMigrations(customDb?: Database.Database): void {
@@ -693,6 +718,7 @@ export function verifyDatabaseIntegrity(customDb?: Database.Database): boolean {
     'notification_jobs',
     'price_sync_logs',
     'backup_logs',
+    'digiflazz_deposits',
   ];
 
   const rows = db

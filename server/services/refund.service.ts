@@ -529,24 +529,19 @@ export function submitBalanceAdjustment(
     now
   );
 
-  const actionLabel = isTopUp
-    ? `Top Up Saldo (+Rp${amount.toLocaleString('id-ID')})`
-    : input.entryType === 'MANUAL_ADJUSTMENT_CREDIT'
+  const actionLabel =
+    input.entryType === 'MANUAL_ADJUSTMENT_CREDIT'
       ? `Tambah Kredit (+Rp${amount.toLocaleString('id-ID')})`
       : `Kurangi Debit (-Rp${amount.toLocaleString('id-ID')})`;
 
-  const headerLine = isTopUp
-    ? `💳 PERMINTAAN ACC TOP UP SALDO USER`
-    : `🔐 PERMINTAAN PERSETUJUAN PENYESUAIAN SALDO`;
-
   const approvalText =
-    `${headerLine}\n\n` +
+    `🔐 PERMINTAAN PERSETUJUAN PENYESUAIAN SALDO\n\n` +
     `ID Request: ${requestId}\n` +
     `Pelanggan: ${customerDisplayId}\n` +
     `Saldo Saat Ini: Rp${currentBal.toLocaleString('id-ID')}\n` +
     `Aksi: ${actionLabel}\n` +
     (input.transactionId ? `Ref Transaksi: ${input.transactionId}\n` : '') +
-    `${isTopUp ? 'Catatan' : 'Alasan'}: ${reason}\n` +
+    `Alasan: ${reason}\n` +
     `Diajukan Oleh: ${actor.id} (${actor.role} · ${actor.platform})\n\n` +
     `Silakan klik tombol di bawah untuk ACC atau Tolak permintaan ini:`;
 
