@@ -1,11 +1,15 @@
 import { config } from '../config/env';
 import {
   DIGIFLAZZ_DEPOSIT_BANKS,
+  DIGIFLAZZ_DEPOSIT_CHANNELS,
   DIGIFLAZZ_MAX_DEPOSIT_AMOUNT,
   DIGIFLAZZ_MIN_DEPOSIT_AMOUNT,
+  getDepositChannelMeta,
   getSavedDepositOwnerName,
   normalizeDigiflazzDepositBank,
   requestDigiflazzDepositTicket,
+  resolveEffectiveDepositOwnerName,
+  saveDepositOwnerName,
 } from '../integrations/digiflazz.deposit.service';
 import { digiflazzService } from '../integrations/digiflazz.service';
 import { checkAdminPermission, type ResolvedAdmin } from '../services/admin.service';
@@ -325,7 +329,7 @@ async function sendBalancePrompt(
   );
 }
 
-const DIGI_DEPOSIT_PRESET_AMOUNTS = [50_000, 100_000, 250_000, 500_000, 1_000_000, 2_000_000];
+const DIGI_DEPOSIT_PRESET_AMOUNTS = [100_000, 200_000, 300_000, 500_000, 1_000_000, 2_000_000];
 
 function parseDigiflazzDepositAmount(raw: string): number {
   const cleaned = raw.trim().replace(/^[+Rp\s]+/i, '').replace(/[.,](?=\d{3}(?:\D|$))/g, '');
@@ -333,10 +337,11 @@ function parseDigiflazzDepositAmount(raw: string): number {
   return Number.isFinite(val) ? Math.round(val) : NaN;
 }
 
-function formatBankButtonLabel(bank: string): string {
-  if (bank === 'Flip') return '📱 Flip';
-  if (bank === 'ShopeePay') return '🛒 ShopeePay';
-  return `🏦 ${bank}`;
+function formatChannelButtonLabel(ch: (typeof DIGIFLAZZ_DEPOSIT_CHANNELS)[number]): string {
+  if (ch.fee > 0) {
+    return `🏦 ${ch.label} (+Rp${ch.fee.toLocaleString('id-ID')})`;
+  }
+  return `🆓 ${ch.label} (Rp0)`;
 }
 
 async function sendDigiflazzTopUpMenu(
@@ -372,26 +377,29 @@ async function sendDigiflazzTopUpMenu(
     balanceNote = `• Saldo Digiflazz (Demo): *Rp1.250.000*\n`;
   }
 
-  const savedOwner = getSavedDepositOwnerName();
+  const effectiveOwner = resolveEffectiveDepositOwnerName();
   const bankRows: TelegramInlineButton[][] = [];
-  for (let i = 0; i < DIGIFLAZZ_DEPOSIT_BANKS.length; i += 2) {
+  for (let i = 0; i < DIGIFLAZZ_DEPOSIT_CHANNELS.length; i += 2) {
     bankRows.push(
-      DIGIFLAZZ_DEPOSIT_BANKS.slice(i, i + 2).map((bank) => ({
-        text: formatBankButtonLabel(bank),
-        callbackData: `ADMIN_DIGI_BANK_${bank}`,
+      DIGIFLAZZ_DEPOSIT_CHANNELS.slice(i, i + 2).map((ch) => ({
+        text: formatChannelButtonLabel(ch),
+        callbackData: `ADMIN_DIGI_BANK_${ch.code}`,
       }))
     );
   }
-  bankRows.push([{ text: '💰 Cek Saldo Digiflazz', callbackData: 'ADMIN_DIGI_BALANCE' }]);
+  bankRows.push([
+    { text: '💰 Cek Saldo Digiflazz', callbackData: 'ADMIN_DIGI_BALANCE' },
+    { text: '✏️ Ubah Nama Pengirim', callbackData: 'ADMIN_DIGI_SET_OWNER' },
+  ]);
   bankRows.push([{ text: '🔙 Kembali ke Admin', callbackData: 'ADMIN_PANEL' }]);
 
   await transport.reply(
     `➕ *Top Up Saldo H2H Digiflazz*\n\n` +
       balanceNote +
-      (savedOwner ? `• Rekening Pengirim Tersimpan: *${savedOwner}*\n` : '') +
-      `\nPilih Bank / Metode Deposit tujuan, atau kirim perintah cepat:\n` +
-      `\`/topup_digiflazz <BANK> <NOMINAL> [NAMA_REK_PENGIRIM]\`\n` +
-      `Contoh: \`/topup_digiflazz BCA 500000 Budi Santoso\``,
+      `• Nama Pengirim Default: *${effectiveOwner}*\n\n` +
+      `Pilih Metode Pembayaran tujuan (Virtual Account atau Transfer Bank Rp0), atau kirim perintah cepat:\n` +
+      `\`/topup_digiflazz <METODE> <NOMINAL>\`\n` +
+      `Contoh: \`/topup_digiflazz Flip 250000\` atau \`/topup_digiflazz BCA 500000\``,
     bankRows
   );
 }
@@ -410,12 +418,13 @@ async function promptDigiflazzDepositAmount(
   const normalizedBank = normalizeDigiflazzDepositBank(bank);
   if (!normalizedBank) {
     await transport.reply(
-      `⚠️ Bank tidak dikenali. Pilih dari: ${DIGIFLAZZ_DEPOSIT_BANKS.join(', ')}.`,
+      `⚠️ Metode tidak dikenali. Pilih dari: ${DIGIFLAZZ_DEPOSIT_BANKS.join(', ')}.`,
       TG_ADMIN_MENU_BUTTONS
     );
     return;
   }
 
+  const meta = getDepositChannelMeta(normalizedBank);
   setTelegramAdminSession(
     userId,
     { mode: 'AWAITING_DIGI_TOPUP_AMOUNT', bank: normalizedBank, updatedAt: Date.now() },
@@ -431,23 +440,21 @@ async function promptDigiflazzDepositAmount(
       }))
     );
   }
-  presetRows.push([{ text: '🔄 Ganti Bank', callbackData: 'ADMIN_DIGI_TOPUP_MENU' }]);
+  presetRows.push([{ text: '🔄 Ganti Metode', callbackData: 'ADMIN_DIGI_TOPUP_MENU' }]);
   presetRows.push([{ text: '❌ Batal / Panel Admin', callbackData: 'ADMIN_PANEL' }]);
 
   await transport.reply(
-    `🏦 *Pilih Nominal Deposit Digiflazz (${normalizedBank})*\n\n` +
-      `• Minimal Deposit: *Rp${DIGIFLAZZ_MIN_DEPOSIT_AMOUNT.toLocaleString('id-ID')}*\n` +
-      `• Maksimal Deposit: *Rp${DIGIFLAZZ_MAX_DEPOSIT_AMOUNT.toLocaleString('id-ID')}*\n\n` +
-      `Tap tombol nominal di bawah, atau ketik nominal manual (contoh: \`350000\`):`,
+    `🏦 *Pilih Nominal Deposit Digiflazz*\n\n` +
+      `• Metode: *${meta.fullLabel}*\n` +
+      `• Biaya Tambahan: *${meta.fee > 0 ? `Rp${meta.fee.toLocaleString('id-ID')}` : 'Gratis (Rp0)'}*\n\n` +
+      `Tap tombol nominal di bawah untuk langsung membuat tiket, atau ketik nominal manual (contoh: \`250000\`):`,
     presetRows
   );
 }
 
-async function promptDigiflazzDepositOwner(
+async function promptDigiflazzDefaultOwnerEdit(
   transport: TelegramReplyTransport,
   admin: ResolvedAdmin,
-  bank: string,
-  amount: number,
   userId: string,
   dryRun: boolean
 ): Promise<void> {
@@ -455,13 +462,43 @@ async function promptDigiflazzDepositOwner(
     await transport.reply('Maaf, izin digiflazz:deposit diperlukan.', TG_ADMIN_MENU_BUTTONS);
     return;
   }
-  const normalizedBank = normalizeDigiflazzDepositBank(bank);
-  if (!normalizedBank) {
+  const current = getSavedDepositOwnerName() || resolveEffectiveDepositOwnerName();
+  setTelegramAdminSession(userId, { mode: 'AWAITING_DIGI_TOPUP_OWNER_DEFAULT', updatedAt: Date.now() }, dryRun);
+  await transport.reply(
+    `✏️ *Ubah Nama Pengirim Default (Opsional)*\n\n` +
+      `• Saat ini: *${current}*\n\n` +
+      `Kirim nama pemilik rekening baru (dipakai otomatis untuk API Digiflazz tanpa perlu ketik ulang setiap top up):`,
+    [[{ text: '🔙 Kembali ke Top Up Digiflazz', callbackData: 'ADMIN_DIGI_TOPUP_MENU' }]]
+  );
+}
+
+async function executeDigiflazzDeposit(
+  transport: TelegramReplyTransport,
+  admin: ResolvedAdmin,
+  params: {
+    bank: string;
+    amount: number;
+    ownerName?: string | null;
+  },
+  userId: string,
+  dryRun: boolean
+): Promise<void> {
+  if (!checkAdminPermission(admin, 'digiflazz:deposit')) {
     clearTelegramAdminSession(userId, dryRun);
-    await transport.reply('⚠️ Bank deposit tidak valid.', TG_ADMIN_MENU_BUTTONS);
+    await transport.reply('Maaf, izin digiflazz:deposit diperlukan untuk membuat tiket top up Digiflazz.', TG_ADMIN_MENU_BUTTONS);
     return;
   }
-  const cleanAmount = Math.round(amount);
+
+  clearTelegramAdminSession(userId, dryRun);
+  const normalizedBank = normalizeDigiflazzDepositBank(params.bank);
+  if (!normalizedBank) {
+    await transport.reply(
+      `⚠️ Metode tidak didukung. Pilihan: ${DIGIFLAZZ_DEPOSIT_BANKS.join(', ')}.`,
+      TG_ADMIN_MENU_BUTTONS
+    );
+    return;
+  }
+  const cleanAmount = Math.round(params.amount);
   if (
     !Number.isFinite(cleanAmount) ||
     cleanAmount < DIGIFLAZZ_MIN_DEPOSIT_AMOUNT ||
@@ -477,75 +514,20 @@ async function promptDigiflazzDepositOwner(
     return;
   }
 
-  setTelegramAdminSession(
-    userId,
-    { mode: 'AWAITING_DIGI_TOPUP_OWNER', bank: normalizedBank, amount: cleanAmount, updatedAt: Date.now() },
-    dryRun
-  );
-
-  const savedOwner = getSavedDepositOwnerName();
-  const buttons: TelegramInlineButton[][] = [];
-  if (savedOwner) {
-    buttons.push([
-      {
-        text: `👤 Gunakan: ${savedOwner.slice(0, 28)}`,
-        callbackData: `ADMIN_DIGI_EXEC_${normalizedBank}_${cleanAmount}`,
-      },
-    ]);
-  }
-  buttons.push([{ text: '🔄 Ganti Nominal', callbackData: `ADMIN_DIGI_BANK_${normalizedBank}` }]);
-  buttons.push([{ text: '❌ Batal / Panel Admin', callbackData: 'ADMIN_PANEL' }]);
-
-  await transport.reply(
-    `👤 *Masukkan Nama Pemilik Rekening Pengirim*\n\n` +
-      `• Bank Tujuan: *${normalizedBank}*\n` +
-      `• Nominal Request: *Rp${cleanAmount.toLocaleString('id-ID')}*\n\n` +
-      `Kirim *nama lengkap pemilik rekening bank/e-wallet pengirim* (sesuai \`owner_name\` mutasi transfer agar deposit otomatis masuk ke akun Digiflazz Anda)` +
-      (savedOwner ? `, atau tap tombol di bawah untuk memakai *${savedOwner}*:` : ':'),
-    buttons
-  );
-}
-
-async function executeDigiflazzDeposit(
-  transport: TelegramReplyTransport,
-  admin: ResolvedAdmin,
-  params: {
-    bank: string;
-    amount: number;
-    ownerName: string;
-  },
-  userId: string,
-  dryRun: boolean
-): Promise<void> {
-  if (!checkAdminPermission(admin, 'digiflazz:deposit')) {
-    clearTelegramAdminSession(userId, dryRun);
-    await transport.reply('Maaf, izin digiflazz:deposit diperlukan untuk membuat tiket top up Digiflazz.', TG_ADMIN_MENU_BUTTONS);
-    return;
-  }
-
-  clearTelegramAdminSession(userId, dryRun);
-  const normalizedBank = normalizeDigiflazzDepositBank(params.bank);
-  if (!normalizedBank) {
-    await transport.reply(
-      `⚠️ Bank tidak didukung. Pilihan: ${DIGIFLAZZ_DEPOSIT_BANKS.join(', ')}.`,
-      TG_ADMIN_MENU_BUTTONS
-    );
-    return;
-  }
-  const cleanAmount = Math.round(params.amount);
-  const cleanOwner = params.ownerName.replace(/[\r\n\t]+/g, ' ').trim();
+  const meta = getDepositChannelMeta(normalizedBank);
+  const effectiveOwner = resolveEffectiveDepositOwnerName(params.ownerName);
 
   if (dryRun) {
-    const demoUnique = 321;
+    const demoUnique = meta.fee > 0 ? meta.fee : 321;
     const demoTotal = cleanAmount + demoUnique;
     await transport.reply(
       `🎫 *[Mode Demo] Tiket Deposit H2H Digiflazz*\n\n` +
-        `• Bank Tujuan: *${normalizedBank}* (Bank Transfer)\n` +
-        `• No. Rekening Tujuan: \`880012345678\`\n` +
+        `• Metode: *${meta.fullLabel}*\n` +
+        `• No. Tujuan / VA: \`880012345678\`\n` +
         `• Nominal Transfer Tepat: *Rp${demoTotal.toLocaleString('id-ID')}*\n` +
         `• Berita Transfer Wajib: \`DFD-DEMO-991\`\n` +
-        `• Atas Nama Pengirim: *${cleanOwner}*\n\n` +
-        `⚠️ _Transfer WAJIB sesuai nominal tepat sampai 3 digit terakhir + berita transfer agar saldo H2H masuk otomatis._\n\n` +
+        `• Nama Pengirim Default: *${effectiveOwner}*\n\n` +
+        `⚠️ _Transfer WAJIB sesuai nominal tepat sampai digit terakhir agar saldo H2H masuk otomatis._\n\n` +
         `_[Mode Demo: tidak memanggil API live /v1/deposit Digiflazz]_`,
       [
         [{ text: '💰 Cek Saldo Digiflazz', callbackData: 'ADMIN_DIGI_BALANCE' }],
@@ -560,7 +542,7 @@ async function executeDigiflazzDeposit(
     {
       bank: normalizedBank,
       amount: cleanAmount,
-      ownerName: cleanOwner,
+      ownerName: params.ownerName || null,
     },
     {
       id: adminActor(admin).id,
@@ -573,7 +555,7 @@ async function executeDigiflazzDeposit(
     await transport.reply(
       `❌ *Gagal Membuat Tiket Deposit Digiflazz*\n${outcome.errorMessage}`,
       [
-        [{ text: '🔄 Coba Lagi', callbackData: 'ADMIN_DIGI_TOPUP_MENU' }],
+        [{ text: '🔄 Coba Metode Lain', callbackData: 'ADMIN_DIGI_TOPUP_MENU' }],
         [{ text: '🔙 Kembali ke Admin', callbackData: 'ADMIN_PANEL' }],
       ]
     );
@@ -584,13 +566,14 @@ async function executeDigiflazzDeposit(
   await transport.reply(
     `✅ *Tiket Deposit H2H Digiflazz Berhasil Dibuat!*\n\n` +
       `• ID Tiket Internal: *${t.ticket_id}*\n` +
-      `• Bank / Metode: *${t.bank}* (${t.payment_method || 'Bank Transfer'})\n` +
-      `• Rekening Tujuan: \`${t.account_no || '-'}\`\n` +
+      `• Metode: *${meta.fullLabel}* (${t.payment_method || (meta.category === 'VA' ? 'Virtual Account' : 'Bank Transfer')})\n` +
+      `• No. Rekening / VA Tujuan: \`${t.account_no || '-'}\`\n` +
       `• Nominal Request: Rp${t.requested_amount.toLocaleString('id-ID')}\n` +
       `• *NOMINAL TRANSFER TEPAT*: *Rp${t.transfer_amount.toLocaleString('id-ID')}*\n` +
-      `• *BERITA TRANSFER WAJIB*: \`${t.notes || '-'}\`\n` +
-      `• Nama Pengirim: ${t.owner_name}\n\n` +
-      `⚠️ *Penting:* Transfer persis sebesar *Rp${t.transfer_amount.toLocaleString('id-ID')}* (termasuk kode unik) dan cantumkan berita \`${t.notes || '-'}\` dari rekening atas nama *${t.owner_name}*.`,
+      `• *BERITA TRANSFER WAJIB*: \`${t.notes || '-'}\`\n\n` +
+      `⚠️ *Penting:* Transfer persis sebesar *Rp${t.transfer_amount.toLocaleString('id-ID')}*` +
+      (t.notes ? ` dengan berita \`${t.notes}\`` : '') +
+      ` agar saldo H2H otomatis masuk.`,
     [
       [{ text: '💰 Cek Saldo Digiflazz', callbackData: 'ADMIN_DIGI_BALANCE' }],
       [{ text: '➕ Top Up Lagi', callbackData: 'ADMIN_DIGI_TOPUP_MENU' }],
@@ -622,7 +605,7 @@ async function applyDigiflazzDepositSlashArgs(
   const bank = normalizeDigiflazzDepositBank(args[0]);
   if (!bank) {
     await transport.reply(
-      `⚠️ Bank "${args[0]}" tidak valid.\nFormat: \`/topup_digiflazz <BANK> <NOMINAL> [NAMA_REK_PENGIRIM]\`\nPilihan bank: ${DIGIFLAZZ_DEPOSIT_BANKS.join(', ')}`,
+      `⚠️ Metode "${args[0]}" tidak valid.\nFormat: \`/topup_digiflazz <METODE> <NOMINAL> [NAMA_OPSIONAL]\`\nPilihan: ${DIGIFLAZZ_DEPOSIT_BANKS.join(', ')}`,
       TG_ADMIN_MENU_BUTTONS
     );
     return;
@@ -646,17 +629,11 @@ async function applyDigiflazzDepositSlashArgs(
     return;
   }
 
-  const inlineOwner = args.slice(2).join(' ').trim();
-  const ownerName = inlineOwner || getSavedDepositOwnerName() || '';
-  if (!ownerName) {
-    await promptDigiflazzDepositOwner(transport, admin, bank, amount, userId, dryRun);
-    return;
-  }
-
+  const inlineOwner = args.slice(2).join(' ').trim() || null;
   await executeDigiflazzDeposit(
     transport,
     admin,
-    { bank, amount, ownerName },
+    { bank, amount, ownerName: inlineOwner },
     userId,
     dryRun
   );
@@ -1150,6 +1127,10 @@ export async function handleTelegramAdminConfigCallback(params: {
     await sendDigiflazzTopUpMenu(transport, admin, userId, dryRun);
     return true;
   }
+  if (data === 'ADMIN_DIGI_SET_OWNER') {
+    await promptDigiflazzDefaultOwnerEdit(transport, admin, userId, dryRun);
+    return true;
+  }
   if (data.startsWith('ADMIN_DIGI_BANK_')) {
     const bank = data.slice('ADMIN_DIGI_BANK_'.length);
     await promptDigiflazzDepositAmount(transport, admin, bank, userId, dryRun);
@@ -1160,26 +1141,7 @@ export async function handleTelegramAdminConfigCallback(params: {
     const sep = rest.lastIndexOf('_');
     const bank = sep > 0 ? rest.slice(0, sep) : '';
     const amount = sep > 0 ? Number(rest.slice(sep + 1)) : NaN;
-    await promptDigiflazzDepositOwner(transport, admin, bank, amount, userId, dryRun);
-    return true;
-  }
-  if (data.startsWith('ADMIN_DIGI_EXEC_')) {
-    const rest = data.slice('ADMIN_DIGI_EXEC_'.length);
-    const sep = rest.lastIndexOf('_');
-    const bank = sep > 0 ? rest.slice(0, sep) : '';
-    const amount = sep > 0 ? Number(rest.slice(sep + 1)) : NaN;
-    const savedOwner = getSavedDepositOwnerName();
-    if (!savedOwner) {
-      await promptDigiflazzDepositOwner(transport, admin, bank, amount, userId, dryRun);
-      return true;
-    }
-    await executeDigiflazzDeposit(
-      transport,
-      admin,
-      { bank, amount, ownerName: savedOwner },
-      userId,
-      dryRun
-    );
+    await executeDigiflazzDeposit(transport, admin, { bank, amount }, userId, dryRun);
     return true;
   }
   if (data === 'ADMIN_DIGI_BALANCE') {
@@ -1332,7 +1294,7 @@ export async function handleTelegramAdminPendingSessionInput(params: {
 
   const lower = text.trim().toLowerCase();
   if (lower === 'batal' || lower === 'cancel') {
-    if (session.mode === 'AWAITING_DIGI_TOPUP_AMOUNT' || session.mode === 'AWAITING_DIGI_TOPUP_OWNER') {
+    if (session.mode === 'AWAITING_DIGI_TOPUP_AMOUNT' || session.mode === 'AWAITING_DIGI_TOPUP_OWNER_DEFAULT') {
       await sendTelegramAdminPanel(transport, admin, userId, dryRun);
     } else {
       await sendTelegramAdminConfigMenu(transport, admin, userId, dryRun);
@@ -1358,17 +1320,35 @@ export async function handleTelegramAdminPendingSessionInput(params: {
   }
   if (session.mode === 'AWAITING_DIGI_TOPUP_AMOUNT') {
     const amount = parseDigiflazzDepositAmount(text);
-    await promptDigiflazzDepositOwner(transport, admin, session.bank, amount, userId, dryRun);
+    await executeDigiflazzDeposit(transport, admin, { bank: session.bank, amount }, userId, dryRun);
     return true;
   }
-  if (session.mode === 'AWAITING_DIGI_TOPUP_OWNER') {
-    await executeDigiflazzDeposit(
-      transport,
-      admin,
-      { bank: session.bank, amount: session.amount, ownerName: text },
-      userId,
-      dryRun
-    );
+  if (session.mode === 'AWAITING_DIGI_TOPUP_OWNER_DEFAULT') {
+    if (!checkAdminPermission(admin, 'digiflazz:deposit')) {
+      clearTelegramAdminSession(userId, dryRun);
+      await transport.reply('Maaf, izin digiflazz:deposit diperlukan.', TG_ADMIN_MENU_BUTTONS);
+      return true;
+    }
+    clearTelegramAdminSession(userId, dryRun);
+    if (dryRun) {
+      await transport.reply(
+        `✅ *[Mode Demo]* Nama pengirim default akan disimpan sebagai: *${text.trim()}*`,
+        [[{ text: '🔙 Kembali ke Top Up Digiflazz', callbackData: 'ADMIN_DIGI_TOPUP_MENU' }]]
+      );
+      return true;
+    }
+    try {
+      const saved = saveDepositOwnerName(text);
+      await transport.reply(
+        `✅ Nama pengirim default berhasil disimpan: *${saved}*`,
+        [[{ text: '➕ Lanjut Top Up Digiflazz', callbackData: 'ADMIN_DIGI_TOPUP_MENU' }]]
+      );
+    } catch (err) {
+      await transport.reply(
+        `⚠️ ${err instanceof Error ? err.message : 'Gagal menyimpan nama pengirim default.'}`,
+        [[{ text: '🔙 Kembali ke Top Up Digiflazz', callbackData: 'ADMIN_DIGI_TOPUP_MENU' }]]
+      );
+    }
     return true;
   }
   if (session.mode === 'AWAITING_VOUCHER_CREATE') {

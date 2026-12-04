@@ -182,10 +182,20 @@ export interface DigiflazzDepositTicket {
   created_at: string;
 }
 
+export interface DigiflazzDepositChannel {
+  code: string;
+  label: string;
+  fullLabel: string;
+  category: 'VA' | 'TRANSFER';
+  fee: number;
+}
+
 export interface DigiflazzDepositInfo {
   configured: boolean;
   supportedBanks: string[];
+  channels?: DigiflazzDepositChannel[];
   savedOwnerName: string | null;
+  defaultOwnerName?: string;
   tickets: DigiflazzDepositTicket[];
 }
 

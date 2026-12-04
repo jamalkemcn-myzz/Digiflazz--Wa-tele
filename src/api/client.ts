@@ -98,11 +98,19 @@ export const api = {
       data: {
         configured: boolean;
         supportedBanks: string[];
+        channels?: Array<{
+          code: string;
+          label: string;
+          fullLabel: string;
+          category: 'VA' | 'TRANSFER';
+          fee: number;
+        }>;
         savedOwnerName: string | null;
+        defaultOwnerName?: string;
         tickets: any[];
       };
     }>('/api/admin/digiflazz/deposit'),
-  createDigiflazzDeposit: (payload: { bank: string; amount: number; ownerName: string }) =>
+  createDigiflazzDeposit: (payload: { bank: string; amount: number; ownerName?: string }) =>
     requestJson<{
       ok: true;
       data: any;

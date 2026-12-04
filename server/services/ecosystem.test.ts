@@ -4643,7 +4643,11 @@ test('Admin Top Up Saldo H2H Digiflazz on Web Dashboard & Telegram Bot (Digiflaz
   const { hasPermission } = await import('../domain/rbac');
   const { dispatchTelegramCommand, TG_ADMIN_MENU_BUTTONS, TG_MAIN_MENU_BUTTONS } = await import('../bots/telegram.command-handler');
   const { dispatchTelegramCallback } = await import('../bots/telegram.callback-handler');
-  const { getSavedDepositOwnerName, listDigiflazzDepositTickets } = await import('../integrations/digiflazz.deposit.service');
+  const {
+    getSavedDepositOwnerName,
+    listDigiflazzDepositTickets,
+    normalizeDigiflazzDepositBank,
+  } = await import('../integrations/digiflazz.deposit.service');
 
   const ownerTgId = '99880071';
   const staffTgId = '99880072';
@@ -4665,6 +4669,11 @@ test('Admin Top Up Saldo H2H Digiflazz on Web Dashboard & Telegram Bot (Digiflaz
   assert.equal(hasPermission('OWNER', [], 'digiflazz:deposit'), true);
   assert.equal(hasPermission('ADMIN', [], 'digiflazz:deposit'), true);
   assert.equal(hasPermission('OPERATOR', [], 'digiflazz:deposit'), false);
+
+  // Channel label normalization matches Digiflazz Member Panel naming
+  assert.equal(normalizeDigiflazzDepositBank('Virtual Account - BCA'), 'BCA');
+  assert.equal(normalizeDigiflazzDepositBank('CIMB Niaga'), 'CIMB');
+  assert.equal(normalizeDigiflazzDepositBank('Bank Transfer - GoPay'), 'GoPay');
 
   // Customer menu must remain free of deposit/top-up buttons; Admin menu exposes Top Up Digiflazz
   for (const btn of TG_MAIN_MENU_BUTTONS.flat()) {
@@ -4704,7 +4713,8 @@ test('Admin Top Up Saldo H2H Digiflazz on Web Dashboard & Telegram Bot (Digiflaz
             data: {
               rc: '00',
               bank,
-              payment_method: bank === 'Flip' || bank === 'ShopeePay' ? 'E-Wallet' : 'Bank Transfer',
+              payment_method:
+                bank === 'Flip' || bank === 'ShopeePay' || bank === 'GoPay' ? 'Bank Transfer' : 'Virtual Account',
               account_no: bank === 'BCA' ? '5410889900' : '14400998877',
               notes: `DEPO-${bank.toUpperCase()}-771`,
               amount: reqAmt + 412,
@@ -4729,7 +4739,7 @@ test('Admin Top Up Saldo H2H Digiflazz on Web Dashboard & Telegram Bot (Digiflaz
     const unauthRes = await fetch(`${base}/api/admin/digiflazz/deposit`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ bank: 'BCA', amount: 500000, ownerName: 'Budi Santoso' }),
+      body: JSON.stringify({ bank: 'BCA', amount: 500000 }),
     });
     assert.equal(unauthRes.status, 401);
 
@@ -4737,18 +4747,36 @@ test('Admin Top Up Saldo H2H Digiflazz on Web Dashboard & Telegram Bot (Digiflaz
     const badBankRes = await fetch(`${base}/api/admin/digiflazz/deposit`, {
       method: 'POST',
       headers: { Authorization: `Basic ${goodCreds}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ bank: 'BANK_TIDAK_ADA', amount: 500000, ownerName: 'Budi Santoso' }),
+      body: JSON.stringify({ bank: 'BANK_TIDAK_ADA', amount: 500000 }),
     });
     assert.equal(badBankRes.status, 400);
 
     const lowAmtRes = await fetch(`${base}/api/admin/digiflazz/deposit`, {
       method: 'POST',
       headers: { Authorization: `Basic ${goodCreds}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ bank: 'BCA', amount: 5000, ownerName: 'Budi Santoso' }),
+      body: JSON.stringify({ bank: 'BCA', amount: 5000 }),
     });
     assert.equal(lowAmtRes.status, 400);
 
-    // 3. Web Dashboard POST /api/admin/digiflazz/deposit -> calls Digiflazz /deposit with exact spec + persists ticket
+    // 3a. Web Dashboard POST WITHOUT ownerName -> auto-resolves owner_name without persisting an override
+    const autoOwnerRes = await fetch(`${base}/api/admin/digiflazz/deposit`, {
+      method: 'POST',
+      headers: { Authorization: `Basic ${goodCreds}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ bank: 'GoPay', amount: 250000 }),
+    });
+    assert.equal(autoOwnerRes.status, 201);
+    const autoOwnerJson = (await autoOwnerRes.json()) as {
+      ok: boolean;
+      data: { bank: string; owner_name: string; transfer_amount: number; notes: string };
+    };
+    assert.equal(autoOwnerJson.ok, true);
+    assert.equal(autoOwnerJson.data.bank, 'GoPay');
+    assert.equal(autoOwnerJson.data.transfer_amount, 250412);
+    assert.equal(autoOwnerJson.data.notes, 'DEPO-GOPAY-771');
+    assert.ok(autoOwnerJson.data.owner_name.length >= 2);
+    assert.equal(getSavedDepositOwnerName(), null);
+
+    // 3b. Web Dashboard POST WITH explicit ownerName -> calls Digiflazz /deposit & saves ownerName default
     const createRes = await fetch(`${base}/api/admin/digiflazz/deposit`, {
       method: 'POST',
       headers: { Authorization: `Basic ${goodCreds}`, 'Content-Type': 'application/json' },
@@ -4780,29 +4808,43 @@ test('Admin Top Up Saldo H2H Digiflazz on Web Dashboard & Telegram Bot (Digiflaz
     assert.equal(getSavedDepositOwnerName(), 'Budi Santoso');
 
     // Verify Digiflazz /deposit signature MD5(username + apiKey + "deposit") & Bank/owner_name fields
-    const depositCall = capturedPayloads.find((p) => p.url.endsWith('/deposit'));
-    assert.ok(depositCall);
-    assert.equal(depositCall.body.username, 'digiuser_test');
-    assert.equal(depositCall.body.Bank, 'BCA');
-    assert.equal(depositCall.body.owner_name, 'Budi Santoso');
-    assert.equal(depositCall.body.amount, 500000);
+    const depositCalls = capturedPayloads.filter((p) => p.url.endsWith('/deposit'));
+    assert.equal(depositCalls.length, 2);
+    assert.equal(depositCalls[0].body.Bank, 'GoPay');
+    assert.ok(String(depositCalls[0].body.owner_name || '').length >= 2);
+    const bcaDepositCall = depositCalls[1];
+    assert.equal(bcaDepositCall.body.username, 'digiuser_test');
+    assert.equal(bcaDepositCall.body.Bank, 'BCA');
+    assert.equal(bcaDepositCall.body.owner_name, 'Budi Santoso');
+    assert.equal(bcaDepositCall.body.amount, 500000);
     assert.equal(
-      depositCall.body.sign,
+      bcaDepositCall.body.sign,
       crypto.createHash('md5').update('digiuser_testdigikey_secret_testdeposit').digest('hex')
     );
 
-    // Verify GET /api/admin/digiflazz/deposit returns history & savedOwnerName
+    // Verify GET /api/admin/digiflazz/deposit returns all 8 channels, defaultOwnerName & tickets
     const listRes = await fetch(`${base}/api/admin/digiflazz/deposit`, {
       headers: { Authorization: `Basic ${goodCreds}` },
     });
     assert.equal(listRes.status, 200);
     const listJson = (await listRes.json()) as {
       ok: boolean;
-      data: { configured: boolean; supportedBanks: string[]; savedOwnerName: string; tickets: Array<{ ticket_id: string }> };
+      data: {
+        configured: boolean;
+        supportedBanks: string[];
+        channels: Array<{ code: string; label: string; category: string; fee: number }>;
+        savedOwnerName: string;
+        defaultOwnerName: string;
+        tickets: Array<{ ticket_id: string }>;
+      };
     };
     assert.equal(listJson.data.configured, true);
-    assert.ok(listJson.data.supportedBanks.includes('BCA'));
+    assert.equal(listJson.data.channels.length, 8);
+    assert.equal(listJson.data.supportedBanks.length, 8);
+    assert.ok(listJson.data.channels.some((c) => c.code === 'CIMB' && c.fee === 1332));
+    assert.ok(listJson.data.channels.some((c) => c.code === 'GoPay' && c.fee === 0));
     assert.equal(listJson.data.savedOwnerName, 'Budi Santoso');
+    assert.equal(listJson.data.defaultOwnerName, 'Budi Santoso');
     assert.ok(listJson.data.tickets.some((t) => t.ticket_id === createJson.data.ticket_id));
 
     // 4. Telegram OPERATOR denied digiflazz:deposit
@@ -4818,7 +4860,7 @@ test('Admin Top Up Saldo H2H Digiflazz on Web Dashboard & Telegram Bot (Digiflaz
     );
     assert.match(opReplies[0], /digiflazz:deposit/i);
 
-    // 5. Telegram ADMIN slash command `/topup_digiflazz MANDIRI 250000` uses saved owner_name default
+    // 5. Telegram ADMIN slash command `/topup_digiflazz GoPay 250000` (2 args only) executes directly
     const adminSlashReplies: string[] = [];
     await dispatchTelegramCommand(
       {
@@ -4826,14 +4868,13 @@ test('Admin Top Up Saldo H2H Digiflazz on Web Dashboard & Telegram Bot (Digiflaz
           adminSlashReplies.push(text);
         },
       },
-      { userId: staffTgId, username: '@admin_digi', text: '/topup_digiflazz MANDIRI 250000' }
+      { userId: staffTgId, username: '@admin_digi', text: '/topup_digiflazz GoPay 250000' }
     );
     assert.match(adminSlashReplies[0], /Tiket Deposit H2H Digiflazz Berhasil Dibuat/i);
     assert.match(adminSlashReplies[0], /Rp250\.412/);
-    assert.match(adminSlashReplies[0], /DEPO-MANDIRI-771/);
-    assert.match(adminSlashReplies[0], /Budi Santoso/);
+    assert.match(adminSlashReplies[0], /DEPO-GOPAY-771/);
 
-    // 6. Telegram OWNER interactive button flow (ADMIN_DIGI_TOPUP_MENU -> Bank BRI -> Preset Rp1.000.000 -> 1-tap saved owner)
+    // 6. Telegram OWNER interactive 2-step button flow (Menu -> BRI -> Preset Rp1.000.000 directly creates ticket)
     const tgReplies: Array<{ text: string; buttons?: Array<Array<{ text: string; callbackData?: string }>> }> = [];
     await dispatchTelegramCallback(
       {
@@ -4844,8 +4885,13 @@ test('Admin Top Up Saldo H2H Digiflazz on Web Dashboard & Telegram Bot (Digiflaz
       },
       { data: 'ADMIN_DIGI_TOPUP_MENU', userId: ownerTgId, username: '@owner_digi' }
     );
-    assert.match(tgReplies.at(-1)!.text, /Top Up Saldo H2H Digiflazz/i);
-    assert.match(tgReplies.at(-1)!.text, /Rp1\.750\.000/);
+    const menuReply = tgReplies.at(-1)!;
+    assert.match(menuReply.text, /Top Up Saldo H2H Digiflazz/i);
+    assert.match(menuReply.text, /Rp1\.750\.000/);
+    const flatMenuBtns = (menuReply.buttons || []).flat();
+    assert.ok(flatMenuBtns.some((b) => b.callbackData === 'ADMIN_DIGI_BANK_CIMB'));
+    assert.ok(flatMenuBtns.some((b) => b.callbackData === 'ADMIN_DIGI_BANK_GoPay'));
+    assert.ok(flatMenuBtns.some((b) => b.callbackData === 'ADMIN_DIGI_SET_OWNER'));
 
     await dispatchTelegramCallback(
       {
@@ -4856,7 +4902,8 @@ test('Admin Top Up Saldo H2H Digiflazz on Web Dashboard & Telegram Bot (Digiflaz
       },
       { data: 'ADMIN_DIGI_BANK_BRI', userId: ownerTgId, username: '@owner_digi' }
     );
-    assert.match(tgReplies.at(-1)!.text, /Pilih Nominal Deposit Digiflazz \(BRI\)/i);
+    assert.match(tgReplies.at(-1)!.text, /Pilih Nominal Deposit Digiflazz/i);
+    assert.match(tgReplies.at(-1)!.text, /Virtual Account - BRI/i);
 
     await dispatchTelegramCallback(
       {
@@ -4867,13 +4914,12 @@ test('Admin Top Up Saldo H2H Digiflazz on Web Dashboard & Telegram Bot (Digiflaz
       },
       { data: 'ADMIN_DIGI_AMT_BRI_1000000', userId: ownerTgId, username: '@owner_digi' }
     );
-    const ownerPromptReply = tgReplies.at(-1)!;
-    assert.match(ownerPromptReply.text, /Nama Pemilik Rekening Pengirim/i);
-    const oneTapBtn = (ownerPromptReply.buttons || [])
-      .flat()
-      .find((b) => b.callbackData === 'ADMIN_DIGI_EXEC_BRI_1000000');
-    assert.ok(oneTapBtn, 'Should render 1-tap saved owner button');
+    const directTicketReply = tgReplies.at(-1)!;
+    assert.match(directTicketReply.text, /Tiket Deposit H2H Digiflazz Berhasil Dibuat/i);
+    assert.match(directTicketReply.text, /Rp1\.000\.412/);
+    assert.match(directTicketReply.text, /DEPO-BRI-771/);
 
+    // 7. Optional Telegram OWNER flow: ADMIN_DIGI_SET_OWNER updates default owner name
     await dispatchTelegramCallback(
       {
         async reply(text, buttons) {
@@ -4881,21 +4927,32 @@ test('Admin Top Up Saldo H2H Digiflazz on Web Dashboard & Telegram Bot (Digiflaz
         },
         async answerCbQuery() {},
       },
-      { data: oneTapBtn.callbackData!, userId: ownerTgId, username: '@owner_digi' }
+      { data: 'ADMIN_DIGI_SET_OWNER', userId: ownerTgId, username: '@owner_digi' }
     );
-    assert.match(tgReplies.at(-1)!.text, /Tiket Deposit H2H Digiflazz Berhasil Dibuat/i);
-    assert.match(tgReplies.at(-1)!.text, /Rp1\.000\.412/);
-    assert.match(tgReplies.at(-1)!.text, /DEPO-BRI-771/);
+    assert.match(tgReplies.at(-1)!.text, /Ubah Nama Pengirim Default/i);
+
+    await dispatchTelegramCommand(
+      {
+        async reply(text, buttons) {
+          tgReplies.push({ text, buttons });
+        },
+      },
+      { userId: ownerTgId, username: '@owner_digi', text: 'PT Maju Jaya' }
+    );
+    assert.match(tgReplies.at(-1)!.text, /PT Maju Jaya/);
+    assert.equal(getSavedDepositOwnerName(), 'PT Maju Jaya');
 
     const allTickets = listDigiflazzDepositTickets(10);
-    assert.ok(allTickets.length >= 3);
+    assert.ok(allTickets.length >= 4);
     assert.ok(allTickets.some((t) => t.bank === 'BRI' && t.source_platform === 'TELEGRAM'));
+    assert.ok(allTickets.some((t) => t.bank === 'GoPay' && t.source_platform === 'DASHBOARD'));
   } finally {
     globalThis.fetch = prevFetch;
     Object.assign(config.digiflazz, prevDigiflazz);
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });
+
 
 test.after(() => {
   closeDb();

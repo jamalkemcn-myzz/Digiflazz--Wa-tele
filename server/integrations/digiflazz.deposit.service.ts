@@ -1,15 +1,35 @@
 import crypto from 'node:crypto';
+import { config } from '../config/env';
 import { getDb, withTransaction } from '../database/connection';
 import { recordAuditLog } from '../services/audit.service';
 import { emitServiceLogToGroups } from '../services/notification.service';
 import { getSetting } from '../services/settings.service';
 import { digiflazzService } from './digiflazz.service';
 
-export const DIGIFLAZZ_DEPOSIT_BANKS = ['BCA', 'MANDIRI', 'BRI', 'BNI', 'Flip', 'ShopeePay'] as const;
-export type DigiflazzDepositBank = (typeof DIGIFLAZZ_DEPOSIT_BANKS)[number];
+export interface DigiflazzDepositChannel {
+  code: 'BCA' | 'MANDIRI' | 'BNI' | 'BRI' | 'CIMB' | 'Flip' | 'ShopeePay' | 'GoPay';
+  label: string;
+  fullLabel: string;
+  category: 'VA' | 'TRANSFER';
+  fee: number;
+}
+
+export const DIGIFLAZZ_DEPOSIT_CHANNELS: readonly DigiflazzDepositChannel[] = [
+  { code: 'BCA', label: 'VA BCA', fullLabel: 'Virtual Account - BCA', category: 'VA', fee: 3330 },
+  { code: 'MANDIRI', label: 'VA MANDIRI', fullLabel: 'Virtual Account - MANDIRI', category: 'VA', fee: 1332 },
+  { code: 'BNI', label: 'VA BNI', fullLabel: 'Virtual Account - BNI', category: 'VA', fee: 1332 },
+  { code: 'BRI', label: 'VA BRI', fullLabel: 'Virtual Account - BRI', category: 'VA', fee: 1332 },
+  { code: 'CIMB', label: 'VA CIMB Niaga', fullLabel: 'Virtual Account - CIMB Niaga', category: 'VA', fee: 1332 },
+  { code: 'Flip', label: 'Flip', fullLabel: 'Bank Transfer - Flip', category: 'TRANSFER', fee: 0 },
+  { code: 'ShopeePay', label: 'ShopeePay', fullLabel: 'Bank Transfer - ShopeePay', category: 'TRANSFER', fee: 0 },
+  { code: 'GoPay', label: 'GoPay', fullLabel: 'Bank Transfer - GoPay', category: 'TRANSFER', fee: 0 },
+] as const;
+
+export type DigiflazzDepositBank = DigiflazzDepositChannel['code'];
+export const DIGIFLAZZ_DEPOSIT_BANKS: readonly DigiflazzDepositBank[] = DIGIFLAZZ_DEPOSIT_CHANNELS.map((c) => c.code);
 
 export const DIGIFLAZZ_MIN_DEPOSIT_AMOUNT = 10_000;
-export const DIGIFLAZZ_MAX_DEPOSIT_AMOUNT = 500_000_000;
+export const DIGIFLAZZ_MAX_DEPOSIT_AMOUNT = 1_000_000_000;
 const DEPOSIT_OWNER_SETTING_KEY = 'digiflazz_deposit_owner_name';
 
 export interface DigiflazzDepositRow {
@@ -30,12 +50,17 @@ export interface DigiflazzDepositRow {
 }
 
 export function normalizeDigiflazzDepositBank(raw: string): DigiflazzDepositBank | null {
-  const clean = raw.trim().toLowerCase();
+  const clean = raw.trim().toLowerCase().replace(/^virtual account\s*-\s*/i, '').replace(/^bank transfer\s*-\s*/i, '').replace(/^va[\s_-]+/i, '');
   if (!clean) return null;
-  for (const bank of DIGIFLAZZ_DEPOSIT_BANKS) {
-    if (bank.toLowerCase() === clean) return bank;
+  if (clean === 'cimb niaga' || clean === 'cimbniaga') return 'CIMB';
+  for (const ch of DIGIFLAZZ_DEPOSIT_CHANNELS) {
+    if (ch.code.toLowerCase() === clean) return ch.code;
   }
   return null;
+}
+
+export function getDepositChannelMeta(code: DigiflazzDepositBank): DigiflazzDepositChannel {
+  return DIGIFLAZZ_DEPOSIT_CHANNELS.find((c) => c.code === code) || DIGIFLAZZ_DEPOSIT_CHANNELS[0];
 }
 
 export function getSavedDepositOwnerName(): string | null {
@@ -44,7 +69,28 @@ export function getSavedDepositOwnerName(): string | null {
   return clean || null;
 }
 
-function saveDepositOwnerName(ownerName: string): void {
+export function resolveEffectiveDepositOwnerName(explicitOwnerName?: string | null): string {
+  const cleanExplicit = (explicitOwnerName || '').replace(/[\r\n\t]+/g, ' ').trim();
+  if (cleanExplicit.length >= 2) {
+    return cleanExplicit.slice(0, 80);
+  }
+  const saved = getSavedDepositOwnerName();
+  if (saved && saved.length >= 2) {
+    return saved.slice(0, 80);
+  }
+  const shopFallback = (config.shopName || 'Admin PPOB')
+    .replace(/[^a-zA-Z0-9 .'-]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 80);
+  return shopFallback.length >= 2 ? shopFallback : 'Admin PPOB';
+}
+
+export function saveDepositOwnerName(ownerName: string): string {
+  const clean = ownerName.replace(/[\r\n\t]+/g, ' ').trim();
+  if (clean.length < 2 || clean.length > 80) {
+    throw new Error('Nama pemilik rekening pengirim harus 2-80 karakter.');
+  }
   const now = new Date().toISOString();
   withTransaction((txDb) => {
     txDb
@@ -53,8 +99,9 @@ function saveDepositOwnerName(ownerName: string): void {
          VALUES (?, ?, ?)
          ON CONFLICT(setting_key) DO UPDATE SET setting_value = excluded.setting_value, updated_at = excluded.updated_at`
       )
-      .run(DEPOSIT_OWNER_SETTING_KEY, ownerName, now);
+      .run(DEPOSIT_OWNER_SETTING_KEY, clean, now);
   });
+  return clean;
 }
 
 export function listDigiflazzDepositTickets(limit = 20): DigiflazzDepositRow[] {
@@ -74,7 +121,7 @@ export async function requestDigiflazzDepositTicket(
   input: {
     amount: number;
     bank: string;
-    ownerName: string;
+    ownerName?: string | null;
   },
   actor: {
     id: string;
@@ -94,7 +141,7 @@ export async function requestDigiflazzDepositTicket(
   if (!bank) {
     return {
       ok: false,
-      errorMessage: `Bank tujuan tidak didukung. Pilih salah satu: ${DIGIFLAZZ_DEPOSIT_BANKS.join(', ')}.`,
+      errorMessage: `Metode deposit tidak didukung. Pilih salah satu: ${DIGIFLAZZ_DEPOSIT_BANKS.join(', ')}.`,
     };
   }
 
@@ -111,13 +158,14 @@ export async function requestDigiflazzDepositTicket(
   }
   const requestedAmount = Math.round(rawAmount);
 
-  const ownerName = input.ownerName.replace(/[\r\n\t]+/g, ' ').trim();
-  if (ownerName.length < 2 || ownerName.length > 80) {
+  const rawExplicitOwner = (input.ownerName || '').replace(/[\r\n\t]+/g, ' ').trim();
+  if (rawExplicitOwner.length > 0 && (rawExplicitOwner.length < 2 || rawExplicitOwner.length > 80)) {
     return {
       ok: false,
-      errorMessage: 'Nama pemilik rekening pengirim wajib diisi (2-80 karakter).',
+      errorMessage: 'Nama pemilik rekening pengirim jika diisi harus 2-80 karakter.',
     };
   }
+  const ownerName = resolveEffectiveDepositOwnerName(rawExplicitOwner || null);
 
   const apiRes = await service.createDeposit({
     amount: requestedAmount,
@@ -177,7 +225,9 @@ export async function requestDigiflazzDepositTicket(
       now
     );
 
-  saveDepositOwnerName(ownerName);
+  if (rawExplicitOwner.length >= 2) {
+    saveDepositOwnerName(ownerName);
+  }
 
   const ticket = db
     .prepare('SELECT * FROM digiflazz_deposits WHERE id = ?')

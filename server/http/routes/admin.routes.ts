@@ -29,9 +29,11 @@ import {
 } from '../../services/customer.service';
 import {
   DIGIFLAZZ_DEPOSIT_BANKS,
+  DIGIFLAZZ_DEPOSIT_CHANNELS,
   getSavedDepositOwnerName,
   listDigiflazzDepositTickets,
   requestDigiflazzDepositTicket,
+  resolveEffectiveDepositOwnerName,
 } from '../../integrations/digiflazz.deposit.service';
 import {
   setGlobalMargin,
@@ -151,7 +153,9 @@ adminRouter.get('/digiflazz/deposit', requirePermission('overview:read'), (_req:
     data: {
       configured: digiflazzService.isConfigured(),
       supportedBanks: [...DIGIFLAZZ_DEPOSIT_BANKS],
+      channels: [...DIGIFLAZZ_DEPOSIT_CHANNELS],
       savedOwnerName: getSavedDepositOwnerName(),
+      defaultOwnerName: resolveEffectiveDepositOwnerName(),
       tickets: listDigiflazzDepositTickets(20),
     },
   });
@@ -160,7 +164,7 @@ adminRouter.get('/digiflazz/deposit', requirePermission('overview:read'), (_req:
 adminRouter.post('/digiflazz/deposit', requirePermission('digiflazz:deposit'), async (req: Request, res: Response) => {
   const amount = Number(req.body?.amount);
   const bank = typeof req.body?.bank === 'string' ? req.body.bank : '';
-  const ownerName = typeof req.body?.ownerName === 'string' ? req.body.ownerName : '';
+  const ownerName = typeof req.body?.ownerName === 'string' ? req.body.ownerName : undefined;
 
   const outcome = await requestDigiflazzDepositTicket(
     { amount, bank, ownerName },

@@ -95,7 +95,7 @@ export type TelegramAdminSessionState =
   | { mode: 'AWAITING_MARGIN_INPUT'; marginType: 'FIXED' | 'PERCENT'; updatedAt: number }
   | { mode: 'AWAITING_BALANCE_ADJUSTMENT'; updatedAt: number }
   | { mode: 'AWAITING_DIGI_TOPUP_AMOUNT'; bank: string; updatedAt: number }
-  | { mode: 'AWAITING_DIGI_TOPUP_OWNER'; bank: string; amount: number; updatedAt: number }
+  | { mode: 'AWAITING_DIGI_TOPUP_OWNER_DEFAULT'; updatedAt: number }
   | { mode: 'AWAITING_VOUCHER_CREATE'; updatedAt: number }
   | { mode: 'AWAITING_WA_PAIRING_PHONE'; updatedAt: number };
 

@@ -11,12 +11,22 @@ import {
 import { api } from '../api/client';
 import type {
   DigiflazzBalanceResult,
+  DigiflazzDepositChannel,
   DigiflazzDepositInfo,
   DigiflazzDepositTicket,
 } from '../types/admin';
 
-const DEPOSIT_PRESETS = [50_000, 100_000, 250_000, 500_000, 1_000_000, 2_000_000];
-const DEFAULT_BANKS = ['BCA', 'MANDIRI', 'BRI', 'BNI', 'Flip', 'ShopeePay'];
+const DEPOSIT_PRESETS = [100_000, 200_000, 300_000, 500_000, 1_000_000, 2_000_000];
+const DEFAULT_CHANNELS: DigiflazzDepositChannel[] = [
+  { code: 'BCA', label: 'VA BCA', fullLabel: 'Virtual Account - BCA', category: 'VA', fee: 3330 },
+  { code: 'MANDIRI', label: 'VA MANDIRI', fullLabel: 'Virtual Account - MANDIRI', category: 'VA', fee: 1332 },
+  { code: 'BNI', label: 'VA BNI', fullLabel: 'Virtual Account - BNI', category: 'VA', fee: 1332 },
+  { code: 'BRI', label: 'VA BRI', fullLabel: 'Virtual Account - BRI', category: 'VA', fee: 1332 },
+  { code: 'CIMB', label: 'VA CIMB Niaga', fullLabel: 'Virtual Account - CIMB Niaga', category: 'VA', fee: 1332 },
+  { code: 'Flip', label: 'Flip', fullLabel: 'Bank Transfer - Flip', category: 'TRANSFER', fee: 0 },
+  { code: 'ShopeePay', label: 'ShopeePay', fullLabel: 'Bank Transfer - ShopeePay', category: 'TRANSFER', fee: 0 },
+  { code: 'GoPay', label: 'GoPay', fullLabel: 'Bank Transfer - GoPay', category: 'TRANSFER', fee: 0 },
+];
 
 function formatRp(n: number): string {
   return `Rp${Math.round(n).toLocaleString('id-ID')}`;
@@ -57,7 +67,7 @@ export function TopUpDigiflazzPage({ permissions }: { permissions: string[] }) {
   const [submitting, setSubmitting] = useState(false);
 
   const [bank, setBank] = useState('BCA');
-  const [amountInput, setAmountInput] = useState('500000');
+  const [amountInput, setAmountInput] = useState('200000');
   const [ownerName, setOwnerName] = useState('');
   const [activeTicket, setActiveTicket] = useState<DigiflazzDepositTicket | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
@@ -117,19 +127,19 @@ export function TopUpDigiflazzPage({ permissions }: { permissions: string[] }) {
     setMessage(null);
 
     const parsedAmount = Number(amountInput.replace(/[^\d]/g, ''));
-    if (!Number.isFinite(parsedAmount) || parsedAmount < 10_000 || parsedAmount > 500_000_000) {
+    if (!Number.isFinite(parsedAmount) || parsedAmount < 10_000 || parsedAmount > 1_000_000_000) {
       setMessage({
         type: 'err',
-        text: 'Nominal deposit Digiflazz wajib diisi antara Rp10.000 hingga Rp500.000.000.',
+        text: 'Nominal deposit Digiflazz wajib diisi antara Rp10.000 hingga Rp1.000.000.000.',
       });
       return;
     }
 
     const cleanOwner = ownerName.trim();
-    if (cleanOwner.length < 2) {
+    if (cleanOwner.length > 0 && cleanOwner.length < 2) {
       setMessage({
         type: 'err',
-        text: 'Nama pemilik rekening pengirim wajib diisi (minimal 2 karakter).',
+        text: 'Jika diisi, nama pengirim minimal 2 karakter (atau kosongkan untuk memakai default).',
       });
       return;
     }
@@ -139,13 +149,13 @@ export function TopUpDigiflazzPage({ permissions }: { permissions: string[] }) {
       const res = await api.createDigiflazzDeposit({
         bank,
         amount: Math.round(parsedAmount),
-        ownerName: cleanOwner,
+        ownerName: cleanOwner || undefined,
       });
       const created = res.data as DigiflazzDepositTicket;
       setActiveTicket(created);
       setMessage({
         type: 'ok',
-        text: `Tiket deposit ${created.ticket_id} berhasil dibuat. Silakan transfer tepat ${formatRp(created.transfer_amount)} beserta berita transfer "${created.notes || '-'}".`,
+        text: `Tiket deposit ${created.ticket_id} berhasil dibuat. Silakan transfer tepat ${formatRp(created.transfer_amount)}${created.notes ? ` dengan berita "${created.notes}"` : ''}.`,
       });
       await loadAll();
     } catch (err) {
@@ -158,7 +168,7 @@ export function TopUpDigiflazzPage({ permissions }: { permissions: string[] }) {
     }
   }
 
-  const banks = depositInfo?.supportedBanks?.length ? depositInfo.supportedBanks : DEFAULT_BANKS;
+  const channels = depositInfo?.channels?.length ? depositInfo.channels : DEFAULT_CHANNELS;
   const configured = depositInfo?.configured ?? balanceInfo?.configured ?? false;
 
   return (
@@ -167,7 +177,7 @@ export function TopUpDigiflazzPage({ permissions }: { permissions: string[] }) {
         <div>
           <h2 className="text-xl font-bold text-slate-100">Top Up Saldo H2H Digiflazz</h2>
           <p className="text-sm text-slate-400">
-            Buat tiket deposit saldo ke platform supplier H2H Digiflazz dan pantau riwayat tiket transfer Anda.
+            Buat tiket deposit saldo ke platform supplier H2H Digiflazz melalui Virtual Account maupun Transfer Bank bebas admin.
           </p>
         </div>
         <button
@@ -240,23 +250,34 @@ export function TopUpDigiflazzPage({ permissions }: { permissions: string[] }) {
             <form onSubmit={handleSubmit} className="space-y-4">
               <div>
                 <label className="block text-xs font-medium text-slate-400 mb-2">
-                  Bank / Metode Pembayaran Tujuan Digiflazz
+                  Metode Pembayaran Digiflazz
                 </label>
-                <div className="grid grid-cols-3 gap-2">
-                  {banks.map((b) => {
-                    const selected = bank === b;
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {channels.map((ch) => {
+                    const selected = bank === ch.code;
                     return (
                       <button
-                        key={b}
+                        key={ch.code}
                         type="button"
-                        onClick={() => setBank(b)}
-                        className={`px-3 py-2 text-xs font-semibold rounded-lg border transition-colors cursor-pointer ${
+                        onClick={() => setBank(ch.code)}
+                        className={`px-3 py-2 text-left rounded-lg border transition-colors cursor-pointer flex items-center justify-between gap-2 ${
                           selected
                             ? 'bg-[#1668ff] border-[#3b82f6] text-white'
-                            : 'bg-[#0d1422] border-[#28354e] text-slate-300 hover:bg-[#19243b]'
+                            : 'bg-[#0d1422] border-[#28354e] text-slate-200 hover:bg-[#19243b]'
                         }`}
                       >
-                        {b}
+                        <span className="text-xs font-semibold truncate">{ch.fullLabel}</span>
+                        <span
+                          className={`text-[11px] font-mono shrink-0 ${
+                            selected
+                              ? 'text-blue-100'
+                              : ch.fee === 0
+                              ? 'text-emerald-400'
+                              : 'text-slate-400'
+                          }`}
+                        >
+                          {ch.fee === 0 ? 'Rp 0' : `+${formatRp(ch.fee)}`}
+                        </span>
                       </button>
                     );
                   })}
@@ -290,13 +311,13 @@ export function TopUpDigiflazzPage({ permissions }: { permissions: string[] }) {
 
               <div>
                 <label htmlFor="digi-amount" className="block text-xs font-medium text-slate-400 mb-1.5">
-                  Nominal Request (Rp10.000 - Rp500.000.000)
+                  Nominal Request
                 </label>
                 <input
                   id="digi-amount"
                   type="number"
                   min={10000}
-                  max={500000000}
+                  max={1000000000}
                   step={1000}
                   required
                   value={amountInput}
@@ -307,21 +328,19 @@ export function TopUpDigiflazzPage({ permissions }: { permissions: string[] }) {
 
               <div>
                 <label htmlFor="digi-owner" className="block text-xs font-medium text-slate-400 mb-1.5">
-                  Nama Pemilik Rekening Pengirim (Sesuai Mutasi Bank)
+                  Nama Pemilik Rekening Pengirim (Opsional)
                 </label>
                 <input
                   id="digi-owner"
                   type="text"
-                  required
-                  minLength={2}
                   maxLength={80}
-                  placeholder="Contoh: Budi Santoso"
+                  placeholder={`Kosongkan untuk pakai default (${depositInfo?.defaultOwnerName || 'Admin PPOB'})`}
                   value={ownerName}
                   onChange={(e) => setOwnerName(e.target.value)}
                   className="w-full px-3 py-2 text-sm bg-[#0d1422] border border-[#28354e] text-slate-100 placeholder:text-slate-500 rounded-lg"
                 />
                 <p className="text-[11px] text-slate-500 mt-1">
-                  Digiflazz memverifikasi transfer berdasarkan nama pemilik rekening pengirim (`owner_name`). Nilai terakhir otomatis disimpan sebagai default.
+                  Opsional: boleh dikosongkan untuk memakai nama default otomatis ({depositInfo?.defaultOwnerName || 'Admin PPOB'}).
                 </p>
               </div>
 
@@ -330,7 +349,7 @@ export function TopUpDigiflazzPage({ permissions }: { permissions: string[] }) {
                 disabled={submitting || !configured}
                 className="w-full py-2.5 px-4 text-sm font-semibold text-white bg-[#1668ff] rounded-lg hover:bg-[#2574ff] disabled:opacity-50 cursor-pointer"
               >
-                {submitting ? 'Membuat Tiket ke Digiflazz...' : 'Buat Tiket Deposit Digiflazz'}
+                {submitting ? 'Membuat Tiket ke Digiflazz...' : 'Buat Tiket Deposit'}
               </button>
             </form>
           )}
@@ -353,7 +372,7 @@ export function TopUpDigiflazzPage({ permissions }: { permissions: string[] }) {
 
             {!activeTicket ? (
               <div className="p-8 rounded-lg bg-[#0d1422] border border-[#1f2b42] text-center text-sm text-slate-400">
-                Belum ada tiket deposit yang dipilih atau dibuat. Isi formulir di sebelah kiri untuk mendapatkan nomor rekening tujuan, nominal unik, dan berita transfer dari Digiflazz.
+                Belum ada tiket deposit yang dipilih atau dibuat. Pilih metode dan nominal di sebelah kiri untuk mendapatkan nomor VA / rekening tujuan dan nominal transfer.
               </div>
             ) : (
               <div className="space-y-4">
@@ -366,14 +385,14 @@ export function TopUpDigiflazzPage({ permissions }: { permissions: string[] }) {
                       </p>
                     </div>
                     <div className="text-right">
-                      <p className="text-[11px] uppercase tracking-wider text-slate-400">Atas Nama Pengirim</p>
+                      <p className="text-[11px] uppercase tracking-wider text-slate-400">Pengirim Tercatat</p>
                       <p className="text-sm font-medium text-slate-200">{activeTicket.owner_name}</p>
                     </div>
                   </div>
 
                   <div className="pt-3 border-t border-[#1f2b42] flex items-center justify-between gap-3">
                     <div>
-                      <p className="text-[11px] uppercase tracking-wider text-slate-400">Nomor Rekening Tujuan</p>
+                      <p className="text-[11px] uppercase tracking-wider text-slate-400">Nomor Rekening / VA Tujuan</p>
                       <p className="text-lg font-bold font-mono tabular-nums text-white mt-0.5">
                         {activeTicket.account_no || '-'}
                       </p>
@@ -381,7 +400,7 @@ export function TopUpDigiflazzPage({ permissions }: { permissions: string[] }) {
                     {activeTicket.account_no && (
                       <CopyButton
                         value={activeTicket.account_no}
-                        label="Salin Rekening"
+                        label="Salin Nomor"
                         copyKey="acc"
                         copiedKey={copiedKey}
                         onCopy={handleCopy}
@@ -392,7 +411,7 @@ export function TopUpDigiflazzPage({ permissions }: { permissions: string[] }) {
                   <div className="pt-3 border-t border-[#1f2b42] flex items-center justify-between gap-3">
                     <div>
                       <p className="text-[11px] uppercase tracking-wider text-amber-300">
-                        Nominal Transfer Tepat (Termasuk Kode Unik)
+                        Nominal Transfer Tepat (Termasuk Biaya / Kode Unik)
                       </p>
                       <p className="text-xl font-bold font-mono tabular-nums text-amber-300 mt-0.5">
                         {formatRp(activeTicket.transfer_amount)}
@@ -430,7 +449,7 @@ export function TopUpDigiflazzPage({ permissions }: { permissions: string[] }) {
                 </div>
 
                 <div className="p-3 rounded-lg bg-amber-950/30 border border-amber-800/50 text-xs text-amber-200 leading-relaxed">
-                  Transfer <strong>wajib sama persis</strong> sampai digit terakhir (<strong>{formatRp(activeTicket.transfer_amount)}</strong>) dan mencantumkan berita transfer <strong>{activeTicket.notes || '-'}</strong> agar sistem Digiflazz otomatis menambahkan saldo H2H Anda.
+                  Transfer <strong>wajib sama persis</strong> sampai digit terakhir (<strong>{formatRp(activeTicket.transfer_amount)}</strong>){activeTicket.notes ? ` dan cantumkan berita "${activeTicket.notes}"` : ''} agar saldo H2H Digiflazz Anda terproses otomatis.
                 </div>
               </div>
             )}
@@ -453,12 +472,11 @@ export function TopUpDigiflazzPage({ permissions }: { permissions: string[] }) {
               <tr className="border-b border-[#1f2b42] bg-[#0f1727] text-xs font-semibold text-slate-400">
                 <th className="py-2.5 px-4">ID Tiket</th>
                 <th className="py-2.5 px-4">Waktu</th>
-                <th className="py-2.5 px-4">Bank</th>
+                <th className="py-2.5 px-4">Metode</th>
                 <th className="py-2.5 px-4 text-right">Request</th>
                 <th className="py-2.5 px-4 text-right">Transfer Tepat</th>
-                <th className="py-2.5 px-4">Rekening Tujuan</th>
+                <th className="py-2.5 px-4">Rekening / VA</th>
                 <th className="py-2.5 px-4">Berita</th>
-                <th className="py-2.5 px-4">Pengirim</th>
                 <th className="py-2.5 px-4">Admin</th>
                 <th className="py-2.5 px-4 text-right">Detail</th>
               </tr>
@@ -466,13 +484,13 @@ export function TopUpDigiflazzPage({ permissions }: { permissions: string[] }) {
             <tbody className="divide-y divide-[#1e293d] text-sm">
               {loading && !depositInfo ? (
                 <tr>
-                  <td colSpan={10} className="py-8 px-4 text-center text-slate-400">
+                  <td colSpan={9} className="py-8 px-4 text-center text-slate-400">
                     Memuat riwayat tiket deposit Digiflazz...
                   </td>
                 </tr>
               ) : (depositInfo?.tickets || []).length === 0 ? (
                 <tr>
-                  <td colSpan={10} className="py-8 px-4 text-center text-slate-400">
+                  <td colSpan={9} className="py-8 px-4 text-center text-slate-400">
                     Belum ada tiket deposit Digiflazz yang dibuat.
                   </td>
                 </tr>
@@ -498,7 +516,6 @@ export function TopUpDigiflazzPage({ permissions }: { permissions: string[] }) {
                     <td className="py-2.5 px-4 font-mono text-xs text-emerald-300 whitespace-nowrap">
                       {t.notes || '-'}
                     </td>
-                    <td className="py-2.5 px-4 text-xs text-slate-300 whitespace-nowrap">{t.owner_name}</td>
                     <td className="py-2.5 px-4 text-xs font-mono text-slate-400 whitespace-nowrap">
                       {t.actor_id} ({t.source_platform})
                     </td>
