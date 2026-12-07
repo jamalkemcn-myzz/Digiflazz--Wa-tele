@@ -498,7 +498,7 @@ export function getCustomerRefundCreditTotal(customerId: number): number {
     .prepare(
       `SELECT COALESCE(SUM(
          CASE
-           WHEN entry_type IN ('REFUND_CREDIT', 'MANUAL_ADJUSTMENT_CREDIT', 'REFERRAL_BONUS_CREDIT') THEN amount
+           WHEN entry_type IN ('REFUND_CREDIT', 'MANUAL_ADJUSTMENT_CREDIT') THEN amount
            WHEN entry_type IN ('MANUAL_ADJUSTMENT_DEBIT', 'ORDER_PAYMENT_DEBIT') THEN -amount
            ELSE 0
          END
@@ -551,7 +551,7 @@ export function listCustomersDetailed(params: { page?: number; limit?: number; s
          (SELECT MAX(t.created_at) FROM transactions t WHERE t.customer_id = c.id) as last_transaction_at,
          (SELECT COALESCE(SUM(
             CASE
-              WHEN rl.entry_type IN ('REFUND_CREDIT', 'MANUAL_ADJUSTMENT_CREDIT', 'REFERRAL_BONUS_CREDIT') THEN rl.amount
+              WHEN rl.entry_type IN ('REFUND_CREDIT', 'MANUAL_ADJUSTMENT_CREDIT') THEN rl.amount
               WHEN rl.entry_type IN ('MANUAL_ADJUSTMENT_DEBIT', 'ORDER_PAYMENT_DEBIT') THEN -rl.amount
               ELSE 0
             END

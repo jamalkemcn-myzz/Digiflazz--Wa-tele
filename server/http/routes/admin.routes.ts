@@ -49,10 +49,6 @@ import {
   deleteCouponSafely,
 } from '../../services/coupon.service';
 import {
-  getAdminReferralOverview,
-  updateReferralSettings,
-} from '../../services/referral.service';
-import {
   listRefunds,
   listRefundLedger,
   listBalanceAdjustmentRequests,
@@ -85,7 +81,6 @@ import { whatsappService } from '../../bots/whatsapp.service';
 import { telegramService } from '../../bots/telegram.service';
 import { centralScheduler } from '../../workers/scheduler';
 import { recordAuditLog } from '../../services/audit.service';
-import { runBotDemoInteraction } from '../../services/bot-demo.service';
 import { runAutomaticMemoryCleanup } from '../../services/memory-cleanup.service';
 
 export const adminRouter = Router();
@@ -456,45 +451,6 @@ adminRouter.delete('/coupons/:id', requirePermission('coupons:write'), (req: Req
   }
 });
 
-// E2. REFERRALS
-adminRouter.get('/referrals', requirePermission('overview:read'), (req: Request, res: Response) => {
-  const data = getAdminReferralOverview({
-    page: Number(req.query.page) || 1,
-    limit: Number(req.query.limit) || 25,
-    status: typeof req.query.status === 'string' ? req.query.status : undefined,
-  });
-  res.json({ ok: true, data });
-});
-
-adminRouter.put('/referrals/settings', requirePermission('settings:write'), (req: Request, res: Response) => {
-  try {
-    const saved = updateReferralSettings(
-      {
-        enabled: typeof req.body?.enabled === 'boolean' ? req.body.enabled : undefined,
-        referrerBonus:
-          req.body?.referrerBonus !== undefined && req.body?.referrerBonus !== ''
-            ? Number(req.body.referrerBonus)
-            : undefined,
-        refereeBonus:
-          req.body?.refereeBonus !== undefined && req.body?.refereeBonus !== ''
-            ? Number(req.body.refereeBonus)
-            : undefined,
-        minTransactionAmount:
-          req.body?.minTransactionAmount !== undefined && req.body?.minTransactionAmount !== ''
-            ? Number(req.body.minTransactionAmount)
-            : undefined,
-      },
-      { id: req.admin!.username, role: req.admin!.role }
-    );
-    res.json({ ok: true, data: saved });
-  } catch (err) {
-    res.status(400).json({
-      ok: false,
-      error: err instanceof Error ? err.message : 'Gagal menyimpan pengaturan referral',
-    });
-  }
-});
-
 // F. MARGIN SETTINGS
 adminRouter.get('/margins', requirePermission('products:read'), (_req: Request, res: Response) => {
   res.json({
@@ -705,33 +661,6 @@ adminRouter.post('/bots/telegram/reconnect', requirePermission('bots:manage'), a
       targetType: 'BOT_TELEGRAM',
     });
     res.json({ ok: true, data: telegramService.getStatus() });
-  } catch (err) {
-    next(err);
-  }
-});
-
-adminRouter.post('/bots/demo', requirePermission('bots:read'), async (req: Request, res: Response, next) => {
-  try {
-    const platform = req.body?.platform === 'TELEGRAM' ? 'TELEGRAM' : 'WHATSAPP';
-    const senderRole = req.body?.senderRole === 'ADMIN' ? 'ADMIN' : 'CUSTOMER';
-    const inputType = req.body?.inputType === 'CALLBACK' ? 'CALLBACK' : 'TEXT';
-    const text = typeof req.body?.text === 'string' ? req.body.text : undefined;
-    const callbackData = typeof req.body?.callbackData === 'string' ? req.body.callbackData : undefined;
-    const senderId = typeof req.body?.senderId === 'string' ? req.body.senderId : undefined;
-
-    const result = await runBotDemoInteraction({
-      platform,
-      senderRole,
-      inputType,
-      text,
-      callbackData,
-      senderId,
-      actor: {
-        id: req.admin!.username,
-        role: req.admin!.role,
-      },
-    });
-    res.json({ ok: true, data: result });
   } catch (err) {
     next(err);
   }

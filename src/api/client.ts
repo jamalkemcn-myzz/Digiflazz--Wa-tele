@@ -1,4 +1,4 @@
-import type { AdminSession, ReferralAdminOverview, ReferralConfig } from '../types/admin';
+import type { AdminSession } from '../types/admin';
 
 export class ApiError extends Error {
   constructor(
@@ -241,27 +241,6 @@ export const api = {
   deleteCoupon: (id: number) =>
     requestJson<{ ok: true }>(`/api/admin/coupons/${id}`, { method: 'DELETE' }),
 
-  getReferralOverview: (params?: { page?: number; limit?: number; status?: string }) => {
-    const qs = new URLSearchParams();
-    if (params?.page) qs.set('page', String(params.page));
-    if (params?.limit) qs.set('limit', String(params.limit));
-    if (params?.status) qs.set('status', params.status);
-    const query = qs.toString();
-    return requestJson<{ ok: true; data: ReferralAdminOverview }>(
-      `/api/admin/referrals${query ? `?${query}` : ''}`
-    );
-  },
-  updateReferralSettings: (payload: {
-    enabled?: boolean;
-    referrerBonus?: number;
-    refereeBonus?: number;
-    minTransactionAmount?: number;
-  }) =>
-    requestJson<{ ok: true; data: ReferralConfig }>('/api/admin/referrals/settings', {
-      method: 'PUT',
-      body: JSON.stringify(payload),
-    }),
-
   getRefunds: (page = 1) => requestJson<{ ok: true; data: any }>(`/api/admin/refunds?page=${page}`),
   getCustomers: () => requestJson<{ ok: true; data: any[] }>('/api/admin/customers'),
   getUsers: (params: Record<string, string | number | undefined>) => {
@@ -291,34 +270,6 @@ export const api = {
   reconnectTelegram: () =>
     requestJson<{ ok: true; data: any }>('/api/admin/bots/telegram/reconnect', {
       method: 'POST',
-    }),
-  simulateBotDemo: (payload: {
-    platform: 'WHATSAPP' | 'TELEGRAM';
-    senderRole: 'CUSTOMER' | 'ADMIN';
-    inputType: 'TEXT' | 'CALLBACK';
-    text?: string;
-    callbackData?: string;
-    senderId?: string;
-  }) =>
-    requestJson<{
-      ok: true;
-      data: {
-        platform: 'WHATSAPP' | 'TELEGRAM';
-        senderRole: 'CUSTOMER' | 'ADMIN';
-        dryRun: true;
-        replies: Array<{
-          text: string;
-          imageDataUrl?: string;
-          buttons?: Array<Array<{ text: string; callbackData?: string; url?: string; replyText?: string }>>;
-        }>;
-        alert?: {
-          text: string;
-          showAlert: boolean;
-        };
-      };
-    }>('/api/admin/bots/demo', {
-      method: 'POST',
-      body: JSON.stringify(payload),
     }),
 
   getLogs: (params: Record<string, string | number | undefined>) => {

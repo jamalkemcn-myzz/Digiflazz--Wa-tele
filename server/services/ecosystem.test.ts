@@ -52,13 +52,135 @@ import {
   removeAdminIdentity,
   resetAdminsAndSyncOwner,
 } from './admin.service';
-import { runBotDemoInteraction } from './bot-demo.service';
+import QRCode from 'qrcode';
+import type { AdminRole } from '../domain/rbac';
+import { handleWhatsappCommand, type WhatsappReplyTransport } from '../bots/whatsapp.command-handler';
+import { dispatchTelegramCommand, type TelegramInlineButton, type TelegramReplyTransport } from '../bots/telegram.command-handler';
+import { dispatchTelegramCallback } from '../bots/telegram.callback-handler';
 import { createExpressApp } from '../http/app';
 import { MyZZStoreGateway, type PaymentGatewayPort, type GatewayPaymentState } from '../integrations/myzzstore.gateway';
 import { fetchQrisImageBuffer } from '../integrations/qris-image';
 import { runDigiflazzPriceSync } from '../integrations/digiflazz.price-sync';
 import { DigiflazzService } from '../integrations/digiflazz.service';
 import { DigiflazzClient, type DigiflazzPort, type DigiflazzTxResponse } from '../integrations/digiflazz.client';
+
+interface TestBotButton {
+  text: string;
+  callbackData?: string;
+  url?: string;
+  replyText?: string;
+}
+
+interface TestBotReply {
+  text: string;
+  imageDataUrl?: string;
+  buttons?: TestBotButton[][];
+}
+
+async function runBotDemoInteraction(input: {
+  platform: 'WHATSAPP' | 'TELEGRAM';
+  senderRole: 'CUSTOMER' | 'ADMIN';
+  inputType: 'TEXT' | 'CALLBACK';
+  text?: string;
+  callbackData?: string;
+  senderId?: string;
+  actor: { id: string; role: AdminRole };
+}): Promise<{
+  platform: 'WHATSAPP' | 'TELEGRAM';
+  senderRole: 'CUSTOMER' | 'ADMIN';
+  dryRun: true;
+  replies: TestBotReply[];
+  alert?: { text: string; showAlert: boolean };
+}> {
+  const replies: TestBotReply[] = [];
+  let callbackAlert: { text: string; showAlert: boolean } | undefined;
+  const demoAdmin =
+    input.senderRole === 'ADMIN'
+      ? { role: input.actor.role, platformUserId: input.actor.id }
+      : null;
+
+  if (input.platform === 'WHATSAPP') {
+    const text = (input.text || '').trim();
+    const jid = (input.senderId || '6281234567890').trim() || '6281234567890';
+    const transport: WhatsappReplyTransport = {
+      async sendMessage(_targetJid, content) {
+        const buttons: TestBotButton[][] | undefined =
+          content.quickReplies && content.quickReplies.length > 0
+            ? content.quickReplies.map((row) =>
+                row.map((b) => ({ text: b.text, replyText: b.replyText }))
+              )
+            : undefined;
+        if ('image' in content) {
+          let imageDataUrl: string | undefined;
+          if (Buffer.isBuffer(content.image)) {
+            imageDataUrl = `data:image/png;base64,${content.image.toString('base64')}`;
+          } else if (content.image && typeof content.image === 'object' && 'url' in content.image && typeof content.image.url === 'string') {
+            imageDataUrl = content.image.url;
+          }
+          replies.push({ text: content.caption ?? '', imageDataUrl, buttons });
+          return undefined;
+        }
+        replies.push({ text: content.text, buttons });
+        return undefined;
+      },
+    };
+    await handleWhatsappCommand(transport, jid, text, 'Kak Demo', { dryRun: true, demoAdmin });
+    return { platform: 'WHATSAPP', senderRole: input.senderRole, dryRun: true, replies };
+  }
+
+  const userId = (input.senderId || '100001').trim() || '100001';
+  const transport: TelegramReplyTransport = {
+    async reply(text: string, buttons?: TelegramInlineButton[][]) {
+      replies.push({
+        text,
+        buttons: buttons && buttons.length > 0
+          ? buttons.map((row) => row.map((b) => ({ text: b.text, callbackData: b.callbackData, url: b.url })))
+          : undefined,
+      });
+    },
+    async sendQris(caption, qris, buttons) {
+      let imageDataUrl: string | undefined;
+      if (qris?.qrString) {
+        imageDataUrl = await QRCode.toDataURL(qris.qrString, { width: 320, margin: 2 });
+      }
+      replies.push({
+        text: caption,
+        imageDataUrl,
+        buttons: buttons && buttons.length > 0
+          ? buttons.map((row) => row.map((b) => ({ text: b.text, callbackData: b.callbackData, url: b.url })))
+          : undefined,
+      });
+      return null;
+    },
+    async answerCbQuery(text?: string, showAlert?: boolean) {
+      if (text && text.trim()) {
+        callbackAlert = { text: text.trim(), showAlert: Boolean(showAlert) };
+      }
+    },
+  };
+
+  if (input.inputType === 'CALLBACK') {
+    await dispatchTelegramCallback(
+      transport,
+      { data: (input.callbackData || '').trim(), userId, username: 'Kak Demo', displayName: 'Kak Demo' },
+      { dryRun: true, demoAdmin }
+    );
+  } else {
+    await dispatchTelegramCommand(
+      transport,
+      { userId, username: 'Kak Demo', displayName: 'Kak Demo', text: (input.text || '').trim() },
+      { dryRun: true, demoAdmin }
+    );
+  }
+
+  return {
+    platform: 'TELEGRAM',
+    senderRole: input.senderRole,
+    dryRun: true,
+    replies,
+    ...(callbackAlert ? { alert: callbackAlert } : {}),
+  };
+}
 
 class TestPaymentGateway implements PaymentGatewayPort {
   public createCalls = 0;
@@ -616,7 +738,7 @@ test('Bot Demo Simulator: simulates WhatsApp & Telegram replies, inline callback
   });
   assert.equal(waMenu.replies.length, 1);
   assert.match(waMenu.replies[0].text, /Selamat datang di/i);
-  assert.ok(waMenu.replies[0].buttons && waMenu.replies[0].buttons.length === 4);
+  assert.ok(waMenu.replies[0].buttons && waMenu.replies[0].buttons.length === 3);
 
   // Unprefixed greeting ("halo apakabar") opens Main Menu on WhatsApp without requiring ! or . prefix
   const waNoPrefix = await runBotDemoInteraction({
@@ -840,7 +962,7 @@ test('HTTP Basic Auth, RBAC, Health, and absence of deposit routes', async () =>
     });
     assert.equal(loginAttempt.status, 200);
 
-    // Bot Demo HTTP endpoint returns simulated bot reply
+    // Bot Demo HTTP endpoint is removed
     const demoRes = await fetch(`${base}/api/admin/bots/demo`, {
       method: 'POST',
       headers: {
@@ -854,10 +976,7 @@ test('HTTP Basic Auth, RBAC, Health, and absence of deposit routes', async () =>
         text: '/menu',
       }),
     });
-    assert.equal(demoRes.status, 200);
-    const demoBody = (await demoRes.json()) as { ok: boolean; data: { replies: Array<{ text: string }> } };
-    assert.equal(demoBody.ok, true);
-    assert.match(demoBody.data.replies[0].text, /Layanan Pelanggan/);
+    assert.equal(demoRes.status, 404);
 
     // Health endpoint exposes safe status without secrets
     const health = await fetch(`${base}/api/health`);
@@ -1581,7 +1700,7 @@ test('PulsaSync Bot Revision: SHOP_NAME env, /start greeting & buttons, /profil 
   const { handleWhatsappCommand, clearWhatsappCooldown } = await import('../bots/whatsapp.command-handler');
   clearWhatsappCooldown();
 
-  // Verify 7 main menu buttons & absence of Deposit button on Telegram
+  // Verify 6 main menu buttons & absence of Deposit button on Telegram
   const tgButtonLabels = TG_MAIN_MENU_BUTTONS.flat().map((b) => b.text);
   assert.deepEqual(tgButtonLabels, [
     '📂 Kategori Produk',
@@ -1590,7 +1709,6 @@ test('PulsaSync Bot Revision: SHOP_NAME env, /start greeting & buttons, /profil 
     '🎟️ Redeem Voucher',
     '📜 Riwayat Transaksi',
     '👨‍💼 Hubungi Admin',
-    '🤝 Referral & Bonus',
   ]);
   assert.equal(tgButtonLabels.some((t) => /deposit/i.test(t)), false);
 
@@ -1657,7 +1775,6 @@ test('PulsaSync Bot Revision: SHOP_NAME env, /start greeting & buttons, /profil 
   assert.ok(waSent[0].text.includes('ID User: 628777000111'));
   assert.ok(waSent[0].text.includes('*1.* 📂 Kategori Produk'));
   assert.ok(waSent[0].text.includes('*6.* 👨‍💼 Hubungi Admin'));
-  assert.ok(waSent[0].text.includes('*7.* 🤝 Program Referral'));
   assert.equal(/Total Pengguna Bot/i.test(waSent[0].text), false);
   const waBtns = (waSent[0].buttons || []).flat().map((b) => b.text);
   assert.deepEqual(waBtns, [
@@ -1667,7 +1784,6 @@ test('PulsaSync Bot Revision: SHOP_NAME env, /start greeting & buttons, /profil 
     '🎟️ Redeem Voucher',
     '📜 Riwayat Transaksi',
     '👨‍💼 Hubungi Admin',
-    '🤝 Program Referral',
   ]);
   assert.equal(waBtns.some((t) => /deposit/i.test(t)), false);
 
@@ -4961,379 +5077,6 @@ test('Admin Top Up Saldo H2H Digiflazz on Web Dashboard & Telegram Bot (Digiflaz
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });
-
-test('Zero-Manual-Input Automatic Referral Program: Bot Links, Deep-Link /start Claim, Anti-Abuse, Reward Settlement & Admin API', async () => {
-  const db = getDb();
-  const { config } = await import('../config/env');
-  const { createExpressApp } = await import('../http/app');
-  const { createAdmin } = await import('./admin.service');
-  const {
-    dispatchTelegramCommand,
-  } = await import('../bots/telegram.command-handler');
-  const { dispatchTelegramCallback } = await import('../bots/telegram.callback-handler');
-  const { handleWhatsappCommand, clearWhatsappCooldown } = await import('../bots/whatsapp.command-handler');
-  const {
-    setTelegramBotUsernameForLogs,
-    setWhatsappBotPhoneNumber,
-  } = await import('./notification.service');
-  const {
-    tryClaimReferralOnStart,
-    settleReferralRewardOnTxSuccess,
-  } = await import('./referral.service');
-  const { getCustomerRefundCreditTotal, resolveOrCreateCustomer } = await import('./customer.service');
-  const {
-    createOrder,
-    handleVerifiedPaymentPaid,
-    processSingleSupplierJob,
-  } = await import('./transaction.service');
-  const { DigiflazzService } = await import('../integrations/digiflazz.service');
-
-  clearWhatsappCooldown();
-  setMaintenanceMode(false, { id: 'testowner', role: 'OWNER' }, 'referral test setup');
-  const prevTgUsername = config.telegram.botUsername;
-  setTelegramBotUsernameForLogs('pulsasync_test_bot');
-  setWhatsappBotPhoneNumber('628111222333');
-
-  // Seed products for qualifying (>=10000) and non-qualifying (<10000) orders
-  upsertProduct(
-    {
-      sku: 'REF_PROD_15K',
-      name: 'Paket Data 15K',
-      categoryId: null,
-      supplierPrice: 14000,
-      marginType: 'FIXED',
-      marginValue: 1000,
-      status: 'ACTIVE',
-    },
-    { id: 'testowner', role: 'OWNER' }
-  );
-  upsertProduct(
-    {
-      sku: 'REF_PROD_5K',
-      name: 'Pulsa Hemat 5K',
-      categoryId: null,
-      supplierPrice: 4500,
-      marginType: 'FIXED',
-      marginValue: 500,
-      status: 'ACTIVE',
-    },
-    { id: 'testowner', role: 'OWNER' }
-  );
-  upsertProduct(
-    {
-      sku: 'REF_PROD_1K',
-      name: 'Voucher Murah 1K',
-      categoryId: null,
-      supplierPrice: 900,
-      marginType: 'FIXED',
-      marginValue: 100,
-      status: 'ACTIVE',
-    },
-    { id: 'testowner', role: 'OWNER' }
-  );
-
-  const gwMock = new TestPaymentGateway();
-
-  const supMock = new DigiflazzService({
-    isConfigured: () => true,
-    checkBalance: async () => ({ ok: true, balance: 5_000_000 }),
-    fetchPriceList: async () => ({ ok: true, items: [] }),
-    createTransaction: async ({ refId }) => ({
-      ok: true,
-      mappedStatus: 'SUCCESS',
-      refId,
-      rc: '00',
-      rawStatus: 'Sukses',
-      message: 'Transaksi Sukses',
-      sn: `SN-REF-${refId}`,
-    }),
-    inquireTransaction: async ({ refId }) => ({
-      ok: true,
-      mappedStatus: 'SUCCESS',
-      refId,
-      rc: '00',
-      rawStatus: 'Sukses',
-      message: 'Transaksi Sukses',
-    }),
-  });
-
-  // 1. Referrer requests Referral menu on Telegram (command & callback) -> auto link generated, zero manual input
-  const tgReferrerReplies: Array<{ text: string; buttons?: Array<Array<{ text: string; callbackData?: string; url?: string }>> }> = [];
-  await dispatchTelegramCommand(
-    {
-      async reply(text, buttons) {
-        tgReferrerReplies.push({ text, buttons });
-      },
-    },
-    { userId: '8800101', username: '@ref_tg_alice', displayName: 'Alice TG', text: '/referral' }
-  );
-  const tgRefMsg = tgReferrerReplies.at(-1)!;
-  assert.match(tgRefMsg.text, /Program Referral & Bonus Otomatis/i);
-  const tgCodeMatch = tgRefMsg.text.match(/https:\/\/t\.me\/pulsasync_test_bot\?start=ref_(REF[A-Z0-9]+)/);
-  assert.ok(tgCodeMatch, 'Telegram referral deep-link should be generated automatically');
-  const aliceCode = tgCodeMatch[1];
-  assert.ok(tgRefMsg.text.includes(`https://wa.me/628111222333?text=%2Fstart%20ref_${aliceCode}`));
-  assert.ok(
-    (tgRefMsg.buttons || []).flat().some((b) => b.url?.includes('https://t.me/share/url')),
-    'Telegram referral menu should expose share URL button'
-  );
-
-  await dispatchTelegramCallback(
-    {
-      async reply(text, buttons) {
-        tgReferrerReplies.push({ text, buttons });
-      },
-      async answerCbQuery() {},
-    },
-    { data: 'MY_REFERRAL', userId: '8800101', username: '@ref_tg_alice', displayName: 'Alice TG' }
-  );
-  assert.ok(tgReferrerReplies.at(-1)!.text.includes(aliceCode));
-
-  // 2. WhatsApp Referrer requests Referral menu via numeric shortcut '7'
-  const waSent: Array<{ text: string; buttons?: unknown }> = [];
-  const waSock = {
-    async sendMessage(_jid: string, content: { text?: string; caption?: string; quickReplies?: unknown }) {
-      waSent.push({ text: content.text || content.caption || '', buttons: content.quickReplies });
-      return undefined;
-    },
-  };
-  await handleWhatsappCommand(waSock, '62888000101', '7', 'Budi WA', { now: 100_000 });
-  const waRefMsg = waSent.at(-1)!.text;
-  const waCodeMatch = waRefMsg.match(/https:\/\/wa\.me\/628111222333\?text=%2Fstart%20ref_(REF[A-Z0-9]+)/);
-  assert.ok(waCodeMatch, 'WhatsApp referral pre-filled link should be generated automatically');
-  const budiCode = waCodeMatch[1];
-  assert.notEqual(budiCode, aliceCode);
-
-  // 3. Referee clicks Telegram deep-link (/start ref_<aliceCode>) -> automatic PENDING referral claim
-  const tgRefereeReplies: string[] = [];
-  await dispatchTelegramCommand(
-    {
-      async reply(text) {
-        tgRefereeReplies.push(text);
-      },
-    },
-    { userId: '8800202', username: '@ref_tg_charlie', displayName: 'Charlie TG', text: `/start ref_${aliceCode}` }
-  );
-  assert.match(tgRefereeReplies[0], /Undangan Referral Tercatat Otomatis/i);
-  assert.ok(tgRefereeReplies[0].includes(aliceCode));
-
-  // Referee clicks WhatsApp pre-filled link (/start ref_<budiCode>) -> automatic PENDING referral claim
-  await handleWhatsappCommand(waSock, '62888000202', `/start ref_${budiCode}`, 'Dina WA', { now: 105_000 });
-  assert.match(waSent.at(-1)!.text, /Undangan Referral Tercatat Otomatis/i);
-  assert.ok(waSent.at(-1)!.text.includes(budiCode));
-
-  // 4. Anti-abuse validations
-  // 4a. Self-referral rejected
-  const selfRes = tryClaimReferralOnStart({
-    refereePlatform: 'TELEGRAM',
-    refereePlatformUserId: '8800101',
-    rawStartArg: `ref_${aliceCode}`,
-  });
-  assert.equal(selfRes.claimed, false);
-  assert.equal(selfRes.reason, 'SELF_REFERRAL');
-
-  // 4b. Duplicate referee claim rejected
-  const dupRes = tryClaimReferralOnStart({
-    refereePlatform: 'TELEGRAM',
-    refereePlatformUserId: '8800202',
-    rawStartArg: `ref_${budiCode}`,
-  });
-  assert.equal(dupRes.claimed, false);
-  assert.equal(dupRes.reason, 'ALREADY_REFERRED');
-
-  // 4c. Circular referral rejected (Alice tries to use Charlie's code even before Charlie buys)
-  const charlieSummary = (await import('./referral.service')).getCustomerReferralSummary({
-    platform: 'TELEGRAM',
-    platformUserId: '8800202',
-  });
-  const circRes = tryClaimReferralOnStart({
-    refereePlatform: 'TELEGRAM',
-    refereePlatformUserId: '8800101',
-    rawStartArg: `ref_${charlieSummary.code}`,
-  });
-  assert.equal(circRes.claimed, false);
-  assert.equal(circRes.reason, 'CIRCULAR_REFERRAL');
-
-  // 4d. Existing customer with prior transaction rejected
-  const oldCust = resolveOrCreateCustomer({ platform: 'TELEGRAM', platformUserId: '8800303' });
-  const oldOrder = await createOrder(
-    {
-      platform: 'TELEGRAM',
-      platformUserId: '8800303',
-      productSkuOrId: 'REF_PROD_5K',
-      destination: '081234000303',
-    },
-    gwMock
-  );
-  assert.equal(oldOrder.ok, true, oldOrder.errorMessage);
-  const notNewRes = tryClaimReferralOnStart({
-    refereePlatform: 'TELEGRAM',
-    refereePlatformUserId: '8800303',
-    rawStartArg: `ref_${aliceCode}`,
-  });
-  assert.equal(notNewRes.claimed, false);
-  assert.equal(notNewRes.reason, 'NOT_NEW_CUSTOMER');
-  assert.ok(oldCust.customer.id > 0);
-
-  // 5. Below-minimum transaction (Rp5.000 < Rp10.000) reaches SUCCESS -> stays PENDING (no reward yet)
-  const lowRefereeClaim = tryClaimReferralOnStart({
-    refereePlatform: 'TELEGRAM',
-    refereePlatformUserId: '8800203',
-    rawStartArg: `ref_${aliceCode}`,
-  });
-  assert.equal(lowRefereeClaim.claimed, true);
-  const lowOrder = await createOrder(
-    {
-      platform: 'TELEGRAM',
-      platformUserId: '8800203',
-      productSkuOrId: 'REF_PROD_5K',
-      destination: '081234000203',
-    },
-    gwMock
-  );
-  assert.equal(lowOrder.ok, true, lowOrder.errorMessage);
-  handleVerifiedPaymentPaid(lowOrder.transaction!.transaction_id, 'REF-LOW-PAY', new Date().toISOString());
-  const lowSup = await processSingleSupplierJob(lowOrder.transaction!.transaction_id, 'ref-worker-low', supMock);
-  assert.equal(lowSup.status, 'SUCCESS');
-
-  const aliceCust = resolveOrCreateCustomer({ platform: 'TELEGRAM', platformUserId: '8800101' });
-  const charlieCust = resolveOrCreateCustomer({ platform: 'TELEGRAM', platformUserId: '8800202' });
-  assert.equal(getCustomerRefundCreditTotal(aliceCust.customer.id), 0);
-  assert.equal(getCustomerRefundCreditTotal(charlieCust.customer.id), 0);
-
-  // 6. Qualifying order (>= Rp10.000) reaches SUCCESS -> atomically settles referral, credits both balances, queues notifications
-  const qualOrder = await createOrder(
-    {
-      platform: 'TELEGRAM',
-      platformUserId: '8800202',
-      productSkuOrId: 'REF_PROD_15K',
-      destination: '081234000202',
-    },
-    gwMock
-  );
-  assert.equal(qualOrder.ok, true, qualOrder.errorMessage);
-  const qualTxId = qualOrder.transaction!.transaction_id;
-  handleVerifiedPaymentPaid(qualTxId, 'REF-QUAL-PAY', new Date().toISOString());
-  const qualSup = await processSingleSupplierJob(qualTxId, 'ref-worker-qual', supMock);
-  assert.equal(qualSup.status, 'SUCCESS');
-
-  assert.equal(getCustomerRefundCreditTotal(aliceCust.customer.id), 1500);
-  assert.equal(getCustomerRefundCreditTotal(charlieCust.customer.id), 500);
-
-  // Idempotent if called again
-  const dupSettle = settleReferralRewardOnTxSuccess({
-    transaction_id: qualTxId,
-    customer_id: charlieCust.customer.id,
-    payment_amount: qualOrder.transaction!.payment_amount,
-    platform: 'TELEGRAM',
-  });
-  assert.equal(dupSettle, null);
-  assert.equal(getCustomerRefundCreditTotal(aliceCust.customer.id), 1500);
-
-  const rewardNotifs = db
-    .prepare(
-      `SELECT recipient_id, message_type, payload_json
-       FROM notification_jobs
-       WHERE transaction_id = ? AND message_type = 'REFERRAL_REWARD'`
-    )
-    .all(qualTxId) as Array<{ recipient_id: string; message_type: string; payload_json: string }>;
-  assert.equal(rewardNotifs.length, 2);
-  assert.ok(rewardNotifs.some((n) => n.recipient_id === '8800101' && n.payload_json.includes('1.500')));
-  assert.ok(rewardNotifs.some((n) => n.recipient_id === '8800202' && n.payload_json.includes('500')));
-
-  // 7. Referrer can spend earned referral bonus balance directly via BALANCE payment method
-  const spendBonusOrder = await createOrder(
-    {
-      platform: 'TELEGRAM',
-      platformUserId: '8800101',
-      productSkuOrId: 'REF_PROD_1K',
-      destination: '081234000101',
-      paymentMethod: 'BALANCE',
-    },
-    gwMock
-  );
-  assert.equal(spendBonusOrder.ok, true, spendBonusOrder.errorMessage);
-  assert.equal(getCustomerRefundCreditTotal(aliceCust.customer.id), 500);
-
-  const aliceAfterSummary = (await import('./referral.service')).getCustomerReferralSummary({
-    platform: 'TELEGRAM',
-    platformUserId: '8800101',
-  });
-  assert.equal(aliceAfterSummary.totalInvited, 2);
-  assert.equal(aliceAfterSummary.qualifiedCount, 1);
-  assert.equal(aliceAfterSummary.pendingCount, 1);
-  assert.equal(aliceAfterSummary.totalBonusEarned, 1500);
-
-  // 8. Admin HTTP endpoints & RBAC enforcement
-  const { hasPermission } = await import('../domain/rbac');
-  assert.equal(hasPermission('OWNER', [], 'settings:write'), true);
-  assert.equal(hasPermission('ADMIN', [], 'settings:write'), false);
-  assert.equal(hasPermission('OPERATOR', [], 'settings:write'), false);
-  createAdmin({ name: 'Ref Operator', role: 'OPERATOR', platform: 'TELEGRAM', platformUserId: '8800999' }, { id: 'testowner', role: 'OWNER' });
-  const app = createExpressApp();
-  const server = http.createServer(app);
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const addr = server.address() as { port: number };
-  const base = `http://127.0.0.1:${addr.port}`;
-  const ownerCreds = Buffer.from('testowner:test-strong-password-999').toString('base64');
-
-  try {
-    const getRes = await fetch(`${base}/api/admin/referrals`, {
-      headers: { Authorization: `Basic ${ownerCreds}` },
-    });
-    assert.equal(getRes.status, 200);
-    const getJson = (await getRes.json()) as {
-      ok: boolean;
-      data: {
-        stats: { totalReferrals: number; qualifiedCount: number; pendingCount: number; totalBonusPaid: number };
-        leaderboard: Array<{ displayUserId: string; code: string; totalEarned: number }>;
-        items: Array<{ referrerDisplayId: string; refereeDisplayId: string; status: string }>;
-      };
-    };
-    assert.equal(getJson.ok, true);
-    assert.ok(getJson.data.stats.totalReferrals >= 2);
-    assert.ok(getJson.data.stats.qualifiedCount >= 1);
-    assert.ok(getJson.data.stats.pendingCount >= 1);
-    assert.equal(getJson.data.stats.totalBonusPaid, 2000);
-    assert.ok(getJson.data.leaderboard.some((l) => l.code === aliceCode && l.totalEarned === 1500));
-    // Never expose internal CUS- code
-    for (const item of getJson.data.items) {
-      assert.equal(/CUS-/i.test(item.referrerDisplayId), false);
-      assert.equal(/CUS-/i.test(item.refereeDisplayId), false);
-    }
-
-    const badSettingRes = await fetch(`${base}/api/admin/referrals/settings`, {
-      method: 'PUT',
-      headers: { Authorization: `Basic ${ownerCreds}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ referrerBonus: -50 }),
-    });
-    assert.equal(badSettingRes.status, 400);
-
-    const updateRes = await fetch(`${base}/api/admin/referrals/settings`, {
-      method: 'PUT',
-      headers: { Authorization: `Basic ${ownerCreds}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        enabled: true,
-        referrerBonus: 2500,
-        refereeBonus: 1000,
-        minTransactionAmount: 20000,
-      }),
-    });
-    assert.equal(updateRes.status, 200);
-    const updateJson = (await updateRes.json()) as {
-      ok: boolean;
-      data: { referrerBonus: number; refereeBonus: number; minTransactionAmount: number };
-    };
-    assert.equal(updateJson.data.referrerBonus, 2500);
-    assert.equal(updateJson.data.refereeBonus, 1000);
-    assert.equal(updateJson.data.minTransactionAmount, 20000);
-  } finally {
-    setTelegramBotUsernameForLogs(prevTgUsername || null);
-    setWhatsappBotPhoneNumber(null);
-    await new Promise<void>((resolve) => server.close(() => resolve()));
-  }
-});
-
 
 test.after(() => {
   closeDb();

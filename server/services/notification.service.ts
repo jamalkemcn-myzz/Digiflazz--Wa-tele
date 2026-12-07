@@ -23,7 +23,6 @@ const senders: {
 };
 
 let runtimeTelegramBotUsername: string | null = null;
-let runtimeWhatsappBotPhone: string | null = null;
 
 export function setTelegramBotUsernameForLogs(username: string | null): void {
   const cleaned = (username || '').trim().replace(/^@+/, '');
@@ -34,15 +33,6 @@ export function getEffectiveTelegramBotUsername(): string | null {
   const tgUsername = runtimeTelegramBotUsername || config.telegram.botUsername;
   const cleaned = (tgUsername || '').trim().replace(/^@+/, '');
   return cleaned || null;
-}
-
-export function setWhatsappBotPhoneNumber(phone: string | null): void {
-  const digits = (phone || '').replace(/\D/g, '');
-  runtimeWhatsappBotPhone = digits.length >= 8 ? digits : null;
-}
-
-export function getEffectiveWhatsappBotPhone(): string | null {
-  return runtimeWhatsappBotPhone;
 }
 
 export function getEffectiveBotDisplayHandle(): string {

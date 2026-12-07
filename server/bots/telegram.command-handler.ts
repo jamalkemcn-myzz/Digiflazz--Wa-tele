@@ -73,17 +73,11 @@ import {
 import {
   formatContactAdminMessage,
   formatProfileMessage,
-  formatReferralClaimWelcomeNote,
-  formatReferralMessage,
   formatStartMessage,
   formatVoucherPromptMessage,
   formatVoucherSuccessMessage,
   resolveDisplayName,
 } from './bot-messages';
-import {
-  getCustomerReferralSummary,
-  tryClaimReferralOnStart,
-} from '../services/referral.service';
 import {
   TG_ADMIN_MENU_BUTTONS,
   handleTelegramAdminConfigSlashCommand,
@@ -135,9 +129,6 @@ export const TG_MAIN_MENU_BUTTONS: TelegramInlineButton[][] = [
     { text: '📜 Riwayat Transaksi', callbackData: 'MY_HISTORY' },
     { text: '👨‍💼 Hubungi Admin', callbackData: 'CONTACT_ADMIN' },
   ],
-  [
-    { text: '🤝 Referral & Bonus', callbackData: 'MY_REFERRAL' },
-  ],
 ];
 
 export function getTelegramAdminProfileUrl(cfg = config): string | null {
@@ -168,9 +159,6 @@ export function getTelegramMainMenuButtons(cfg = config): TelegramInlineButton[]
       adminUrl
         ? { text: '👨‍💼 Hubungi Admin', url: adminUrl }
         : { text: '👨‍💼 Hubungi Admin', callbackData: 'CONTACT_ADMIN' },
-    ],
-    [
-      { text: '🤝 Referral & Bonus', callbackData: 'MY_REFERRAL' },
     ],
   ];
 }
@@ -352,8 +340,7 @@ export async function sendTelegramMainMenu(
   username?: string | null,
   dryRun?: boolean,
   displayName?: string | null,
-  demoAdmin?: { role: AdminRole; platformUserId: string } | null,
-  referralNotice?: string | null
+  demoAdmin?: { role: AdminRole; platformUserId: string } | null
 ): Promise<void> {
   clearBotSession('TELEGRAM', userId, dryRun);
   clearTelegramAdminSession(userId, dryRun);
@@ -366,14 +353,13 @@ export async function sendTelegramMainMenu(
   });
   const isAdmin = dryRun ? Boolean(demoAdmin) : Boolean(resolveAdminByPlatform('TELEGRAM', userId));
 
-  const welcomeText =
-    formatStartMessage({
-      displayName,
-      username,
-      shopName: config.shopName,
-      userId: summary.userId,
-      isAdmin,
-    }) + (referralNotice || '');
+  const welcomeText = formatStartMessage({
+    displayName,
+    username,
+    shopName: config.shopName,
+    userId: summary.userId,
+    isAdmin,
+  });
 
   await transport.reply(welcomeText, getTelegramMainMenuButtons());
 }
@@ -395,39 +381,8 @@ export async function sendTelegramProfile(
       { text: '🛒 Daftar Produk', callbackData: 'PROD_PAGE_1' },
       { text: '📜 Riwayat Transaksi', callbackData: 'MY_HISTORY' },
     ],
-    [
-      { text: '🤝 Link Referral', callbackData: 'MY_REFERRAL' },
-      { text: '🏠 Menu Utama', callbackData: 'MAIN_MENU' },
-    ],
+    [{ text: '🏠 Menu Utama', callbackData: 'MAIN_MENU' }],
   ]);
-}
-
-export async function sendTelegramReferralMenu(
-  transport: TelegramReplyTransport,
-  params: { userId: string; username?: string | null; dryRun?: boolean }
-): Promise<void> {
-  clearBotSession('TELEGRAM', params.userId, params.dryRun);
-  const summary = getCustomerReferralSummary({
-    platform: 'TELEGRAM',
-    platformUserId: params.userId,
-    platformUsername: params.username ?? null,
-    dryRun: params.dryRun,
-  });
-
-  const buttons: TelegramInlineButton[][] = [];
-  if (summary.telegramShareUrl) {
-    buttons.push([{ text: '📤 Bagikan Link ke Teman', url: summary.telegramShareUrl }]);
-  }
-  buttons.push([
-    { text: '🛒 Daftar Produk', callbackData: 'PROD_PAGE_1' },
-    { text: '👤 Profil & Saldo', callbackData: 'MY_PROFILE' },
-  ]);
-  buttons.push([{ text: '🏠 Menu Utama', callbackData: 'MAIN_MENU' }]);
-
-  await transport.reply(
-    formatReferralMessage(summary, 'TELEGRAM', Boolean(params.dryRun)),
-    buttons
-  );
 }
 
 export async function sendTelegramContactAdmin(transport: TelegramReplyTransport): Promise<void> {
@@ -1632,15 +1587,6 @@ export async function dispatchTelegramCommand(
       return;
     }
 
-    if (cmd === 'referral' || cmd === 'undang' || cmd === 'affiliasi') {
-      await sendTelegramReferralMenu(transport, {
-        userId: input.userId,
-        username: input.username,
-        dryRun,
-      });
-      return;
-    }
-
     const sampleProduct = getProductBySkuOrId(trimmed);
     if (sampleProduct) {
       await promptTelegramProductDestination(transport, input.userId, sampleProduct.sku, dryRun);
@@ -1684,25 +1630,13 @@ export async function dispatchTelegramCommand(
       );
       return;
     }
-    let referralNotice: string | null = null;
-    if (cmd === 'start' && args.length > 0) {
-      const claim = tryClaimReferralOnStart({
-        refereePlatform: 'TELEGRAM',
-        refereePlatformUserId: input.userId,
-        refereeUsername: input.username ?? null,
-        rawStartArg: args,
-        dryRun,
-      });
-      referralNotice = formatReferralClaimWelcomeNote(claim);
-    }
     await sendTelegramMainMenu(
       transport,
       input.userId,
       input.username,
       dryRun,
       input.displayName,
-      options?.demoAdmin,
-      referralNotice
+      options?.demoAdmin
     );
     return;
   }
@@ -1711,15 +1645,6 @@ export async function dispatchTelegramCommand(
     await sendTelegramProfile(transport, {
       userId: input.userId,
       displayName: input.displayName,
-      username: input.username,
-      dryRun,
-    });
-    return;
-  }
-
-  if (cmd === 'referral' || cmd === 'undang' || cmd === 'affiliasi') {
-    await sendTelegramReferralMenu(transport, {
-      userId: input.userId,
       username: input.username,
       dryRun,
     });
@@ -2181,9 +2106,6 @@ export function registerTelegramCommands(bot: Telegraf): void {
       'help',
       'profil',
       'profile',
-      'referral',
-      'undang',
-      'affiliasi',
       'voucher',
       'redeem',
       'kontak',

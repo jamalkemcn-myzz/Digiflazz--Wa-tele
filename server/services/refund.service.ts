@@ -683,7 +683,7 @@ export function decideBalanceAdjustmentRequest(params: {
       .prepare(
         `SELECT COALESCE(SUM(
            CASE
-             WHEN entry_type IN ('REFUND_CREDIT', 'MANUAL_ADJUSTMENT_CREDIT', 'REFERRAL_BONUS_CREDIT') THEN amount
+             WHEN entry_type IN ('REFUND_CREDIT', 'MANUAL_ADJUSTMENT_CREDIT') THEN amount
              WHEN entry_type IN ('MANUAL_ADJUSTMENT_DEBIT', 'ORDER_PAYMENT_DEBIT') THEN -amount
              ELSE 0
            END

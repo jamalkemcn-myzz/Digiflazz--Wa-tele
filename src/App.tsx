@@ -13,10 +13,8 @@ import {
   LogOut,
   Menu,
   X,
-  MessageSquareCode,
   Users,
   Wallet,
-  Share2,
 } from 'lucide-react';
 import { getAuthStatus, logoutSession } from './api/client';
 import type { AdminSession } from './types/admin';
@@ -25,11 +23,9 @@ import { OverviewPage } from './components/OverviewPage';
 import { TransactionsPage } from './components/TransactionsPage';
 import { CatalogPage } from './components/CatalogPage';
 import { CouponsPage } from './components/CouponsPage';
-import { ReferralsPage } from './components/ReferralsPage';
 import { RefundsPage } from './components/RefundsPage';
 import { TopUpDigiflazzPage } from './components/TopUpDigiflazzPage';
 import { BotsPage } from './components/BotsPage';
-import { BotDemoPage } from './components/BotDemoPage';
 import { LogsPage } from './components/LogsPage';
 import { SettingsPage } from './components/SettingsPage';
 import { CustomersPage } from './components/CustomersPage';
@@ -41,11 +37,9 @@ type NavKey =
   | 'categories'
   | 'margins'
   | 'coupons'
-  | 'referrals'
   | 'topup-digiflazz'
   | 'refunds'
   | 'bots'
-  | 'bot-demo'
   | 'customers'
   | 'logs'
   | 'settings';
@@ -57,12 +51,10 @@ const NAV_ITEMS: Array<{ key: NavKey; label: string; icon: React.ComponentType<{
   { key: 'categories', label: 'Categories', icon: Tags },
   { key: 'margins', label: 'Margin Settings', icon: Percent },
   { key: 'coupons', label: 'Coupons', icon: TicketPercent },
-  { key: 'referrals', label: 'Referral Program', icon: Share2 },
   { key: 'topup-digiflazz', label: 'Top Up Digiflazz', icon: Wallet },
   { key: 'refunds', label: 'Refund Ledger', icon: RotateCcw },
   { key: 'customers', label: 'Users', icon: Users },
   { key: 'bots', label: 'Bot Management', icon: Bot },
-  { key: 'bot-demo', label: 'Demo Bot', icon: MessageSquareCode },
   { key: 'logs', label: 'Logs', icon: ScrollText },
   { key: 'settings', label: 'Settings', icon: Settings },
 ];
@@ -235,12 +227,10 @@ export default function App() {
           {activeNav === 'categories' && <CatalogPage initialTab="categories" permissions={admin.permissions} />}
           {activeNav === 'margins' && <CatalogPage initialTab="margins" permissions={admin.permissions} />}
           {activeNav === 'coupons' && <CouponsPage permissions={admin.permissions} />}
-          {activeNav === 'referrals' && <ReferralsPage permissions={admin.permissions} />}
           {activeNav === 'topup-digiflazz' && <TopUpDigiflazzPage permissions={admin.permissions} />}
           {activeNav === 'refunds' && <RefundsPage permissions={admin.permissions} />}
           {activeNav === 'customers' && <CustomersPage />}
           {activeNav === 'bots' && <BotsPage permissions={admin.permissions} />}
-          {activeNav === 'bot-demo' && <BotDemoPage admin={admin} />}
           {activeNav === 'logs' && <LogsPage />}
           {activeNav === 'settings' && <SettingsPage permissions={admin.permissions} />}
         </main>
