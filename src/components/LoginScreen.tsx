@@ -193,7 +193,7 @@ export function LoginScreen({
           </div>
           <div>
             <h1 className="text-xl font-bold text-slate-100 tracking-tight">PPOB Bot Ecosystem</h1>
-            <p className="text-sm text-slate-400">Admin Console — HTTP Basic Authentication</p>
+            <p className="text-sm text-slate-400">Admin Console</p>
           </div>
         </div>
 
@@ -201,11 +201,9 @@ export function LoginScreen({
           <div className="mb-6 p-4 rounded-lg bg-amber-950/50 border border-amber-800/60 text-amber-200 text-sm flex items-start gap-2.5">
             <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0 text-amber-400" />
             <div>
-              <p className="font-semibold">Konfigurasi Autentikasi Belum Diisi</p>
+              <p className="font-semibold">Akses Login Belum Aktif</p>
               <p className="mt-1 text-amber-300/90">
-                Set <code className="font-mono text-xs">DASHBOARD_AUTH_USER</code> dan{' '}
-                <code className="font-mono text-xs">DASHBOARD_AUTH_PASSWORD</code> di file{' '}
-                <code className="font-mono text-xs">.env</code> pada server untuk mengaktifkan akses dashboard.
+                Akun administrator belum dikonfigurasi. Silakan hubungi pengelola sistem untuk mengaktifkan akses masuk.
               </p>
             </div>
           </div>
@@ -229,7 +227,7 @@ export function LoginScreen({
               value={username}
               onChange={(e) => setUsername(e.target.value)}
               disabled={!authConfigured || submitting}
-              placeholder="Masukkan username dari .env"
+              placeholder="Masukkan username"
               className="w-full px-3.5 py-2.5 text-sm bg-[#0d1422] border border-[#28354e] text-slate-100 placeholder:text-slate-500 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#1668ff] focus:border-[#1668ff] disabled:bg-[#192233]"
             />
           </div>
@@ -245,7 +243,7 @@ export function LoginScreen({
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               disabled={!authConfigured || submitting}
-              placeholder="Masukkan password dari .env"
+              placeholder="Masukkan password"
               className="w-full px-3.5 py-2.5 text-sm bg-[#0d1422] border border-[#28354e] text-slate-100 placeholder:text-slate-500 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#1668ff] focus:border-[#1668ff] disabled:bg-[#192233]"
             />
           </div>
@@ -279,11 +277,6 @@ export function LoginScreen({
             {submitting ? 'Memverifikasi...' : 'Masuk ke Dashboard'}
           </button>
         </form>
-
-        <p className="mt-6 text-xs text-slate-400 leading-relaxed">
-          Kredensial diverifikasi di backend menggunakan constant-time comparison dan tidak pernah disimpan di localStorage atau sessionStorage.
-          {requireTurnstile && ' Dilindungi oleh Cloudflare Turnstile.'}
-        </p>
       </div>
     </div>
   );

@@ -799,6 +799,18 @@ export function handleVerifiedPaymentPaid(
       status: 'PAID_PROCESSING',
       note: `Pembayaran terverifikasi via ${source}`,
     });
+
+    if (config.nodeEnv !== 'test' && digiflazzService.isConfigured()) {
+      setImmediate(() => {
+        void processSingleSupplierJob(transactionId, 'payment-instant', digiflazzService).catch((err) => {
+          logger.warn('Instant supplier dispatch after payment verification failed; scheduler will retry', {
+            service: 'transaction',
+            transactionId,
+            details: { error: err instanceof Error ? err.message : 'unknown' },
+          });
+        });
+      });
+    }
   }
 
   return result;

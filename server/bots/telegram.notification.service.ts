@@ -194,6 +194,30 @@ async function uploadPhotoResilient(
   return msg.message_id;
 }
 
+export function splitTelegramTextChunks(text: string, maxLength = 4000): string[] {
+  const clean = text.trim();
+  if (!clean) return [''];
+  if (clean.length <= maxLength) return [clean];
+
+  const chunks: string[] = [];
+  let remaining = clean;
+  while (remaining.length > maxLength) {
+    let splitIdx = remaining.lastIndexOf('\n', maxLength);
+    if (splitIdx < Math.floor(maxLength * 0.4)) {
+      splitIdx = remaining.lastIndexOf(' ', maxLength);
+    }
+    if (splitIdx < Math.floor(maxLength * 0.4)) {
+      splitIdx = maxLength;
+    }
+    chunks.push(remaining.slice(0, splitIdx).trimEnd());
+    remaining = remaining.slice(splitIdx).trimStart();
+  }
+  if (remaining.length > 0) {
+    chunks.push(remaining);
+  }
+  return chunks;
+}
+
 export async function sendTelegramText(
   bot: Telegraf,
   chatId: string,
@@ -215,7 +239,11 @@ export async function sendTelegramText(
             },
           }
         : undefined;
-    await bot.telegram.sendMessage(chatId, text, extra);
+    const chunks = splitTelegramTextChunks(text, 4000);
+    for (let i = 0; i < chunks.length; i++) {
+      const isLast = i === chunks.length - 1;
+      await bot.telegram.sendMessage(chatId, chunks[i], isLast ? extra : undefined);
+    }
     return true;
   } catch (err) {
     logger.warn('Telegram sendMessage failed', {

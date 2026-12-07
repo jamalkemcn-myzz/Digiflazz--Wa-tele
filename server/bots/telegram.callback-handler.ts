@@ -27,6 +27,15 @@ import {
 } from '../services/admin.service';
 import { isMaintenanceMode } from '../services/settings.service';
 import { centralScheduler } from '../workers/scheduler';
+import { reconcileSingleTransactionManual } from '../services/reconciliation.service';
+import { defaultPaymentGateway } from '../integrations/myzzstore.gateway';
+import { digiflazzService } from '../integrations/digiflazz.service';
+import {
+  flushPendingNotificationsForTransaction,
+  formatCustomerTransactionSuccessMessage,
+  formatSerialNumberLines,
+  hasSentCustomerNotification,
+} from '../services/notification.service';
 import {
   getProductBySkuOrId,
   listActiveBrandsInCategory,
@@ -644,7 +653,7 @@ export async function dispatchTelegramCallback(
           platform: 'TELEGRAM',
           platformUserId: input.userId,
         });
-    const detail = resolved ? getTransactionDetail(txId) : null;
+    let detail = resolved ? getTransactionDetail(txId) : null;
 
     if (!detail || !resolved || detail.transaction.customer_id !== resolved.customer.id) {
       if (dryRun && txId.startsWith('TRX-DEMO-')) {
@@ -667,6 +676,31 @@ export async function dispatchTelegramCallback(
       return;
     }
 
+    if (!dryRun) {
+      const preTx = detail.transaction;
+      const shouldCheckGateway =
+        preTx.payment_status !== 'PAID' &&
+        ['CREATED', 'PENDING_PAYMENT', 'PAYMENT_PROCESSING', 'UNKNOWN'].includes(preTx.transaction_status) &&
+        defaultPaymentGateway.isConfigured();
+      const shouldCheckSupplier =
+        preTx.payment_status === 'PAID' &&
+        ['PAID', 'PAID_PROCESSING', 'SUPPLIER_PENDING', 'SUPPLIER_PROCESSING', 'UNKNOWN'].includes(
+          preTx.transaction_status
+        ) &&
+        digiflazzService.isConfigured();
+
+      if (shouldCheckGateway || shouldCheckSupplier) {
+        await Promise.race([
+          reconcileSingleTransactionManual(txId).catch(() => undefined),
+          new Promise<void>((resolve) => setTimeout(resolve, 3500)),
+        ]);
+      }
+
+      // Immediately flush any pending customer reply message (PAYMENT_VERIFIED / TRANSACTION_SUCCESS / REFUND / EXPIRED)
+      await flushPendingNotificationsForTransaction(txId).catch(() => undefined);
+      detail = getTransactionDetail(txId) ?? detail;
+    }
+
     const t = detail.transaction;
     const shortProduct =
       t.product_name_snapshot.length > 42
@@ -683,6 +717,62 @@ export async function dispatchTelegramCallback(
 
     if (transport.answerCbQuery) {
       await transport.answerCbQuery(alertText, true);
+      if (
+        !dryRun &&
+        ['SUCCESS', 'FAILED', 'REFUNDED', 'EXPIRED', 'CANCELLED'].includes(t.transaction_status)
+      ) {
+        const expectedTypes =
+          t.transaction_status === 'SUCCESS'
+            ? ['TRANSACTION_SUCCESS']
+            : t.transaction_status === 'REFUNDED'
+              ? ['REFUND_PROCESSED']
+              : t.transaction_status === 'EXPIRED'
+                ? ['INVOICE_EXPIRED']
+                : [];
+        const alreadySentInChat = hasSentCustomerNotification({
+          transactionId: t.transaction_id,
+          platform: 'TELEGRAM',
+          recipientId: input.userId,
+          messageTypes: expectedTypes,
+        });
+
+        if (!alreadySentInChat) {
+          if (t.transaction_status === 'SUCCESS') {
+            await transport
+              .reply(
+                formatCustomerTransactionSuccessMessage({
+                  transactionId: t.transaction_id,
+                  productName: t.product_name_snapshot,
+                  destination: t.destination,
+                  paymentAmount: t.payment_amount,
+                  sn: t.supplier_sn ?? null,
+                  completedAt: t.completed_at ?? t.updated_at,
+                }),
+                TG_NAV_BACK_BUTTONS
+              )
+              .catch(() => undefined);
+          } else {
+            const snLines = t.supplier_sn ? formatSerialNumberLines(t.supplier_sn) : [];
+            const snBlock =
+              snLines.length > 0
+                ? `\nSN / Info: ${snLines.join(' | ')}`
+                : '';
+            await transport
+              .reply(
+                `Status Transaksi ${t.transaction_id}\n` +
+                  `Produk: ${t.product_name_snapshot}\n` +
+                  `Tujuan: ${t.destination}\n` +
+                  `Nominal: Rp${t.payment_amount.toLocaleString('id-ID')}\n` +
+                  `Status: ${t.transaction_status}\n` +
+                  `Bayar: ${t.payment_status} | Supplier: ${t.supplier_status}` +
+                  (t.supplier_message ? `\nKeterangan: ${t.supplier_message}` : '') +
+                  snBlock,
+                TG_NAV_BACK_BUTTONS
+              )
+              .catch(() => undefined);
+          }
+        }
+      }
     } else {
       const canCancel = ['CREATED', 'PENDING_PAYMENT', 'PAYMENT_PROCESSING'].includes(t.transaction_status);
       const buttons: TelegramInlineButton[][] = canCancel

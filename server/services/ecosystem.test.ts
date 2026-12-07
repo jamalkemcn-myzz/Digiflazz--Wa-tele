@@ -2269,7 +2269,7 @@ test('4 Group Log Routing: Service, All Tx Admin, Unmasked Success Admin, and Ce
     assert.match(testiText, /✨ ORDER BERHASIL/);
     assert.match(testiText, /DETAIL TRANSAKSI/);
     assert.match(testiText, /0812\*\*\*\*9988/);
-    assert.match(testiText, /SN-1\*\*\*\*3456/);
+    assert.equal(/^┣\s*SN\b/m.test(testiText), false);
     assert.match(testiText, /@ly\*\*\*r/);
     assert.match(testiText, /TRX-\*\*\*\*-/);
     assert.match(testiText, /🤖 Bot: @lynzz_ppob_bot/);
@@ -5149,6 +5149,7 @@ test('Customer Receipt Formatting & Privacy Scope: Unmasked Destinations Everywh
   assert.ok(testimony.includes('0895****8913'));
   assert.equal(testimony.includes('TRX-20261207-419BF876'), false);
   assert.equal(testimony.includes('SN-1234567890'), false);
+  assert.equal(/^┣\s*SN\b/m.test(testimony), false);
 
   // Invoice replies on Telegram and WhatsApp also show full unmasked destination
   setMaintenanceMode(false, { id: 'testowner', role: 'OWNER' }, 'receipt test setup');
@@ -5183,6 +5184,185 @@ test('Customer Receipt Formatting & Privacy Scope: Unmasked Destinations Everywh
   });
   assert.ok(tgQris.replies.some((r) => r.text.includes('0895393968913')));
   assert.equal(tgQris.replies.some((r) => r.text.includes('0895****8913')), false);
+});
+
+test('Urgent Customer Notifications & Interactive STATUS_ Callback Immediate Reply Flush', async () => {
+  const {
+    notifyCustomerForTransaction,
+    processPendingNotifications,
+    registerNotificationSender,
+  } = await import('./notification.service');
+  const { resolveOrCreateCustomer } = await import('./customer.service');
+  const { createOrder, handleVerifiedPaymentPaid, processSingleSupplierJob } = await import('./transaction.service');
+  const { dispatchTelegramCallback } = await import('../bots/telegram.callback-handler');
+  const { upsertProduct, setMaintenanceMode } = await import('./settings.service').then(async (settingsMod) => ({
+    setMaintenanceMode: settingsMod.setMaintenanceMode,
+    upsertProduct: (await import('./product.service')).upsertProduct,
+  }));
+
+  setMaintenanceMode(false, { id: 'testowner', role: 'OWNER' }, 'notif urgency test');
+  upsertProduct(
+    {
+      sku: 'URGENT_NOTIF_10K',
+      name: 'Urgent Notif Test 10K',
+      categoryId: null,
+      supplierPrice: 9800,
+      marginType: 'FIXED',
+      marginValue: 200,
+      status: 'ACTIVE',
+    },
+    { id: 'testowner', role: 'OWNER' }
+  );
+
+  const tgUserId = '9911223344';
+  const resolved = resolveOrCreateCustomer({
+    platform: 'TELEGRAM',
+    platformUserId: tgUserId,
+    platformUsername: 'urgent_tester',
+  });
+
+  const sentMessages: Array<{ recipientId: string; messageType: string; text: string }> = [];
+  registerNotificationSender('TELEGRAM', async ({ recipientId, messageType, payload }) => {
+    await new Promise((r) => setTimeout(r, 15));
+    sentMessages.push({
+      recipientId,
+      messageType,
+      text: typeof payload.text === 'string' ? payload.text : JSON.stringify(payload),
+    });
+    return true;
+  });
+
+  try {
+    const gwStub = {
+      isConfigured: () => true,
+      getMissingConfiguration: () => [],
+      async createPayment() {
+        return { ok: true, mappedStatus: 'PENDING' as const, gatewayReference: 'GW-URGENT-1', qrString: '000201DEMO' };
+      },
+      async checkPaymentStatus() {
+        return { ok: true, mappedStatus: 'PENDING' as const, gatewayReference: 'GW-URGENT-1' };
+      },
+      async cancelPayment() {
+        return { ok: true, supported: true, mappedStatus: 'CANCELLED' as const };
+      },
+      verifyCallback() {
+        return { valid: false, mappedStatus: 'UNKNOWN' as const, safePayload: {}, reason: 'unused' };
+      },
+    };
+    const order = await createOrder(
+      {
+        platform: 'TELEGRAM',
+        platformUserId: tgUserId,
+        platformUsername: 'urgent_tester',
+        productSkuOrId: 'URGENT_NOTIF_10K',
+        destination: '081299887766',
+        paymentMethod: 'QRIS',
+      },
+      gwStub
+    );
+    assert.equal(order.ok, true);
+    const txId = order.transaction!.transaction_id;
+
+    // 1. Concurrent processPendingNotifications() + notifyCustomerForTransaction (urgent: true) never double-sends
+    notifyCustomerForTransaction({
+      transactionId: txId,
+      customerId: resolved.customer.id,
+      eventKey: 'urgent-check',
+      messageType: 'TRANSACTION_SUCCESS',
+      text: 'Pesan sukses segera hadir!',
+    });
+
+    await Promise.all([processPendingNotifications(), processPendingNotifications()]);
+    await new Promise((r) => setTimeout(r, 60));
+
+    const urgentMatches = sentMessages.filter(
+      (m) => m.recipientId === tgUserId && m.text.includes('Pesan sukses segera hadir!')
+    );
+    assert.equal(urgentMatches.length, 1, 'Urgent customer notification must be sent immediately and exactly once');
+
+    // 2. Interactive STATUS_<txId> flushes backed-off PENDING notification immediately in chat
+    const order2 = await createOrder(
+      {
+        platform: 'TELEGRAM',
+        platformUserId: tgUserId,
+        platformUsername: 'urgent_tester',
+        productSkuOrId: 'URGENT_NOTIF_10K',
+        destination: '081299887777',
+        paymentMethod: 'QRIS',
+      },
+      {
+        ...gwStub,
+        async createPayment() {
+          return { ok: true, mappedStatus: 'PENDING' as const, gatewayReference: 'GW-URGENT-2', qrString: '000201DEMO2' };
+        },
+      }
+    );
+    // Force-clear cooldown/active invoice check? No, order1 is still PENDING_PAYMENT, so let's finalize order1 via handleVerifiedPaymentPaid directly!
+    assert.equal(order2.ok, false); // active invoice lock is expected here
+
+    // Temporarily unregister sender so payment/success notification_jobs stay PENDING with future backoff
+    registerNotificationSender('TELEGRAM', null);
+    handleVerifiedPaymentPaid(txId, 'TEST_URGENT_CALLBACK', new Date().toISOString(), 'GW-URGENT-1');
+    await processSingleSupplierJob(txId, 'urgent-worker', {
+      isConfigured: () => true,
+      async fetchPriceList() {
+        return { ok: true, items: [] };
+      },
+      async checkBalance() {
+        return { ok: true, balance: 100000 };
+      },
+      async createDeposit() {
+        return { ok: false, errorMessage: 'unused' };
+      },
+      async purchase() {
+        return { ok: true, mappedStatus: 'SUCCESS' as const, refId: txId, sn: 'SN-INSTANT-777', message: 'Sukses' };
+      },
+      async inquire() {
+        return { ok: true, mappedStatus: 'SUCCESS' as const, refId: txId, sn: 'SN-INSTANT-777', message: 'Sukses' };
+      },
+    } as any);
+
+    const db = getDb();
+    const futureRetry = new Date(Date.now() + 60_000).toISOString();
+    db.prepare(
+      `UPDATE notification_jobs SET status = 'PENDING', next_attempt_at = ? WHERE transaction_id = ? AND platform = 'TELEGRAM'`
+    ).run(futureRetry, txId);
+
+    // Now re-register live sender and press the interactive STATUS_ button
+    registerNotificationSender('TELEGRAM', async ({ recipientId, messageType, payload }) => {
+      sentMessages.push({
+        recipientId,
+        messageType,
+        text: typeof payload.text === 'string' ? payload.text : JSON.stringify(payload),
+      });
+      return true;
+    });
+
+    const alerts: Array<{ text?: string; showAlert?: boolean }> = [];
+    const fallbackReplies: string[] = [];
+    await dispatchTelegramCallback(
+      {
+        async reply(text) {
+          fallbackReplies.push(text);
+        },
+        async answerCbQuery(text, showAlert) {
+          alerts.push({ text, showAlert });
+        },
+      },
+      { data: `STATUS_${txId}`, userId: tgUserId, username: 'urgent_tester' }
+    );
+
+    assert.equal(alerts.length, 1);
+    assert.equal(alerts[0].showAlert, true);
+    assert.match(alerts[0].text || '', /Status: SUCCESS/);
+    assert.ok(
+      sentMessages.some((m) => m.messageType === 'TRANSACTION_SUCCESS' && m.text.includes('SN-INSTANT-777')),
+      'Interactive STATUS_ button must immediately flush pending TRANSACTION_SUCCESS message to chat'
+    );
+    assert.equal(fallbackReplies.length, 0, 'No duplicate fallback reply needed when queue flushed TRANSACTION_SUCCESS');
+  } finally {
+    registerNotificationSender('TELEGRAM', null);
+  }
 });
 
 test.after(() => {

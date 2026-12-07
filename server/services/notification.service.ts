@@ -4,7 +4,6 @@ import { logger } from '../logging/logger';
 import {
   maskBuyerForTestimony,
   maskDestination,
-  maskSerialNumber,
   maskTransactionId,
 } from '../domain/masking';
 
@@ -254,6 +253,7 @@ export function emitSuccessAdminLogToGroups(params: SuccessGroupLogParams): void
       recipientId: config.whatsapp.successLogGroup,
       messageType: 'SUCCESS_ADMIN_LOG',
       payload: { text },
+      urgent: true,
     });
   }
 
@@ -265,6 +265,7 @@ export function emitSuccessAdminLogToGroups(params: SuccessGroupLogParams): void
       recipientId: config.telegram.successLogChatId,
       messageType: 'SUCCESS_ADMIN_LOG',
       payload: { text },
+      urgent: true,
     });
   }
 }
@@ -343,7 +344,6 @@ export function formatTestimonyMessage(params: SuccessGroupLogParams): string {
     platformUsername: params.platformUsername,
     platformUserId: params.platformUserId,
   });
-  const maskedSn = params.sn ? maskSerialNumber(params.sn) : null;
   const botHandle = getEffectiveBotDisplayHandle();
 
   const lines = [
@@ -354,7 +354,6 @@ export function formatTestimonyMessage(params: SuccessGroupLogParams): string {
     `┣ Layanan : ${serviceLabel}`,
     `┣ Produk  : ${params.productName}`,
     `┣ Tujuan  : ${maskedDestination}`,
-    ...(maskedSn ? [`┣ SN      : ${maskedSn}`] : []),
     `┣ Total   : Rp ${params.paymentAmount.toLocaleString('id-ID')}`,
     `┣ Pembeli : ${buyerLabel}`,
     `┣ ID      : ${maskedId}`,
@@ -386,6 +385,7 @@ export function emitTestimonyToGroups(params: SuccessGroupLogParams): void {
       recipientId: config.whatsapp.testimonyGroup,
       messageType: 'TESTIMONY_LOG',
       payload: { text },
+      urgent: true,
     });
   }
 
@@ -397,6 +397,7 @@ export function emitTestimonyToGroups(params: SuccessGroupLogParams): void {
       recipientId: config.telegram.testimonyChatId,
       messageType: 'TESTIMONY_LOG',
       payload: { text },
+      urgent: true,
     });
   }
 }
@@ -523,12 +524,16 @@ export function notifyCustomerForTransaction(params: {
         recipientId: id.platform_user_id,
         messageType: params.messageType,
         payload: { text: params.text },
+        urgent: true,
       });
     }
   }
 }
 
-export async function processPendingNotifications(): Promise<{ sent: number; failed: number }> {
+let activeNotificationDrain: Promise<{ sent: number; failed: number }> | null = null;
+let rerunNotificationDrainRequested = false;
+
+async function drainPendingNotificationsPass(): Promise<{ sent: number; failed: number; hasMoreDeliverable: boolean }> {
   const db = getDb();
   const now = new Date().toISOString();
   const maxAttempts = 5;
@@ -537,7 +542,21 @@ export async function processPendingNotifications(): Promise<{ sent: number; fai
     .prepare(
       `SELECT * FROM notification_jobs
        WHERE status = 'PENDING' AND next_attempt_at <= ? AND attempts < ?
-       ORDER BY id ASC LIMIT 20`
+       ORDER BY
+         CASE
+           WHEN message_type IN (
+             'TRANSACTION_SUCCESS',
+             'PAYMENT_VERIFIED',
+             'REFUND_PROCESSED',
+             'INVOICE_EXPIRED',
+             'BALANCE_TOPUP_CREDITED',
+             'OWNER_BALANCE_APPROVAL_REQUEST',
+             'FAILED_DIGIFLAZZ_LOG'
+           ) THEN 0
+           ELSE 1
+         END ASC,
+         id ASC
+       LIMIT 20`
     )
     .all(now, maxAttempts) as Array<{
     id: number;
@@ -551,13 +570,23 @@ export async function processPendingNotifications(): Promise<{ sent: number; fai
 
   let sent = 0;
   let failed = 0;
+  let deferredUnconnected = 0;
 
   for (const job of jobs) {
+    // Re-check status inside loop to ensure atomic single delivery across processes/restarts
+    const current = db
+      .prepare('SELECT status FROM notification_jobs WHERE id = ?')
+      .get(job.id) as { status: string } | undefined;
+    if (!current || current.status !== 'PENDING') {
+      continue;
+    }
+
     const sender = senders[job.platform];
     if (!sender) {
       // Bot not connected yet; defer safely without burning all attempts rapidly
       const nextRetry = new Date(Date.now() + 30000).toISOString();
       db.prepare('UPDATE notification_jobs SET next_attempt_at = ? WHERE id = ?').run(nextRetry, job.id);
+      deferredUnconnected++;
       continue;
     }
 
@@ -597,7 +626,90 @@ export async function processPendingNotifications(): Promise<{ sent: number; fai
     }
   }
 
-  return { sent, failed };
+  const remainingDue =
+    jobs.length === 20 &&
+    deferredUnconnected < jobs.length &&
+    Boolean(
+      db
+        .prepare(
+          `SELECT 1 FROM notification_jobs
+           WHERE status = 'PENDING' AND next_attempt_at <= ? AND attempts < ?
+           LIMIT 1`
+        )
+        .get(new Date().toISOString(), maxAttempts)
+    );
+
+  return { sent, failed, hasMoreDeliverable: remainingDue };
+}
+
+export async function processPendingNotifications(): Promise<{ sent: number; failed: number }> {
+  if (activeNotificationDrain) {
+    rerunNotificationDrainRequested = true;
+    return activeNotificationDrain;
+  }
+
+  activeNotificationDrain = (async () => {
+    let totalSent = 0;
+    let totalFailed = 0;
+    let batches = 0;
+    try {
+      do {
+        rerunNotificationDrainRequested = false;
+        const pass = await drainPendingNotificationsPass();
+        totalSent += pass.sent;
+        totalFailed += pass.failed;
+        batches++;
+        if (pass.hasMoreDeliverable && batches < 10) {
+          rerunNotificationDrainRequested = true;
+        }
+      } while (rerunNotificationDrainRequested && batches < 10);
+      return { sent: totalSent, failed: totalFailed };
+    } finally {
+      activeNotificationDrain = null;
+      rerunNotificationDrainRequested = false;
+    }
+  })();
+
+  return activeNotificationDrain;
+}
+
+export async function flushPendingNotificationsForTransaction(
+  transactionId: string
+): Promise<{ sent: number; failed: number }> {
+  const db = getDb();
+  const now = new Date().toISOString();
+  db.prepare(
+    `UPDATE notification_jobs
+     SET next_attempt_at = ?
+     WHERE transaction_id = ? AND status = 'PENDING'`
+  ).run(now, transactionId);
+  return processPendingNotifications();
+}
+
+export function hasSentCustomerNotification(params: {
+  transactionId: string;
+  platform: 'WHATSAPP' | 'TELEGRAM';
+  recipientId: string;
+  messageTypes: string[];
+}): boolean {
+  if (params.messageTypes.length === 0) return false;
+  const db = getDb();
+  const placeholders = params.messageTypes.map(() => '?').join(', ');
+  const row = db
+    .prepare(
+      `SELECT 1 as found
+       FROM notification_jobs
+       WHERE transaction_id = ?
+         AND platform = ?
+         AND recipient_id = ?
+         AND status = 'SENT'
+         AND message_type IN (${placeholders})
+       LIMIT 1`
+    )
+    .get(params.transactionId, params.platform, params.recipientId, ...params.messageTypes) as
+    | { found: number }
+    | undefined;
+  return Boolean(row?.found);
 }
 
 export function getNotificationQueueStats() {
