@@ -310,7 +310,7 @@ export function TransactionsPage({ permissions }: { permissions: string[] }) {
                       <div className="text-xs font-mono text-slate-400">{tx.product_sku_snapshot}</div>
                     </td>
                     <td className="py-3 px-4 font-mono text-xs text-slate-300 tabular-nums">
-                      {tx.destination_masked}
+                      {tx.destination || tx.destination_masked}
                     </td>
                     <td className="py-3 px-4 text-right font-mono font-semibold text-slate-100 tabular-nums">
                       {formatRp(tx.payment_amount)}
@@ -412,6 +412,14 @@ export function TransactionsPage({ permissions }: { permissions: string[] }) {
             {selectedDetail?.transaction && (
               <>
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-4 text-sm">
+                  <div>
+                    <p className="text-xs text-slate-400">Produk</p>
+                    <p className="font-medium text-slate-100">{selectedDetail.transaction.product_name_snapshot}</p>
+                  </div>
+                  <div>
+                    <p className="text-xs text-slate-400">Nomor Tujuan</p>
+                    <p className="font-mono font-semibold text-slate-100">{selectedDetail.transaction.destination || selectedDetail.transaction.destination_masked}</p>
+                  </div>
                   <div>
                     <p className="text-xs text-slate-400">Status Transaksi</p>
                     <p className={`font-mono font-semibold ${statusTone(selectedDetail.transaction.transaction_status)}`}>
@@ -518,7 +526,7 @@ export function TransactionsPage({ permissions }: { permissions: string[] }) {
                               </p>
                               <p className="text-amber-200/90">
                                 Pesanan <span className="font-mono font-semibold">{selectedDetail.transaction.product_sku_snapshot}</span> ke{' '}
-                                <span className="font-mono font-semibold">{selectedDetail.transaction.destination_masked}</span> akan dikirim ulang ke Digiflazz menggunakan ref_id baru.
+                                <span className="font-mono font-semibold">{selectedDetail.transaction.destination || selectedDetail.transaction.destination_masked}</span> akan dikirim ulang ke Digiflazz menggunakan ref_id baru.
                                 {selectedDetail.supplierRetryEligibility.retryDeadlineAt
                                   ? ` Batas tembak ulang berlaku hingga ${new Date(selectedDetail.supplierRetryEligibility.retryDeadlineAt).toLocaleString('id-ID')}.`
                                   : ''}

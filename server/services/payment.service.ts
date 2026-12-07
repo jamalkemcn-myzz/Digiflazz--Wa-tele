@@ -254,7 +254,11 @@ export async function finalizeExpiredInvoice(
     eventKey: 'expired',
     messageType: 'INVOICE_EXPIRED',
     text:
-      `Invoice ${tx.transaction_id} (${tx.product_name_snapshot}) telah KEDALUWARSA karena melewati batas waktu pembayaran.\n` +
+      `⌛ INVOICE KEDALUWARSA\n` +
+      `ID Order : ${tx.transaction_id}\n` +
+      `Produk   : ${tx.product_name_snapshot}\n` +
+      `Tujuan   : ${tx.destination}\n\n` +
+      `Invoice telah melewati batas waktu pembayaran.\n` +
       `Silakan tunggu 30 detik sebelum membuat pesanan baru.`,
   });
 

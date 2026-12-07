@@ -2,7 +2,7 @@ import { getEffectivePermissions, type AdminRole } from '../domain/rbac';
 import QRCode from 'qrcode';
 import { config } from '../config/env';
 import { logger } from '../logging/logger';
-import { extractWhatsappPhoneFromJid, maskDestination } from '../domain/masking';
+import { extractWhatsappPhoneFromJid } from '../domain/masking';
 import {
   listCategories,
   getCategoryById,
@@ -53,6 +53,7 @@ import {
 } from '../services/admin.service';
 import { getConfirmationDescription, isMaintenanceMode, setMaintenanceMode } from '../services/settings.service';
 import { centralScheduler } from '../workers/scheduler';
+import { formatSerialNumberLines } from '../services/notification.service';
 import {
   acquireOrderExecutionLock,
   clearBotSession,
@@ -1198,7 +1199,7 @@ async function executeWhatsappOrder(
       `*PEMBAYARAN SALDO BERHASIL*\n` +
       `ID Transaksi: ${tx.transaction_id}\n` +
       `Produk: ${tx.product_name_snapshot}\n` +
-      `Tujuan: ${maskDestination(tx.destination)}\n` +
+      `Tujuan: ${tx.destination}\n` +
       (tx.discount_snapshot > 0 ? `Diskon Kupon: -Rp${tx.discount_snapshot.toLocaleString('id-ID')}\n` : '') +
       `*Total Dibayar: Rp${tx.payment_amount.toLocaleString('id-ID')}*\n` +
       `Sisa Saldo: Rp${balanceAfter.toLocaleString('id-ID')}\n` +
@@ -1236,7 +1237,7 @@ async function executeWhatsappOrder(
     `*INVOICE PEMBAYARAN QRIS*\n` +
     `ID Transaksi: ${tx.transaction_id}\n` +
     `Produk: ${tx.product_name_snapshot}\n` +
-    `Tujuan: ${maskDestination(tx.destination)}\n` +
+    `Tujuan: ${tx.destination}\n` +
     (tx.discount_snapshot > 0 ? `Diskon Kupon: -Rp${tx.discount_snapshot.toLocaleString('id-ID')}\n` : '') +
     `Kode Unik: ${tx.unique_code}\n` +
     `*Total Bayar: Rp${tx.payment_amount.toLocaleString('id-ID')}*\n` +
@@ -1505,7 +1506,7 @@ export async function handleWhatsappCommand(
           `*Detail Transaksi ${t.transaction_id}*\n` +
           `Pelanggan: ${t.customer_display_id}\n` +
           `Produk: ${t.product_name_snapshot} (${t.product_sku_snapshot})\n` +
-          `Tujuan: ${t.destination_masked}\n` +
+          `Tujuan: ${t.destination}\n` +
           `Nominal: Rp${t.payment_amount.toLocaleString('id-ID')} (unik: ${t.unique_code})\n` +
           `Status: ${t.transaction_status}\n` +
           `Pembayaran: ${t.payment_status} | Supplier: ${t.supplier_status}\n` +
@@ -1984,14 +1985,21 @@ export async function handleWhatsappCommand(
       const buttons: WhatsappQuickButton[][] = canCancel
         ? [[{ text: '🚫 Batalkan Pesanan', replyText: `!batal ${t.transaction_id}` }], ...NAV_BACK_BUTTONS]
         : NAV_BACK_BUTTONS;
+      const snLines = t.supplier_sn ? formatSerialNumberLines(t.supplier_sn) : [];
+      const snBlock =
+        snLines.length === 0
+          ? ''
+          : snLines.length === 1 && snLines[0].length <= 60
+            ? `SN / Token: ${snLines[0]}\n`
+            : `\n📋 *Keterangan / SN Produk:*\n${snLines.map((l) => (l.startsWith('  ') ? `  ${l.trim()}` : `• ${l}`)).join('\n')}\n`;
       await sock.sendMessage(jid, {
         text:
           `*Status Transaksi ${t.transaction_id}*\n` +
           `Produk: ${t.product_name_snapshot}\n` +
-          `Tujuan: ${t.destination_masked}\n` +
+          `Tujuan: ${t.destination}\n` +
           `Nominal: Rp${t.payment_amount.toLocaleString('id-ID')}\n` +
           `Status: *${t.transaction_status}*\n` +
-          (t.supplier_sn ? `SN / Token: ${t.supplier_sn}\n` : ''),
+          snBlock,
         quickReplies: buttons,
       });
       return;

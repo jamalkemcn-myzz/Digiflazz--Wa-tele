@@ -5078,6 +5078,113 @@ test('Admin Top Up Saldo H2H Digiflazz on Web Dashboard & Telegram Bot (Digiflaz
   }
 });
 
+test('Customer Receipt Formatting & Privacy Scope: Unmasked Destinations Everywhere Except Testimony, Clean Multi-Field SN Layout', async () => {
+  const {
+    formatCustomerTransactionSuccessMessage,
+    formatSerialNumberLines,
+    formatTestimonyMessage,
+  } = await import('./notification.service');
+
+  const rawTriSn =
+    '-Nomor : 00895393968913 -Status Nomor : Aktif -Masa Aktif Kartu : 31-12-2026 -Masa tenggang : 30-01-2027 -Info Paket Aktif : #1 - Happy 100GB 28Days=90833 MB (03-12-2026 s/d 31-12-2026)';
+
+  const parsedLines = formatSerialNumberLines(rawTriSn);
+  assert.deepEqual(parsedLines, [
+    'Nomor: 00895393968913',
+    'Status Nomor: Aktif',
+    'Masa Aktif Kartu: 31-12-2026',
+    'Masa tenggang: 30-01-2027',
+    'Info Paket Aktif:',
+    '  #1 - Happy 100GB 28Days=90833 MB (03-12-2026 s/d 31-12-2026)',
+  ]);
+
+  const receipt = formatCustomerTransactionSuccessMessage({
+    transactionId: 'TRX-20261207-419BF876',
+    productName: 'Tri Cek Sisa Paket Kuota',
+    destination: '0895393968913',
+    paymentAmount: 500,
+    sn: rawTriSn,
+    completedAt: '2026-12-07T14:54:13.000Z',
+  });
+
+  // Unmasked destination & structured sections
+  assert.match(receipt, /✅ PESANAN BERHASIL DIPROSES/);
+  assert.match(receipt, /DETAIL TRANSAKSI/);
+  assert.ok(receipt.includes('0895393968913'), 'Customer receipt must display full unmasked destination');
+  assert.equal(receipt.includes('0895****8913'), false, 'Customer receipt must never mask destination');
+  assert.match(receipt, /📋 KETERANGAN \/ SN PRODUK/);
+  assert.ok(receipt.includes('│ • Nomor: 00895393968913'));
+  assert.ok(receipt.includes('│ • Status Nomor: Aktif'));
+  assert.ok(receipt.includes('│   #1 - Happy 100GB 28Days=90833 MB (03-12-2026 s/d 31-12-2026)'));
+
+  // Simple short SN stays inline cleanly
+  const simpleReceipt = formatCustomerTransactionSuccessMessage({
+    transactionId: 'TRX-20261207-SIMPLE01',
+    productName: 'Pulsa Telkomsel 10.000',
+    destination: '081234567890',
+    paymentAmount: 11250,
+    sn: 'SN-99887766',
+  });
+  assert.ok(simpleReceipt.includes('┣ Tujuan   : 081234567890'));
+  assert.ok(simpleReceipt.includes('┣ SN/Token : SN-99887766'));
+
+  // Testimony MUST still mask destination, SN, order ID, and buyer identity
+  const testimony = formatTestimonyMessage({
+    transactionId: 'TRX-20261207-419BF876',
+    platform: 'TELEGRAM',
+    customerCode: 'CUS-001',
+    platformUserId: '8686345389',
+    platformUsername: 'buyer_test',
+    productSku: 'TRI-CEK',
+    productName: 'Tri Cek Sisa Paket Kuota',
+    destination: '0895393968913',
+    sn: 'SN-1234567890',
+    supplierPrice: 400,
+    margin: 100,
+    discount: 0,
+    uniqueCode: 0,
+    paymentAmount: 500,
+  });
+  assert.equal(testimony.includes('0895393968913'), false);
+  assert.ok(testimony.includes('0895****8913'));
+  assert.equal(testimony.includes('TRX-20261207-419BF876'), false);
+  assert.equal(testimony.includes('SN-1234567890'), false);
+
+  // Invoice replies on Telegram and WhatsApp also show full unmasked destination
+  setMaintenanceMode(false, { id: 'testowner', role: 'OWNER' }, 'receipt test setup');
+  upsertProduct(
+    {
+      sku: 'RCPT_PROD_10K',
+      name: 'Tri Cek Sisa Paket Kuota',
+      categoryId: null,
+      supplierPrice: 400,
+      marginType: 'FIXED',
+      marginValue: 100,
+      status: 'ACTIVE',
+    },
+    { id: 'testowner', role: 'OWNER' }
+  );
+  const tgInvoice = await runBotDemoInteraction({
+    platform: 'TELEGRAM',
+    senderRole: 'CUSTOMER',
+    inputType: 'TEXT',
+    text: '/order RCPT_PROD_10K 0895393968913',
+    senderId: '7778889',
+    actor: { id: 'testowner', role: 'OWNER' },
+  });
+  assert.match(tgInvoice.replies[0].text, /Konfirmasi Pesanan/);
+  const tgQris = await runBotDemoInteraction({
+    platform: 'TELEGRAM',
+    senderRole: 'CUSTOMER',
+    inputType: 'CALLBACK',
+    callbackData: 'CONFIRM_ORDER',
+    senderId: '7778889',
+    actor: { id: 'testowner', role: 'OWNER' },
+  });
+  assert.ok(tgQris.replies.some((r) => r.text.includes('0895393968913')));
+  assert.equal(tgQris.replies.some((r) => r.text.includes('0895****8913')), false);
+});
+
 test.after(() => {
   closeDb();
   fs.rmSync(tempDir, { recursive: true, force: true });

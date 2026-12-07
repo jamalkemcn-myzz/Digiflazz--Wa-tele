@@ -240,6 +240,7 @@ export interface TransactionItem {
   supplier_reference: string | null;
   supplier_sn: string | null;
   supplier_message: string | null;
+  destination: string;
   destination_masked: string;
   created_at: string;
   updated_at: string;

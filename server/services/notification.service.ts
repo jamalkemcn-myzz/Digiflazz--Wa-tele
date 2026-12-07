@@ -402,6 +402,106 @@ export function emitTestimonyToGroups(params: SuccessGroupLogParams): void {
 }
 
 
+export function formatSerialNumberLines(sn: string): string[] {
+  const raw = (sn || '').trim();
+  if (!raw) return [];
+
+  // Normalize multi-line SNs first
+  if (/\r?\n/.test(raw)) {
+    return raw
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .map((line) => line.replace(/^-\s*(?=[A-Za-z0-9#])/, '').replace(/\s*:\s*/, ': '));
+  }
+
+  // Parse Digiflazz inline "-Key : Value -Key2 : Value2" format
+  // Matches "-" only when preceded by start/whitespace and immediately followed by a label ending in ":"
+  const inlineParts = raw
+    .split(/(?:^|\s+)-(?=[A-Za-z][A-Za-z0-9\s/().]{1,35}\s*:)/)
+    .map((part) => part.trim())
+    .filter(Boolean);
+
+  if (inlineParts.length >= 2) {
+    const formatted: string[] = [];
+    for (const part of inlineParts) {
+      const colonIdx = part.indexOf(':');
+      if (colonIdx > 0) {
+        const key = part.slice(0, colonIdx).trim();
+        const val = part.slice(colonIdx + 1).trim();
+        // If value contains numbered items (#1 ... #2 ...) or is very long starting with #1, indent cleanly
+        if (/#\d+\s/.test(val) && (val.length > 36 || /#2\b/.test(val))) {
+          formatted.push(`${key}:`);
+          const subItems = val
+            .split(/\s+(?=#\d+\b)/)
+            .map((s) => s.trim())
+            .filter(Boolean);
+          for (const sub of subItems) {
+            formatted.push(`  ${sub}`);
+          }
+        } else {
+          formatted.push(`${key}: ${val}`);
+        }
+      } else {
+        formatted.push(part);
+      }
+    }
+    return formatted;
+  }
+
+  return [raw];
+}
+
+export function formatCustomerTransactionSuccessMessage(params: {
+  transactionId: string;
+  productName: string;
+  destination: string;
+  paymentAmount: number;
+  sn?: string | null;
+  completedAt?: string;
+}): string {
+  const timestamp = formatGroupLogTimestamp(params.completedAt);
+  const snLines = params.sn ? formatSerialNumberLines(params.sn) : [];
+  const hasInlineSimpleSn = snLines.length === 1 && snLines[0].length <= 60;
+  const hasDetailSnBox = snLines.length >= 2 || (snLines.length === 1 && snLines[0].length > 60);
+
+  const lines: string[] = [
+    '✅ PESANAN BERHASIL DIPROSES',
+    '╭───────────────────────',
+    '│ DETAIL TRANSAKSI',
+    '├───────────────────────',
+    `┣ ID Order : ${params.transactionId}`,
+    `┣ Produk   : ${params.productName}`,
+    `┣ Tujuan   : ${params.destination}`,
+    `┣ Total    : Rp ${params.paymentAmount.toLocaleString('id-ID')}`,
+  ];
+
+  if (hasInlineSimpleSn) {
+    lines.push(`┣ SN/Token : ${snLines[0]}`);
+  }
+
+  lines.push(`╰ Waktu    : ${timestamp}`);
+
+  if (hasDetailSnBox) {
+    lines.push('');
+    lines.push('📋 KETERANGAN / SN PRODUK');
+    lines.push('╭───────────────────────');
+    for (const snLine of snLines) {
+      if (snLine.startsWith('  ')) {
+        lines.push(`│ ${snLine}`);
+      } else {
+        lines.push(`│ • ${snLine}`);
+      }
+    }
+    lines.push('╰───────────────────────');
+  }
+
+  lines.push('');
+  lines.push(`🙏 Terima kasih telah bertransaksi di ${config.shopName}!`);
+
+  return lines.join('\n');
+}
+
 export function notifyCustomerForTransaction(params: {
   transactionId: string;
   customerId: number;

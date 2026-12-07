@@ -35,6 +35,7 @@ import {
   emitTransactionLogToGroups,
   emitSuccessAdminLogToGroups,
   emitTestimonyToGroups,
+  formatCustomerTransactionSuccessMessage,
   notifyCustomerForTransaction,
 } from './notification.service';
 import { processAutomaticRefund } from './refund.service';
@@ -779,8 +780,12 @@ export function handleVerifiedPaymentPaid(
       eventKey: 'paid',
       messageType: 'PAYMENT_VERIFIED',
       text:
-        `Pembayaran untuk transaksi ${transactionId} (${result.transaction.product_name_snapshot}) sebesar Rp${result.transaction.payment_amount.toLocaleString('id-ID')} telah terverifikasi.\n` +
-        `Pesanan sedang diteruskan ke supplier untuk diproses.`,
+        `💳 PEMBAYARAN TERVERIFIKASI\n` +
+        `ID Order : ${transactionId}\n` +
+        `Produk   : ${result.transaction.product_name_snapshot}\n` +
+        `Tujuan   : ${result.transaction.destination}\n` +
+        `Total    : Rp ${result.transaction.payment_amount.toLocaleString('id-ID')}\n\n` +
+        `Pesanan sedang diteruskan ke supplier untuk diproses otomatis.`,
     });
 
     emitTransactionLogToGroups({
@@ -935,13 +940,14 @@ function emitSupplierSuccessEffects(
     customerId: tx.customer_id,
     eventKey: 'success',
     messageType: 'TRANSACTION_SUCCESS',
-    text:
-      `Pesanan Anda BERHASIL diproses!\n` +
-      `ID: ${tx.transaction_id}\n` +
-      `Produk: ${tx.product_name_snapshot}\n` +
-      `Tujuan: ${maskDestination(tx.destination)}\n` +
-      (resp.sn ? `SN / Token: ${resp.sn}\n` : '') +
-      `Terima kasih telah bertransaksi.`,
+    text: formatCustomerTransactionSuccessMessage({
+      transactionId: tx.transaction_id,
+      productName: tx.product_name_snapshot,
+      destination: tx.destination,
+      paymentAmount: tx.payment_amount,
+      sn: resp.sn ?? null,
+      completedAt: finishNow,
+    }),
   });
 
   const productMeta = db

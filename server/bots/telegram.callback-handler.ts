@@ -675,6 +675,7 @@ export async function dispatchTelegramCallback(
     const alertText = formatTelegramStatusAlertText(
       `ID: ${t.transaction_id}\n` +
         `Produk: ${shortProduct}\n` +
+        `Tujuan: ${t.destination}\n` +
         `Status: ${t.transaction_status}\n` +
         `Bayar: ${t.payment_status} | Supplier: ${t.supplier_status}` +
         (t.supplier_sn ? `\nSN: ${t.supplier_sn}` : '')

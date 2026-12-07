@@ -191,9 +191,13 @@ export function processAutomaticRefund(
       eventKey: 'refunded',
       messageType: 'REFUND_PROCESSED',
       text:
-        `Transaksi ${transactionId} (${tx.product_name_snapshot}) gagal diproses oleh supplier secara definitif.\n` +
-        `Kredit refund internal sebesar Rp${(result.amount ?? 0).toLocaleString('id-ID')} telah dicatat pada akun Anda (${customerDisplayId}).\n` +
-        `Alasan: ${reason}`,
+        `↩️ REFUND INTERNAL DIPROSES\n` +
+        `ID Order : ${transactionId}\n` +
+        `Produk   : ${tx.product_name_snapshot}\n` +
+        `Tujuan   : ${tx.destination}\n` +
+        `Nominal  : Rp ${(result.amount ?? 0).toLocaleString('id-ID')}\n` +
+        `Alasan   : ${reason}\n\n` +
+        `Saldo kredit refund telah dicatat pada akun Anda (${customerDisplayId}).`,
     });
 
     emitTransactionLogToGroups({

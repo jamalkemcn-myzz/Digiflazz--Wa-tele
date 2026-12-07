@@ -1,7 +1,6 @@
 import { Markup, type Telegraf, type Context } from 'telegraf';
 import { getEffectivePermissions, type AdminRole } from '../domain/rbac';
 import { config } from '../config/env';
-import { maskDestination } from '../domain/masking';
 import {
   listCategories,
   getCategoryById,
@@ -54,6 +53,7 @@ import {
   setMaintenanceMode,
 } from '../services/settings.service';
 import { centralScheduler } from '../workers/scheduler';
+import { formatSerialNumberLines } from '../services/notification.service';
 import { sendTelegramQrisInvoice, deleteTelegramMessageSafely } from './telegram.notification.service';
 import {
   acquireOrderExecutionLock,
@@ -1214,7 +1214,7 @@ export async function executeTelegramOrder(
         `✅ *Pembayaran via Saldo Berhasil!*\n\n` +
           `ID Transaksi: ${tx.transaction_id}\n` +
           `Produk: ${tx.product_name_snapshot}\n` +
-          `Tujuan: ${maskDestination(tx.destination)}\n` +
+          `Tujuan: ${tx.destination}\n` +
           (tx.discount_snapshot > 0 ? `Diskon: -Rp${tx.discount_snapshot.toLocaleString('id-ID')}\n` : '') +
           `Total Dibayar (Saldo): Rp${tx.payment_amount.toLocaleString('id-ID')}\n` +
           `Sisa Saldo: Rp${balanceAfter.toLocaleString('id-ID')}\n` +
@@ -1238,7 +1238,7 @@ export async function executeTelegramOrder(
       `INVOICE PEMBAYARAN QRIS\n` +
       `ID: ${tx.transaction_id}\n` +
       `Produk: ${tx.product_name_snapshot}\n` +
-      `Tujuan: ${maskDestination(tx.destination)}\n` +
+      `Tujuan: ${tx.destination}\n` +
       (tx.discount_snapshot > 0 ? `Diskon: -Rp${tx.discount_snapshot.toLocaleString('id-ID')}\n` : '') +
       `Kode Unik: ${tx.unique_code}\n` +
       `Total Bayar: Rp${tx.payment_amount.toLocaleString('id-ID')}\n` +
@@ -1763,13 +1763,20 @@ export async function dispatchTelegramCommand(
       const buttons: TelegramInlineButton[][] = canCancel
         ? [[{ text: '🚫 Batalkan Pesanan', callbackData: `CANCEL_TX_${t.transaction_id}` }], ...TG_NAV_BACK_BUTTONS]
         : TG_NAV_BACK_BUTTONS;
+      const snLines = t.supplier_sn ? formatSerialNumberLines(t.supplier_sn) : [];
+      const snBlock =
+        snLines.length === 0
+          ? ''
+          : snLines.length === 1 && snLines[0].length <= 60
+            ? `\nSN / Token: ${snLines[0]}`
+            : `\n\n📋 Keterangan / SN Produk:\n${snLines.map((l) => (l.startsWith('  ') ? `  ${l.trim()}` : `• ${l}`)).join('\n')}`;
       await transport.reply(
         `Status Transaksi ${t.transaction_id}\n` +
           `Produk: ${t.product_name_snapshot}\n` +
-          `Tujuan: ${t.destination_masked}\n` +
+          `Tujuan: ${t.destination}\n` +
           `Nominal: Rp${t.payment_amount.toLocaleString('id-ID')}\n` +
           `Status: ${t.transaction_status}` +
-          (t.supplier_sn ? `\nSN / Token: ${t.supplier_sn}` : ''),
+          snBlock,
         buttons
       );
       return;
@@ -2001,7 +2008,7 @@ export async function dispatchTelegramCommand(
       `Detail ${t.transaction_id}\n` +
         `Pelanggan: ${t.customer_display_id}\n` +
         `Produk: ${t.product_name_snapshot} (${t.product_sku_snapshot})\n` +
-        `Tujuan: ${t.destination_masked}\n` +
+        `Tujuan: ${t.destination}\n` +
         `Nominal: Rp${t.payment_amount.toLocaleString('id-ID')}\n` +
         `Status: ${t.transaction_status}\n` +
         `Pembayaran: ${t.payment_status} | Supplier: ${t.supplier_status}\n` +
