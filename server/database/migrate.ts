@@ -655,6 +655,95 @@ const MIGRATIONS: Migration[] = [
       `);
     },
   },
+  {
+    id: '009',
+    name: 'add_referral_program',
+    requiresForeignKeysOff: true,
+    up: (db) => {
+      const now = new Date().toISOString();
+      db.exec(`
+        DROP TRIGGER IF EXISTS prevent_refund_ledger_update;
+        DROP TRIGGER IF EXISTS prevent_refund_ledger_delete;
+
+        CREATE TABLE refund_ledger_new (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          ledger_id TEXT NOT NULL UNIQUE,
+          customer_id INTEGER NOT NULL REFERENCES customers(id) ON DELETE RESTRICT,
+          transaction_id TEXT REFERENCES transactions(transaction_id) ON DELETE RESTRICT,
+          entry_type TEXT NOT NULL CHECK(entry_type IN ('REFUND_CREDIT', 'MANUAL_ADJUSTMENT_CREDIT', 'MANUAL_ADJUSTMENT_DEBIT', 'ORDER_PAYMENT_DEBIT', 'REFERRAL_BONUS_CREDIT')),
+          amount INTEGER NOT NULL,
+          description TEXT NOT NULL,
+          actor_id TEXT NOT NULL,
+          actor_source TEXT NOT NULL,
+          created_at TEXT NOT NULL
+        );
+
+        INSERT INTO refund_ledger_new (
+          id, ledger_id, customer_id, transaction_id, entry_type,
+          amount, description, actor_id, actor_source, created_at
+        )
+        SELECT
+          id, ledger_id, customer_id, transaction_id, entry_type,
+          amount, description, actor_id, actor_source, created_at
+        FROM refund_ledger;
+
+        DROP TABLE refund_ledger;
+        ALTER TABLE refund_ledger_new RENAME TO refund_ledger;
+
+        CREATE INDEX IF NOT EXISTS idx_refund_ledger_customer ON refund_ledger(customer_id);
+
+        CREATE TRIGGER IF NOT EXISTS prevent_refund_ledger_update
+        BEFORE UPDATE ON refund_ledger
+        BEGIN
+          SELECT RAISE(ABORT, 'refund_ledger is immutable and cannot be updated');
+        END;
+
+        CREATE TRIGGER IF NOT EXISTS prevent_refund_ledger_delete
+        BEFORE DELETE ON refund_ledger
+        BEGIN
+          SELECT RAISE(ABORT, 'refund_ledger is immutable and cannot be deleted');
+        END;
+
+        CREATE TABLE IF NOT EXISTS referral_codes (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          customer_id INTEGER NOT NULL UNIQUE REFERENCES customers(id) ON DELETE RESTRICT,
+          code TEXT NOT NULL UNIQUE,
+          created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_referral_codes_code ON referral_codes(code);
+
+        CREATE TABLE IF NOT EXISTS referrals (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          referrer_customer_id INTEGER NOT NULL REFERENCES customers(id) ON DELETE RESTRICT,
+          referee_customer_id INTEGER NOT NULL UNIQUE REFERENCES customers(id) ON DELETE RESTRICT,
+          referral_code TEXT NOT NULL,
+          source_platform TEXT NOT NULL CHECK(source_platform IN ('TELEGRAM', 'WHATSAPP')),
+          status TEXT NOT NULL DEFAULT 'PENDING' CHECK(status IN ('PENDING', 'QUALIFIED', 'REJECTED')),
+          qualified_transaction_id TEXT REFERENCES transactions(transaction_id) ON DELETE SET NULL,
+          referrer_reward_amount INTEGER NOT NULL DEFAULT 0,
+          referee_reward_amount INTEGER NOT NULL DEFAULT 0,
+          created_at TEXT NOT NULL,
+          qualified_at TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_referrals_referrer ON referrals(referrer_customer_id);
+        CREATE INDEX IF NOT EXISTS idx_referrals_status ON referrals(status, created_at);
+      `);
+
+      const fkViolations = db.pragma('foreign_key_check') as unknown[];
+      if (fkViolations.length > 0) {
+        throw new Error(`Migration 009 foreign_key_check failed: ${JSON.stringify(fkViolations)}`);
+      }
+
+      const insertSetting = db.prepare(`
+        INSERT OR IGNORE INTO settings (setting_key, setting_value, updated_at)
+        VALUES (?, ?, ?)
+      `);
+      insertSetting.run('referral_enabled', 'true', now);
+      insertSetting.run('referral_referrer_bonus', '1500', now);
+      insertSetting.run('referral_referee_bonus', '500', now);
+      insertSetting.run('referral_min_tx_amount', '10000', now);
+    },
+  },
 ];
 
 export function runMigrations(customDb?: Database.Database): void {
@@ -719,6 +808,8 @@ export function verifyDatabaseIntegrity(customDb?: Database.Database): boolean {
     'price_sync_logs',
     'backup_logs',
     'digiflazz_deposits',
+    'referral_codes',
+    'referrals',
   ];
 
   const rows = db

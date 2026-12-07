@@ -367,3 +367,51 @@ export interface CustomerUserItem {
   identities: CustomerIdentityItem[];
 }
 
+export interface ReferralConfig {
+  enabled: boolean;
+  referrerBonus: number;
+  refereeBonus: number;
+  minTransactionAmount: number;
+  updatedAt: string | null;
+}
+
+export interface ReferralLeaderboardItem {
+  customerId: number;
+  displayUserId: string;
+  code: string;
+  totalInvited: number;
+  qualifiedCount: number;
+  totalEarned: number;
+}
+
+export interface ReferralRecordItem {
+  id: number;
+  referrerCustomerId: number;
+  referrerDisplayId: string;
+  refereeCustomerId: number;
+  refereeDisplayId: string;
+  referralCode: string;
+  sourcePlatform: 'TELEGRAM' | 'WHATSAPP';
+  status: 'PENDING' | 'QUALIFIED' | 'REJECTED';
+  qualifiedTransactionId: string | null;
+  referrerRewardAmount: number;
+  refereeRewardAmount: number;
+  createdAt: string;
+  qualifiedAt: string | null;
+}
+
+export interface ReferralAdminOverview {
+  config: ReferralConfig;
+  stats: {
+    totalReferrals: number;
+    qualifiedCount: number;
+    pendingCount: number;
+    totalReferrerBonusPaid: number;
+    totalRefereeBonusPaid: number;
+    totalBonusPaid: number;
+  };
+  leaderboard: ReferralLeaderboardItem[];
+  items: ReferralRecordItem[];
+  pagination: PaginationInfo;
+}
+

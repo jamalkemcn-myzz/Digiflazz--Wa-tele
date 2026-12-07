@@ -35,6 +35,7 @@ import { durationBucketFromCode } from '../domain/catalog-filter';
 import {
   sendTelegramMainMenu,
   sendTelegramProfile,
+  sendTelegramReferralMenu,
   sendTelegramContactAdmin,
   handleTelegramVoucherCommand,
   sendTelegramCategoryList,
@@ -204,6 +205,16 @@ export async function dispatchTelegramCallback(
     await sendTelegramProfile(transport, {
       userId: input.userId || 'guest',
       displayName: input.displayName,
+      username: input.username,
+      dryRun,
+    });
+    return;
+  }
+
+  if (data === 'MY_REFERRAL') {
+    if (transport.answerCbQuery) await transport.answerCbQuery();
+    await sendTelegramReferralMenu(transport, {
+      userId: input.userId || 'guest',
       username: input.username,
       dryRun,
     });

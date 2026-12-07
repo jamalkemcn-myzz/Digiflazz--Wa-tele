@@ -66,11 +66,17 @@ import {
 import {
   formatContactAdminMessage,
   formatProfileMessage,
+  formatReferralClaimWelcomeNote,
+  formatReferralMessage,
   formatStartMessage,
   formatVoucherPromptMessage,
   formatVoucherSuccessMessage,
   resolveDisplayName,
 } from './bot-messages';
+import {
+  getCustomerReferralSummary,
+  tryClaimReferralOnStart,
+} from '../services/referral.service';
 
 export interface WhatsappQuickButton {
   text: string;
@@ -110,6 +116,9 @@ const MAIN_MENU_BUTTONS: WhatsappQuickButton[][] = [
   [
     { text: '📜 Riwayat Transaksi', replyText: '!riwayat' },
     { text: '👨‍💼 Hubungi Admin', replyText: '!kontak' },
+  ],
+  [
+    { text: '🤝 Program Referral', replyText: '!referral' },
   ],
 ];
 
@@ -191,6 +200,9 @@ const WA_RESERVED_COMMANDS = new Set([
   'order',
   'profil',
   'profile',
+  'referral',
+  'undang',
+  'affiliasi',
   'voucher',
   'redeem',
   'kontak',
@@ -252,7 +264,8 @@ async function sendMainMenu(
   jid: string,
   pushName?: string,
   dryRun?: boolean,
-  demoAdmin?: { role: AdminRole; platformUserId: string } | null
+  demoAdmin?: { role: AdminRole; platformUserId: string } | null,
+  referralNotice?: string | null
 ) {
   setBotSession('WHATSAPP', jid, { mode: 'MAIN_MENU', updatedAt: Date.now() }, dryRun);
   const summary = getCustomerProfileSummary({
@@ -273,14 +286,16 @@ async function sendMainMenu(
         userId: summary.userId,
         isAdmin,
         supportsButtons: hasButtons,
-      })}\n\n` +
+      })}` +
+      `${referralNotice || ''}\n\n` +
       `*Menu Utama:*\n` +
       `*1.* 📂 Kategori Produk (kategori)\n` +
       `*2.* 🛒 Daftar Produk (produk)\n` +
       `*3.* 👤 Profil & Saldo (profil)\n` +
       `*4.* 🎟️ Redeem Voucher (voucher)\n` +
       `*5.* 📜 Riwayat Transaksi (riwayat)\n` +
-      `*6.* 👨‍💼 Hubungi Admin (kontak)\n\n` +
+      `*6.* 👨‍💼 Hubungi Admin (kontak)\n` +
+      `*7.* 🤝 Program Referral (referral)\n\n` +
       (hasButtons
         ? `_Ketik angka/perintah di atas atau tap tombol di bawah._`
         : `_Balas *angka* (misal: *1*) atau ketik *nama menu* (misal: *kategori*)._`),
@@ -308,6 +323,34 @@ async function sendWhatsappProfile(
       [
         { text: '🛒 Daftar Produk', replyText: '!produk' },
         { text: '📜 Riwayat Transaksi', replyText: '!riwayat' },
+      ],
+      [
+        { text: '🤝 Link Referral', replyText: '!referral' },
+        { text: '🏠 Menu Utama', replyText: '!menu' },
+      ],
+    ],
+  });
+}
+
+async function sendWhatsappReferralMenu(
+  sock: WhatsappReplyTransport,
+  jid: string,
+  pushName?: string,
+  dryRun?: boolean
+) {
+  clearBotSession('WHATSAPP', jid, dryRun);
+  const summary = getCustomerReferralSummary({
+    platform: 'WHATSAPP',
+    platformUserId: jid,
+    platformUsername: pushName || null,
+    dryRun,
+  });
+  await sock.sendMessage(jid, {
+    text: formatReferralMessage(summary, 'WHATSAPP', Boolean(dryRun)),
+    quickReplies: [
+      [
+        { text: '🛒 Daftar Produk', replyText: '!produk' },
+        { text: '👤 Profil & Saldo', replyText: '!profil' },
       ],
       [{ text: '🏠 Menu Utama', replyText: '!menu' }],
     ],
@@ -1596,12 +1639,28 @@ export async function handleWhatsappCommand(
   }
 
   if (cmd === 'menu' || cmd === 'start' || cmd === 'hai' || cmd === 'halo' || cmd === 'hi') {
-    await sendMainMenu(sock, jid, pushName, dryRun, options?.demoAdmin);
+    let referralNotice: string | null = null;
+    if (cmd === 'start' && args.length > 0) {
+      const claim = tryClaimReferralOnStart({
+        refereePlatform: 'WHATSAPP',
+        refereePlatformUserId: jid,
+        refereeUsername: pushName || null,
+        rawStartArg: args,
+        dryRun,
+      });
+      referralNotice = formatReferralClaimWelcomeNote(claim);
+    }
+    await sendMainMenu(sock, jid, pushName, dryRun, options?.demoAdmin, referralNotice);
     return;
   }
 
   if (cmd === 'profil' || cmd === 'profile') {
     await sendWhatsappProfile(sock, jid, pushName, dryRun);
+    return;
+  }
+
+  if (cmd === 'referral' || cmd === 'undang' || cmd === 'affiliasi') {
+    await sendWhatsappReferralMenu(sock, jid, pushName, dryRun);
     return;
   }
 
@@ -2569,13 +2628,14 @@ export async function handleWhatsappCommand(
         }
         return;
       }
-    } else if (numericChoice >= 1 && numericChoice <= 6) {
+    } else if (numericChoice >= 1 && numericChoice <= 7) {
       if (numericChoice === 1) return sendCategoryList(sock, jid, dryRun);
       if (numericChoice === 2) return sendProductPage(sock, jid, { page: 1 }, dryRun);
       if (numericChoice === 3) return sendWhatsappProfile(sock, jid, pushName, dryRun);
       if (numericChoice === 4) return handleWhatsappVoucherCommand(sock, jid, null, dryRun);
       if (numericChoice === 5) return sendWhatsappHistory(sock, jid, pushName, dryRun);
       if (numericChoice === 6) return sendWhatsappContactAdmin(sock, jid, dryRun);
+      if (numericChoice === 7) return sendWhatsappReferralMenu(sock, jid, pushName, dryRun);
     }
   }
 
@@ -2596,7 +2656,8 @@ export async function handleWhatsappCommand(
       `*3.* 👤 Profil & Saldo (profil)\n` +
       `*4.* 🎟️ Redeem Voucher (voucher)\n` +
       `*5.* 📜 Riwayat Transaksi (riwayat)\n` +
-      `*6.* 👨‍💼 Hubungi Admin (kontak)`,
+      `*6.* 👨‍💼 Hubungi Admin (kontak)\n` +
+      `*7.* 🤝 Program Referral (referral)`,
     quickReplies: MAIN_MENU_BUTTONS,
   });
 }

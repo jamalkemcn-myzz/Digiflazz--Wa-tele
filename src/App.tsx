@@ -16,6 +16,7 @@ import {
   MessageSquareCode,
   Users,
   Wallet,
+  Share2,
 } from 'lucide-react';
 import { getAuthStatus, logoutSession } from './api/client';
 import type { AdminSession } from './types/admin';
@@ -24,6 +25,7 @@ import { OverviewPage } from './components/OverviewPage';
 import { TransactionsPage } from './components/TransactionsPage';
 import { CatalogPage } from './components/CatalogPage';
 import { CouponsPage } from './components/CouponsPage';
+import { ReferralsPage } from './components/ReferralsPage';
 import { RefundsPage } from './components/RefundsPage';
 import { TopUpDigiflazzPage } from './components/TopUpDigiflazzPage';
 import { BotsPage } from './components/BotsPage';
@@ -39,6 +41,7 @@ type NavKey =
   | 'categories'
   | 'margins'
   | 'coupons'
+  | 'referrals'
   | 'topup-digiflazz'
   | 'refunds'
   | 'bots'
@@ -54,6 +57,7 @@ const NAV_ITEMS: Array<{ key: NavKey; label: string; icon: React.ComponentType<{
   { key: 'categories', label: 'Categories', icon: Tags },
   { key: 'margins', label: 'Margin Settings', icon: Percent },
   { key: 'coupons', label: 'Coupons', icon: TicketPercent },
+  { key: 'referrals', label: 'Referral Program', icon: Share2 },
   { key: 'topup-digiflazz', label: 'Top Up Digiflazz', icon: Wallet },
   { key: 'refunds', label: 'Refund Ledger', icon: RotateCcw },
   { key: 'customers', label: 'Users', icon: Users },
@@ -231,6 +235,7 @@ export default function App() {
           {activeNav === 'categories' && <CatalogPage initialTab="categories" permissions={admin.permissions} />}
           {activeNav === 'margins' && <CatalogPage initialTab="margins" permissions={admin.permissions} />}
           {activeNav === 'coupons' && <CouponsPage permissions={admin.permissions} />}
+          {activeNav === 'referrals' && <ReferralsPage permissions={admin.permissions} />}
           {activeNav === 'topup-digiflazz' && <TopUpDigiflazzPage permissions={admin.permissions} />}
           {activeNav === 'refunds' && <RefundsPage permissions={admin.permissions} />}
           {activeNav === 'customers' && <CustomersPage />}

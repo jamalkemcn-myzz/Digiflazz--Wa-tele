@@ -38,6 +38,7 @@ import {
   notifyCustomerForTransaction,
 } from './notification.service';
 import { processAutomaticRefund } from './refund.service';
+import { settleReferralRewardOnTxSuccess } from './referral.service';
 import { defaultPaymentGateway, type PaymentGatewayPort } from '../integrations/myzzstore.gateway';
 import { digiflazzService, type DigiflazzService } from '../integrations/digiflazz.service';
 import type { ParsedDigiflazzWebhook } from '../integrations/digiflazz.client';
@@ -404,7 +405,7 @@ export async function createOrder(
           .prepare(
             `SELECT COALESCE(SUM(
                CASE
-                 WHEN entry_type IN ('REFUND_CREDIT', 'MANUAL_ADJUSTMENT_CREDIT') THEN amount
+                 WHEN entry_type IN ('REFUND_CREDIT', 'MANUAL_ADJUSTMENT_CREDIT', 'REFERRAL_BONUS_CREDIT') THEN amount
                  WHEN entry_type IN ('MANUAL_ADJUSTMENT_DEBIT', 'ORDER_PAYMENT_DEBIT') THEN -amount
                  ELSE 0
                END
@@ -1015,6 +1016,16 @@ function emitSupplierSuccessEffects(
 
   emitSuccessAdminLogToGroups(successPayload);
   emitTestimonyToGroups(successPayload);
+
+  try {
+    settleReferralRewardOnTxSuccess(tx);
+  } catch (err) {
+    logger.warn('Referral reward settlement failed after tx success', {
+      service: 'transaction',
+      transactionId: tx.transaction_id,
+      details: { error: err instanceof Error ? err.message : 'unknown' },
+    });
+  }
 }
 
 export function checkSupplierRetryEligibility(

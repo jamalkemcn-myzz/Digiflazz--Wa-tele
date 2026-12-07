@@ -6,9 +6,9 @@ import makeWASocket, {
 import pino from 'pino';
 import { config } from '../config/env';
 import { logger } from '../logging/logger';
-import { normalizeWhatsappNumber } from '../domain/masking';
+import { extractWhatsappPhoneFromJid, normalizeWhatsappNumber } from '../domain/masking';
 import { loadWhatsappAuthState, hasSavedWhatsappSession } from './whatsapp.session';
-import { emitServiceLogToGroups } from '../services/notification.service';
+import { emitServiceLogToGroups, setWhatsappBotPhoneNumber } from '../services/notification.service';
 
 export type WhatsappConnectionState =
   | 'DISABLED'
@@ -143,6 +143,10 @@ export class WhatsappConnectionManager {
           this.reconnectAttempts = 0;
           this.lastError = null;
           this.connectedAt = new Date().toISOString();
+          const botId = sock.user?.id || authState.creds.me?.id || '';
+          if (botId) {
+            setWhatsappBotPhoneNumber(extractWhatsappPhoneFromJid(botId));
+          }
           logger.info('WhatsApp bot connected', { service: 'whatsapp' });
           emitServiceLogToGroups(
             `wa-open-${Date.now()}`,
@@ -156,6 +160,7 @@ export class WhatsappConnectionManager {
           if (loggedOut) {
             this.state = 'LOGGED_OUT';
             this.lastError = 'Sesi WhatsApp telah logout. Diperlukan Pairing Code baru oleh Owner/Admin.';
+            setWhatsappBotPhoneNumber(null);
             this.closeCurrentSocket();
             logger.warn('WhatsApp session logged out', { service: 'whatsapp' });
             emitServiceLogToGroups(

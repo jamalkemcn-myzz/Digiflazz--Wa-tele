@@ -49,6 +49,10 @@ import {
   deleteCouponSafely,
 } from '../../services/coupon.service';
 import {
+  getAdminReferralOverview,
+  updateReferralSettings,
+} from '../../services/referral.service';
+import {
   listRefunds,
   listRefundLedger,
   listBalanceAdjustmentRequests,
@@ -449,6 +453,45 @@ adminRouter.delete('/coupons/:id', requirePermission('coupons:write'), (req: Req
     res.json({ ok: true });
   } catch (err) {
     next(err);
+  }
+});
+
+// E2. REFERRALS
+adminRouter.get('/referrals', requirePermission('overview:read'), (req: Request, res: Response) => {
+  const data = getAdminReferralOverview({
+    page: Number(req.query.page) || 1,
+    limit: Number(req.query.limit) || 25,
+    status: typeof req.query.status === 'string' ? req.query.status : undefined,
+  });
+  res.json({ ok: true, data });
+});
+
+adminRouter.put('/referrals/settings', requirePermission('settings:write'), (req: Request, res: Response) => {
+  try {
+    const saved = updateReferralSettings(
+      {
+        enabled: typeof req.body?.enabled === 'boolean' ? req.body.enabled : undefined,
+        referrerBonus:
+          req.body?.referrerBonus !== undefined && req.body?.referrerBonus !== ''
+            ? Number(req.body.referrerBonus)
+            : undefined,
+        refereeBonus:
+          req.body?.refereeBonus !== undefined && req.body?.refereeBonus !== ''
+            ? Number(req.body.refereeBonus)
+            : undefined,
+        minTransactionAmount:
+          req.body?.minTransactionAmount !== undefined && req.body?.minTransactionAmount !== ''
+            ? Number(req.body.minTransactionAmount)
+            : undefined,
+      },
+      { id: req.admin!.username, role: req.admin!.role }
+    );
+    res.json({ ok: true, data: saved });
+  } catch (err) {
+    res.status(400).json({
+      ok: false,
+      error: err instanceof Error ? err.message : 'Gagal menyimpan pengaturan referral',
+    });
   }
 });
 

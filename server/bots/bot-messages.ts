@@ -1,6 +1,7 @@
 import type { AppConfig } from '../config/env';
 import { extractWhatsappPhoneFromJid } from '../domain/masking';
 import type { CustomerProfileSummary } from '../services/customer.service';
+import type { CustomerReferralSummary, ReferralClaimResult } from '../services/referral.service';
 
 export function resolveDisplayName(
   displayName?: string | null,
@@ -144,4 +145,89 @@ export function formatVoucherSuccessMessage(
     `• Berlaku s/d: ${formatRegistrationDate(coupon.expiresAt, timezone)}\n\n` +
     `Voucher akan otomatis terpasang saat Kakak memilih produk di *Daftar Produk*.`
   );
+}
+
+export function formatReferralMessage(
+  summary: CustomerReferralSummary,
+  platform: 'TELEGRAM' | 'WHATSAPP',
+  dryRun = false
+): string {
+  const { config: cfg } = summary;
+  const statusBadge = cfg.enabled ? 'AKTIF' : 'NONAKTIF SEMENTARA';
+
+  const linkLines: string[] = [];
+  if (platform === 'TELEGRAM') {
+    if (summary.telegramLink) {
+      linkLines.push(`• Link Telegram: ${summary.telegramLink}`);
+    } else {
+      linkLines.push(`• Link Telegram: (Username bot Telegram belum aktif)`);
+    }
+    if (summary.whatsappLink) {
+      linkLines.push(`• Link WhatsApp: ${summary.whatsappLink}`);
+    }
+  } else {
+    if (summary.whatsappLink) {
+      linkLines.push(`• Link WhatsApp: ${summary.whatsappLink}`);
+    } else {
+      linkLines.push(`• Link WhatsApp: (Nomor bot WhatsApp belum terhubung)`);
+    }
+    if (summary.telegramLink) {
+      linkLines.push(`• Link Telegram: ${summary.telegramLink}`);
+    }
+  }
+
+  const demoNotice = dryRun
+    ? `\n\n_[Mode Demo: pratinjau link referral, data tidak disimpan ke database]_`
+    : '';
+
+  return (
+    `🤝 *Program Referral & Bonus Otomatis* (${statusBadge})\n\n` +
+    `Bagikan link undangan pribadi Kakak di bawah ini. Teman yang mendaftar lewat link tersebut *tidak perlu mengetik kode manual* — cukup klik link lalu tekan *Start* / kirim pesan pembuka!\n\n` +
+    `🔗 *Link Undangan Pribadi Anda:*\n` +
+    `${linkLines.join('\n')}\n` +
+    `• Kode Unik Anda: \`${summary.code}\` (otomatis terpasang di link)\n\n` +
+    `🎁 *Skema Bonus Saldo Akun:*\n` +
+    `• Bonus Pengundang: *+Rp${cfg.referrerBonus.toLocaleString('id-ID')}* per teman sukses transaksi pertama\n` +
+    `• Bonus Teman Baru: *+Rp${cfg.refereeBonus.toLocaleString('id-ID')}* setelah transaksi pertama sukses\n` +
+    `• Syarat Minimal Transaksi Pertama: *Rp${cfg.minTransactionAmount.toLocaleString('id-ID')}*\n\n` +
+    `📊 *Statistik Referral Anda:*\n` +
+    `• Total Teman Bergabung: ${summary.totalInvited} orang\n` +
+    `• Sudah Berhasil (Cair): ${summary.qualifiedCount} orang\n` +
+    `• Menunggu Transaksi Pertama: ${summary.pendingCount} orang\n` +
+    `• Total Bonus Masuk Saldo: *Rp${summary.totalBonusEarned.toLocaleString('id-ID')}*` +
+    demoNotice
+  );
+}
+
+export function formatReferralClaimWelcomeNote(claim: ReferralClaimResult): string | null {
+  if (claim.claimed) {
+    const bonusText =
+      (claim.refereeBonus ?? 0) > 0
+        ? `bonus saldo sambutan *+Rp${(claim.refereeBonus ?? 0).toLocaleString('id-ID')}*`
+        : 'keuntungan program referral';
+    return (
+      `\n\n🎁 *Undangan Referral Tercatat Otomatis!*\n` +
+      `Anda diundang oleh *${claim.referrerDisplayId || 'teman Anda'}* (Kode: ${claim.code}).\n` +
+      `Selesaikan transaksi pertama minimal *Rp${(claim.minTransactionAmount ?? 0).toLocaleString('id-ID')}* hingga status *SUCCESS* untuk mendapatkan ${bonusText} langsung ke Saldo Akun!`
+    );
+  }
+
+  switch (claim.reason) {
+    case 'SELF_REFERRAL':
+      return `\n\nℹ️ _Catatan Referral: Link referral milik sendiri tidak dapat diklaim._`;
+    case 'NOT_NEW_CUSTOMER':
+      return `\n\nℹ️ _Catatan Referral: Bonus referral hanya berlaku untuk pengguna baru yang belum memiliki riwayat transaksi._`;
+    case 'ALREADY_REFERRED':
+      return `\n\nℹ️ _Catatan Referral: Akun Anda sudah terhubung dalam program referral sebelumnya._`;
+    case 'CIRCULAR_REFERRAL':
+      return `\n\nℹ️ _Catatan Referral: Tidak dapat saling mengklaim link referral secara berbalasan._`;
+    case 'CODE_NOT_FOUND':
+      return `\n\nℹ️ _Catatan Referral: Kode undangan pada tautan tidak ditemukan atau sudah tidak berlaku._`;
+    case 'DISABLED':
+      return `\n\nℹ️ _Catatan Referral: Program referral sedang dinonaktifkan sementara._`;
+    case 'DRY_RUN':
+      return `\n\n🎁 _[Mode Demo: simulasi klaim otomatis tautan referral ${claim.code}]_`;
+    default:
+      return null;
+  }
 }
