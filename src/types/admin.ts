@@ -186,8 +186,7 @@ export interface DigiflazzDepositChannel {
   code: string;
   label: string;
   fullLabel: string;
-  category: 'VA' | 'TRANSFER';
-  fee: number;
+  category: 'PERUSAHAAN' | 'PERORANGAN';
 }
 
 export interface DigiflazzDepositInfo {

@@ -7,22 +7,19 @@ import { getSetting } from '../services/settings.service';
 import { digiflazzService } from './digiflazz.service';
 
 export interface DigiflazzDepositChannel {
-  code: 'BCA' | 'MANDIRI' | 'BNI' | 'BRI' | 'CIMB' | 'Flip' | 'ShopeePay' | 'GoPay';
+  code: 'BCA' | 'MANDIRI' | 'BRI' | 'BNI' | 'Flip' | 'ShopeePay';
   label: string;
   fullLabel: string;
-  category: 'VA' | 'TRANSFER';
-  fee: number;
+  category: 'PERUSAHAAN' | 'PERORANGAN';
 }
 
 export const DIGIFLAZZ_DEPOSIT_CHANNELS: readonly DigiflazzDepositChannel[] = [
-  { code: 'BCA', label: 'VA BCA', fullLabel: 'Virtual Account - BCA', category: 'VA', fee: 3330 },
-  { code: 'MANDIRI', label: 'VA MANDIRI', fullLabel: 'Virtual Account - MANDIRI', category: 'VA', fee: 1332 },
-  { code: 'BNI', label: 'VA BNI', fullLabel: 'Virtual Account - BNI', category: 'VA', fee: 1332 },
-  { code: 'BRI', label: 'VA BRI', fullLabel: 'Virtual Account - BRI', category: 'VA', fee: 1332 },
-  { code: 'CIMB', label: 'VA CIMB Niaga', fullLabel: 'Virtual Account - CIMB Niaga', category: 'VA', fee: 1332 },
-  { code: 'Flip', label: 'Flip', fullLabel: 'Bank Transfer - Flip', category: 'TRANSFER', fee: 0 },
-  { code: 'ShopeePay', label: 'ShopeePay', fullLabel: 'Bank Transfer - ShopeePay', category: 'TRANSFER', fee: 0 },
-  { code: 'GoPay', label: 'GoPay', fullLabel: 'Bank Transfer - GoPay', category: 'TRANSFER', fee: 0 },
+  { code: 'BCA', label: 'BCA', fullLabel: 'BCA (Perusahaan)', category: 'PERUSAHAAN' },
+  { code: 'MANDIRI', label: 'MANDIRI', fullLabel: 'MANDIRI (Perusahaan)', category: 'PERUSAHAAN' },
+  { code: 'BRI', label: 'BRI', fullLabel: 'BRI (Perusahaan)', category: 'PERUSAHAAN' },
+  { code: 'BNI', label: 'BNI', fullLabel: 'BNI (Perusahaan)', category: 'PERUSAHAAN' },
+  { code: 'Flip', label: 'Flip', fullLabel: 'Flip (Perorangan)', category: 'PERORANGAN' },
+  { code: 'ShopeePay', label: 'ShopeePay', fullLabel: 'ShopeePay (Perorangan)', category: 'PERORANGAN' },
 ] as const;
 
 export type DigiflazzDepositBank = DigiflazzDepositChannel['code'];
@@ -50,9 +47,12 @@ export interface DigiflazzDepositRow {
 }
 
 export function normalizeDigiflazzDepositBank(raw: string): DigiflazzDepositBank | null {
-  const clean = raw.trim().toLowerCase().replace(/^virtual account\s*-\s*/i, '').replace(/^bank transfer\s*-\s*/i, '').replace(/^va[\s_-]+/i, '');
+  const clean = raw
+    .trim()
+    .toLowerCase()
+    .replace(/\s*\((perusahaan|perorangan)\)\s*$/i, '')
+    .replace(/^bank transfer\s*-\s*/i, '');
   if (!clean) return null;
-  if (clean === 'cimb niaga' || clean === 'cimbniaga') return 'CIMB';
   for (const ch of DIGIFLAZZ_DEPOSIT_CHANNELS) {
     if (ch.code.toLowerCase() === clean) return ch.code;
   }

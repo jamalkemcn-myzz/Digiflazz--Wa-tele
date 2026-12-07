@@ -4670,10 +4670,12 @@ test('Admin Top Up Saldo H2H Digiflazz on Web Dashboard & Telegram Bot (Digiflaz
   assert.equal(hasPermission('ADMIN', [], 'digiflazz:deposit'), true);
   assert.equal(hasPermission('OPERATOR', [], 'digiflazz:deposit'), false);
 
-  // Channel label normalization matches Digiflazz Member Panel naming
-  assert.equal(normalizeDigiflazzDepositBank('Virtual Account - BCA'), 'BCA');
-  assert.equal(normalizeDigiflazzDepositBank('CIMB Niaga'), 'CIMB');
-  assert.equal(normalizeDigiflazzDepositBank('Bank Transfer - GoPay'), 'GoPay');
+  // Channel label normalization matches Digiflazz API docs naming (6 official banks only)
+  assert.equal(normalizeDigiflazzDepositBank('BCA (Perusahaan)'), 'BCA');
+  assert.equal(normalizeDigiflazzDepositBank('Flip (Perorangan)'), 'Flip');
+  assert.equal(normalizeDigiflazzDepositBank('ShopeePay'), 'ShopeePay');
+  assert.equal(normalizeDigiflazzDepositBank('CIMB'), null);
+  assert.equal(normalizeDigiflazzDepositBank('GoPay'), null);
 
   // Customer menu must remain free of deposit/top-up buttons; Admin menu exposes Top Up Digiflazz
   for (const btn of TG_MAIN_MENU_BUTTONS.flat()) {
@@ -4713,8 +4715,7 @@ test('Admin Top Up Saldo H2H Digiflazz on Web Dashboard & Telegram Bot (Digiflaz
             data: {
               rc: '00',
               bank,
-              payment_method:
-                bank === 'Flip' || bank === 'ShopeePay' || bank === 'GoPay' ? 'Bank Transfer' : 'Virtual Account',
+              payment_method: bank === 'Flip' || bank === 'ShopeePay' ? 'E-Wallet' : 'Bank Transfer',
               account_no: bank === 'BCA' ? '5410889900' : '14400998877',
               notes: `DEPO-${bank.toUpperCase()}-771`,
               amount: reqAmt + 412,
@@ -4743,13 +4744,15 @@ test('Admin Top Up Saldo H2H Digiflazz on Web Dashboard & Telegram Bot (Digiflaz
     });
     assert.equal(unauthRes.status, 401);
 
-    // 2. Validation failures -> 400
-    const badBankRes = await fetch(`${base}/api/admin/digiflazz/deposit`, {
-      method: 'POST',
-      headers: { Authorization: `Basic ${goodCreds}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ bank: 'BANK_TIDAK_ADA', amount: 500000 }),
-    });
-    assert.equal(badBankRes.status, 400);
+    // 2. Validation failures -> 400 (including banks outside official API docs)
+    for (const unsupported of ['BANK_TIDAK_ADA', 'CIMB', 'GoPay']) {
+      const badBankRes = await fetch(`${base}/api/admin/digiflazz/deposit`, {
+        method: 'POST',
+        headers: { Authorization: `Basic ${goodCreds}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ bank: unsupported, amount: 500000 }),
+      });
+      assert.equal(badBankRes.status, 400);
+    }
 
     const lowAmtRes = await fetch(`${base}/api/admin/digiflazz/deposit`, {
       method: 'POST',
@@ -4762,7 +4765,7 @@ test('Admin Top Up Saldo H2H Digiflazz on Web Dashboard & Telegram Bot (Digiflaz
     const autoOwnerRes = await fetch(`${base}/api/admin/digiflazz/deposit`, {
       method: 'POST',
       headers: { Authorization: `Basic ${goodCreds}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ bank: 'GoPay', amount: 250000 }),
+      body: JSON.stringify({ bank: 'Flip', amount: 250000 }),
     });
     assert.equal(autoOwnerRes.status, 201);
     const autoOwnerJson = (await autoOwnerRes.json()) as {
@@ -4770,9 +4773,9 @@ test('Admin Top Up Saldo H2H Digiflazz on Web Dashboard & Telegram Bot (Digiflaz
       data: { bank: string; owner_name: string; transfer_amount: number; notes: string };
     };
     assert.equal(autoOwnerJson.ok, true);
-    assert.equal(autoOwnerJson.data.bank, 'GoPay');
+    assert.equal(autoOwnerJson.data.bank, 'Flip');
     assert.equal(autoOwnerJson.data.transfer_amount, 250412);
-    assert.equal(autoOwnerJson.data.notes, 'DEPO-GOPAY-771');
+    assert.equal(autoOwnerJson.data.notes, 'DEPO-FLIP-771');
     assert.ok(autoOwnerJson.data.owner_name.length >= 2);
     assert.equal(getSavedDepositOwnerName(), null);
 
@@ -4810,7 +4813,7 @@ test('Admin Top Up Saldo H2H Digiflazz on Web Dashboard & Telegram Bot (Digiflaz
     // Verify Digiflazz /deposit signature MD5(username + apiKey + "deposit") & Bank/owner_name fields
     const depositCalls = capturedPayloads.filter((p) => p.url.endsWith('/deposit'));
     assert.equal(depositCalls.length, 2);
-    assert.equal(depositCalls[0].body.Bank, 'GoPay');
+    assert.equal(depositCalls[0].body.Bank, 'Flip');
     assert.ok(String(depositCalls[0].body.owner_name || '').length >= 2);
     const bcaDepositCall = depositCalls[1];
     assert.equal(bcaDepositCall.body.username, 'digiuser_test');
@@ -4822,7 +4825,7 @@ test('Admin Top Up Saldo H2H Digiflazz on Web Dashboard & Telegram Bot (Digiflaz
       crypto.createHash('md5').update('digiuser_testdigikey_secret_testdeposit').digest('hex')
     );
 
-    // Verify GET /api/admin/digiflazz/deposit returns all 8 channels, defaultOwnerName & tickets
+    // Verify GET /api/admin/digiflazz/deposit returns the 6 official channels, defaultOwnerName & tickets
     const listRes = await fetch(`${base}/api/admin/digiflazz/deposit`, {
       headers: { Authorization: `Basic ${goodCreds}` },
     });
@@ -4832,17 +4835,17 @@ test('Admin Top Up Saldo H2H Digiflazz on Web Dashboard & Telegram Bot (Digiflaz
       data: {
         configured: boolean;
         supportedBanks: string[];
-        channels: Array<{ code: string; label: string; category: string; fee: number }>;
+        channels: Array<{ code: string; label: string; category: string }>;
         savedOwnerName: string;
         defaultOwnerName: string;
         tickets: Array<{ ticket_id: string }>;
       };
     };
     assert.equal(listJson.data.configured, true);
-    assert.equal(listJson.data.channels.length, 8);
-    assert.equal(listJson.data.supportedBanks.length, 8);
-    assert.ok(listJson.data.channels.some((c) => c.code === 'CIMB' && c.fee === 1332));
-    assert.ok(listJson.data.channels.some((c) => c.code === 'GoPay' && c.fee === 0));
+    assert.equal(listJson.data.channels.length, 6);
+    assert.deepEqual(listJson.data.supportedBanks, ['BCA', 'MANDIRI', 'BRI', 'BNI', 'Flip', 'ShopeePay']);
+    assert.ok(listJson.data.channels.some((c) => c.code === 'BCA' && c.category === 'PERUSAHAAN'));
+    assert.ok(listJson.data.channels.some((c) => c.code === 'ShopeePay' && c.category === 'PERORANGAN'));
     assert.equal(listJson.data.savedOwnerName, 'Budi Santoso');
     assert.equal(listJson.data.defaultOwnerName, 'Budi Santoso');
     assert.ok(listJson.data.tickets.some((t) => t.ticket_id === createJson.data.ticket_id));
@@ -4860,7 +4863,7 @@ test('Admin Top Up Saldo H2H Digiflazz on Web Dashboard & Telegram Bot (Digiflaz
     );
     assert.match(opReplies[0], /digiflazz:deposit/i);
 
-    // 5. Telegram ADMIN slash command `/topup_digiflazz GoPay 250000` (2 args only) executes directly
+    // 5. Telegram ADMIN slash command `/topup_digiflazz ShopeePay 250000` (2 args only) executes directly
     const adminSlashReplies: string[] = [];
     await dispatchTelegramCommand(
       {
@@ -4868,11 +4871,11 @@ test('Admin Top Up Saldo H2H Digiflazz on Web Dashboard & Telegram Bot (Digiflaz
           adminSlashReplies.push(text);
         },
       },
-      { userId: staffTgId, username: '@admin_digi', text: '/topup_digiflazz GoPay 250000' }
+      { userId: staffTgId, username: '@admin_digi', text: '/topup_digiflazz ShopeePay 250000' }
     );
     assert.match(adminSlashReplies[0], /Tiket Deposit H2H Digiflazz Berhasil Dibuat/i);
     assert.match(adminSlashReplies[0], /Rp250\.412/);
-    assert.match(adminSlashReplies[0], /DEPO-GOPAY-771/);
+    assert.match(adminSlashReplies[0], /DEPO-SHOPEEPAY-771/);
 
     // 6. Telegram OWNER interactive 2-step button flow (Menu -> BRI -> Preset Rp1.000.000 directly creates ticket)
     const tgReplies: Array<{ text: string; buttons?: Array<Array<{ text: string; callbackData?: string }>> }> = [];
@@ -4889,8 +4892,11 @@ test('Admin Top Up Saldo H2H Digiflazz on Web Dashboard & Telegram Bot (Digiflaz
     assert.match(menuReply.text, /Top Up Saldo H2H Digiflazz/i);
     assert.match(menuReply.text, /Rp1\.750\.000/);
     const flatMenuBtns = (menuReply.buttons || []).flat();
-    assert.ok(flatMenuBtns.some((b) => b.callbackData === 'ADMIN_DIGI_BANK_CIMB'));
-    assert.ok(flatMenuBtns.some((b) => b.callbackData === 'ADMIN_DIGI_BANK_GoPay'));
+    assert.ok(flatMenuBtns.some((b) => b.callbackData === 'ADMIN_DIGI_BANK_BCA'));
+    assert.ok(flatMenuBtns.some((b) => b.callbackData === 'ADMIN_DIGI_BANK_Flip'));
+    assert.ok(flatMenuBtns.some((b) => b.callbackData === 'ADMIN_DIGI_BANK_ShopeePay'));
+    assert.ok(!flatMenuBtns.some((b) => b.callbackData === 'ADMIN_DIGI_BANK_CIMB'));
+    assert.ok(!flatMenuBtns.some((b) => b.callbackData === 'ADMIN_DIGI_BANK_GoPay'));
     assert.ok(flatMenuBtns.some((b) => b.callbackData === 'ADMIN_DIGI_SET_OWNER'));
 
     await dispatchTelegramCallback(
@@ -4903,7 +4909,7 @@ test('Admin Top Up Saldo H2H Digiflazz on Web Dashboard & Telegram Bot (Digiflaz
       { data: 'ADMIN_DIGI_BANK_BRI', userId: ownerTgId, username: '@owner_digi' }
     );
     assert.match(tgReplies.at(-1)!.text, /Pilih Nominal Deposit Digiflazz/i);
-    assert.match(tgReplies.at(-1)!.text, /Virtual Account - BRI/i);
+    assert.match(tgReplies.at(-1)!.text, /BRI \(Perusahaan\)/i);
 
     await dispatchTelegramCallback(
       {
@@ -4945,7 +4951,7 @@ test('Admin Top Up Saldo H2H Digiflazz on Web Dashboard & Telegram Bot (Digiflaz
     const allTickets = listDigiflazzDepositTickets(10);
     assert.ok(allTickets.length >= 4);
     assert.ok(allTickets.some((t) => t.bank === 'BRI' && t.source_platform === 'TELEGRAM'));
-    assert.ok(allTickets.some((t) => t.bank === 'GoPay' && t.source_platform === 'DASHBOARD'));
+    assert.ok(allTickets.some((t) => t.bank === 'Flip' && t.source_platform === 'DASHBOARD'));
   } finally {
     globalThis.fetch = prevFetch;
     Object.assign(config.digiflazz, prevDigiflazz);

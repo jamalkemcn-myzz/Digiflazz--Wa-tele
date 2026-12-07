@@ -338,10 +338,7 @@ function parseDigiflazzDepositAmount(raw: string): number {
 }
 
 function formatChannelButtonLabel(ch: (typeof DIGIFLAZZ_DEPOSIT_CHANNELS)[number]): string {
-  if (ch.fee > 0) {
-    return `🏦 ${ch.label} (+Rp${ch.fee.toLocaleString('id-ID')})`;
-  }
-  return `🆓 ${ch.label} (Rp0)`;
+  return ch.category === 'PERUSAHAAN' ? `🏦 ${ch.label} (Perusahaan)` : `💸 ${ch.label} (Perorangan)`;
 }
 
 async function sendDigiflazzTopUpMenu(
@@ -396,9 +393,9 @@ async function sendDigiflazzTopUpMenu(
   await transport.reply(
     `➕ *Top Up Saldo H2H Digiflazz*\n\n` +
       balanceNote +
-      `• Nama Pengirim Default: *${effectiveOwner}*\n\n` +
-      `Pilih Metode Pembayaran tujuan (Virtual Account atau Transfer Bank Rp0), atau kirim perintah cepat:\n` +
-      `\`/topup_digiflazz <METODE> <NOMINAL>\`\n` +
+      `• Nama Pengirim (owner_name): *${effectiveOwner}*\n\n` +
+      `Pilih Bank tujuan sesuai API Digiflazz (Perusahaan: BCA/MANDIRI/BRI/BNI · Perorangan: Flip/ShopeePay), atau kirim perintah cepat:\n` +
+      `\`/topup_digiflazz <BANK> <NOMINAL>\`\n` +
       `Contoh: \`/topup_digiflazz Flip 250000\` atau \`/topup_digiflazz BCA 500000\``,
     bankRows
   );
@@ -445,8 +442,8 @@ async function promptDigiflazzDepositAmount(
 
   await transport.reply(
     `🏦 *Pilih Nominal Deposit Digiflazz*\n\n` +
-      `• Metode: *${meta.fullLabel}*\n` +
-      `• Biaya Tambahan: *${meta.fee > 0 ? `Rp${meta.fee.toLocaleString('id-ID')}` : 'Gratis (Rp0)'}*\n\n` +
+      `• Bank Tujuan: *${meta.fullLabel}*\n` +
+      `• Pengirim (owner_name): *${resolveEffectiveDepositOwnerName()}*\n\n` +
       `Tap tombol nominal di bawah untuk langsung membuat tiket, atau ketik nominal manual (contoh: \`250000\`):`,
     presetRows
   );
@@ -518,7 +515,7 @@ async function executeDigiflazzDeposit(
   const effectiveOwner = resolveEffectiveDepositOwnerName(params.ownerName);
 
   if (dryRun) {
-    const demoUnique = meta.fee > 0 ? meta.fee : 321;
+    const demoUnique = 321;
     const demoTotal = cleanAmount + demoUnique;
     await transport.reply(
       `🎫 *[Mode Demo] Tiket Deposit H2H Digiflazz*\n\n` +
@@ -566,8 +563,8 @@ async function executeDigiflazzDeposit(
   await transport.reply(
     `✅ *Tiket Deposit H2H Digiflazz Berhasil Dibuat!*\n\n` +
       `• ID Tiket Internal: *${t.ticket_id}*\n` +
-      `• Metode: *${meta.fullLabel}* (${t.payment_method || (meta.category === 'VA' ? 'Virtual Account' : 'Bank Transfer')})\n` +
-      `• No. Rekening / VA Tujuan: \`${t.account_no || '-'}\`\n` +
+      `• Bank / Metode: *${meta.fullLabel}* (${t.payment_method || 'Bank Transfer'})\n` +
+      `• No. Rekening Tujuan: \`${t.account_no || '-'}\`\n` +
       `• Nominal Request: Rp${t.requested_amount.toLocaleString('id-ID')}\n` +
       `• *NOMINAL TRANSFER TEPAT*: *Rp${t.transfer_amount.toLocaleString('id-ID')}*\n` +
       `• *BERITA TRANSFER WAJIB*: \`${t.notes || '-'}\`\n\n` +

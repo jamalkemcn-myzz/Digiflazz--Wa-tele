@@ -18,14 +18,12 @@ import type {
 
 const DEPOSIT_PRESETS = [100_000, 200_000, 300_000, 500_000, 1_000_000, 2_000_000];
 const DEFAULT_CHANNELS: DigiflazzDepositChannel[] = [
-  { code: 'BCA', label: 'VA BCA', fullLabel: 'Virtual Account - BCA', category: 'VA', fee: 3330 },
-  { code: 'MANDIRI', label: 'VA MANDIRI', fullLabel: 'Virtual Account - MANDIRI', category: 'VA', fee: 1332 },
-  { code: 'BNI', label: 'VA BNI', fullLabel: 'Virtual Account - BNI', category: 'VA', fee: 1332 },
-  { code: 'BRI', label: 'VA BRI', fullLabel: 'Virtual Account - BRI', category: 'VA', fee: 1332 },
-  { code: 'CIMB', label: 'VA CIMB Niaga', fullLabel: 'Virtual Account - CIMB Niaga', category: 'VA', fee: 1332 },
-  { code: 'Flip', label: 'Flip', fullLabel: 'Bank Transfer - Flip', category: 'TRANSFER', fee: 0 },
-  { code: 'ShopeePay', label: 'ShopeePay', fullLabel: 'Bank Transfer - ShopeePay', category: 'TRANSFER', fee: 0 },
-  { code: 'GoPay', label: 'GoPay', fullLabel: 'Bank Transfer - GoPay', category: 'TRANSFER', fee: 0 },
+  { code: 'BCA', label: 'BCA', fullLabel: 'BCA (Perusahaan)', category: 'PERUSAHAAN' },
+  { code: 'MANDIRI', label: 'MANDIRI', fullLabel: 'MANDIRI (Perusahaan)', category: 'PERUSAHAAN' },
+  { code: 'BRI', label: 'BRI', fullLabel: 'BRI (Perusahaan)', category: 'PERUSAHAAN' },
+  { code: 'BNI', label: 'BNI', fullLabel: 'BNI (Perusahaan)', category: 'PERUSAHAAN' },
+  { code: 'Flip', label: 'Flip', fullLabel: 'Flip (Perorangan)', category: 'PERORANGAN' },
+  { code: 'ShopeePay', label: 'ShopeePay', fullLabel: 'ShopeePay (Perorangan)', category: 'PERORANGAN' },
 ];
 
 function formatRp(n: number): string {
@@ -177,7 +175,7 @@ export function TopUpDigiflazzPage({ permissions }: { permissions: string[] }) {
         <div>
           <h2 className="text-xl font-bold text-slate-100">Top Up Saldo H2H Digiflazz</h2>
           <p className="text-sm text-slate-400">
-            Buat tiket deposit saldo ke platform supplier H2H Digiflazz melalui Virtual Account maupun Transfer Bank bebas admin.
+            Buat tiket deposit saldo H2H ke platform Digiflazz sesuai API resmi (Perusahaan: BCA, MANDIRI, BRI, BNI · Perorangan: Flip, ShopeePay).
           </p>
         </div>
         <button
@@ -250,7 +248,7 @@ export function TopUpDigiflazzPage({ permissions }: { permissions: string[] }) {
             <form onSubmit={handleSubmit} className="space-y-4">
               <div>
                 <label className="block text-xs font-medium text-slate-400 mb-2">
-                  Metode Pembayaran Digiflazz
+                  Bank Tujuan Deposit (API Digiflazz)
                 </label>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   {channels.map((ch) => {
@@ -266,17 +264,17 @@ export function TopUpDigiflazzPage({ permissions }: { permissions: string[] }) {
                             : 'bg-[#0d1422] border-[#28354e] text-slate-200 hover:bg-[#19243b]'
                         }`}
                       >
-                        <span className="text-xs font-semibold truncate">{ch.fullLabel}</span>
+                        <span className="text-xs font-semibold truncate">{ch.label}</span>
                         <span
                           className={`text-[11px] font-mono shrink-0 ${
                             selected
                               ? 'text-blue-100'
-                              : ch.fee === 0
+                              : ch.category === 'PERORANGAN'
                               ? 'text-emerald-400'
                               : 'text-slate-400'
                           }`}
                         >
-                          {ch.fee === 0 ? 'Rp 0' : `+${formatRp(ch.fee)}`}
+                          {ch.category === 'PERORANGAN' ? 'Perorangan' : 'Perusahaan'}
                         </span>
                       </button>
                     );
@@ -328,7 +326,7 @@ export function TopUpDigiflazzPage({ permissions }: { permissions: string[] }) {
 
               <div>
                 <label htmlFor="digi-owner" className="block text-xs font-medium text-slate-400 mb-1.5">
-                  Nama Pemilik Rekening Pengirim (Opsional)
+                  Nama Pemilik Rekening Pengirim (owner_name)
                 </label>
                 <input
                   id="digi-owner"
@@ -340,7 +338,7 @@ export function TopUpDigiflazzPage({ permissions }: { permissions: string[] }) {
                   className="w-full px-3 py-2 text-sm bg-[#0d1422] border border-[#28354e] text-slate-100 placeholder:text-slate-500 rounded-lg"
                 />
                 <p className="text-[11px] text-slate-500 mt-1">
-                  Opsional: boleh dikosongkan untuk memakai nama default otomatis ({depositInfo?.defaultOwnerName || 'Admin PPOB'}).
+                  Sesuai API Digiflazz (wajib dikirim ke server). Jika dikosongkan, sistem otomatis memakai nama default ({depositInfo?.defaultOwnerName || 'Admin PPOB'}).
                 </p>
               </div>
 
