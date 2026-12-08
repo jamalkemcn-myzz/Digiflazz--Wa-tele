@@ -53,7 +53,12 @@ import {
 } from '../services/admin.service';
 import { getConfirmationDescription, isMaintenanceMode, setMaintenanceMode } from '../services/settings.service';
 import { centralScheduler } from '../workers/scheduler';
-import { formatSerialNumberLines } from '../services/notification.service';
+import {
+  formatAdminServiceStatusReport,
+  formatAdminTransactionDetailReport,
+  formatAdminTransactionSummaryReport,
+  formatSerialNumberLines,
+} from '../services/notification.service';
 import {
   acquireOrderExecutionLock,
   clearBotSession,
@@ -1470,16 +1475,8 @@ export async function handleWhatsappCommand(
         page,
         limit: 5,
       });
-      const lines = report.items.map(
-        (i) =>
-          `• ${i.transaction_id} | ${i.product_name_snapshot} | Rp${i.payment_amount.toLocaleString('id-ID')} | ${i.transaction_status}`
-      );
       await sock.sendMessage(jid, {
-        text:
-          `*Ringkasan Transaksi (Hal ${report.page}/${report.totalPages})*\n` +
-          `Total: ${report.summary.totalCount} | Sukses: ${report.summary.successCount} | Pending: ${report.summary.pendingCount} | Gagal: ${report.summary.failedCount} | Expired: ${report.summary.expiredCount}\n` +
-          `Total Nominal: Rp${report.summary.totalAmount.toLocaleString('id-ID')}\n\n` +
-          (lines.length > 0 ? lines.join('\n') : 'Belum ada transaksi.'),
+        text: formatAdminTransactionSummaryReport(report),
         quickReplies: adminMenuButtons,
       });
       return;
@@ -1502,16 +1499,7 @@ export async function handleWhatsappCommand(
       }
       const t = detail.transaction;
       await sock.sendMessage(jid, {
-        text:
-          `*Detail Transaksi ${t.transaction_id}*\n` +
-          `Pelanggan: ${t.customer_display_id}\n` +
-          `Produk: ${t.product_name_snapshot} (${t.product_sku_snapshot})\n` +
-          `Tujuan: ${t.destination}\n` +
-          `Nominal: Rp${t.payment_amount.toLocaleString('id-ID')} (unik: ${t.unique_code})\n` +
-          `Status: ${t.transaction_status}\n` +
-          `Pembayaran: ${t.payment_status} | Supplier: ${t.supplier_status}\n` +
-          `Ref Gateway: ${t.gateway_reference || '-'}\n` +
-          `Ref Supplier: ${t.supplier_reference || '-'}`,
+        text: formatAdminTransactionDetailReport(t),
         quickReplies: adminMenuButtons,
       });
       return;
@@ -1524,12 +1512,12 @@ export async function handleWhatsappCommand(
       }
       const sched = centralScheduler.getStatus();
       await sock.sendMessage(jid, {
-        text:
-          `*Status Layanan*\n` +
-          `Maintenance Mode: ${isMaintenanceMode() ? 'AKTIF' : 'NONAKTIF'}\n` +
-          `Scheduler: ${sched.running ? 'RUNNING' : 'STOPPED'}\n` +
-          `Last Payment Poll: ${sched.lastPaymentPollAt || '-'}\n` +
-          `Last Supplier Poll: ${sched.lastSupplierPollAt || '-'}`,
+        text: formatAdminServiceStatusReport({
+          maintenanceMode: isMaintenanceMode(),
+          running: sched.running,
+          lastPaymentPollAt: sched.lastPaymentPollAt,
+          lastSupplierPollAt: sched.lastSupplierPollAt,
+        }),
         quickReplies: adminMenuButtons,
       });
       return;

@@ -108,10 +108,60 @@ export function enqueueNotification(params: {
   }
 }
 
+function resolveTransactionLogBadge(status: string): string {
+  const s = (status || '').trim().toUpperCase();
+  if (s === 'SUCCESS') return '✅';
+  if (s === 'PAID_PROCESSING' || s === 'PAID') return '💳';
+  if (s === 'SUPPLIER_PENDING' || s === 'SUPPLIER_PROCESSING' || s === 'PENDING_PAYMENT' || s === 'PAYMENT_PROCESSING') {
+    return '⏳';
+  }
+  if (s === 'EXPIRED') return '⌛';
+  if (s === 'CANCELLED') return '🚫';
+  if (s === 'REFUNDED') return '↩️';
+  if (s === 'FAILED') return '❌';
+  if (s === 'UNKNOWN') return '⚠️';
+  return '📌';
+}
+
+export function formatServiceLogMessage(params: {
+  title: string;
+  safeSummary: string;
+  timestamp?: string;
+}): string {
+  const timestamp = formatGroupLogTimestamp(params.timestamp);
+  const pipeParts = params.safeSummary
+    .split(/\s*\|\s*/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+
+  const lines: string[] = [
+    '🛠️ LOG LAYANAN SISTEM',
+    '╭───────────────────────',
+    '│ DETAIL EVENT',
+    '├───────────────────────',
+    `┣ Event  : ${params.title}`,
+  ];
+
+  if (pipeParts.length >= 2) {
+    lines.push(`╰ Waktu  : ${timestamp}`);
+    lines.push('');
+    lines.push('📋 RINCIAN');
+    lines.push('╭───────────────────────');
+    for (const part of pipeParts) {
+      lines.push(`│ • ${part}`);
+    }
+    lines.push('╰───────────────────────');
+  } else {
+    lines.push(`┣ Detail : ${params.safeSummary}`);
+    lines.push(`╰ Waktu  : ${timestamp}`);
+  }
+
+  return lines.join('\n');
+}
+
 // 1. Log event layanan admin
 export function emitServiceLogToGroups(eventKey: string, title: string, safeSummary: string): void {
-  const timestamp = formatGroupLogTimestamp();
-  const text = `[SERVICE LOG]\nWaktu: ${timestamp}\nEvent: ${title}\nDetail: ${safeSummary}`;
+  const text = formatServiceLogMessage({ title, safeSummary });
 
   if (config.whatsapp.enabled && config.whatsapp.serviceLogGroup) {
     enqueueNotification({
@@ -134,6 +184,59 @@ export function emitServiceLogToGroups(eventKey: string, title: string, safeSumm
   }
 }
 
+export function formatTransactionLogMessage(params: {
+  transactionId: string;
+  customerCode?: string;
+  customerDisplayId?: string;
+  productName: string;
+  destination?: string;
+  platform?: string;
+  amount: number;
+  status: string;
+  note: string;
+  sn?: string | null;
+  timestamp?: string;
+}): string {
+  const timestamp = formatGroupLogTimestamp(params.timestamp);
+  const customerLabel = params.customerDisplayId || params.customerCode || '-';
+  const badge = resolveTransactionLogBadge(params.status);
+  const snLines = params.sn ? formatSerialNumberLines(params.sn) : [];
+  const hasInlineSimpleSn = snLines.length === 1 && snLines[0].length <= 60;
+  const hasDetailSnBox = snLines.length >= 2 || (snLines.length === 1 && snLines[0].length > 60);
+
+  const lines = [
+    `${badge} LOG TRANSAKSI ADMIN`,
+    '╭───────────────────────',
+    '│ RINGKASAN ORDER',
+    '├───────────────────────',
+    `┣ Order ID  : ${params.transactionId}`,
+    `┣ Pelanggan : ${customerLabel}${params.platform ? ` (${params.platform})` : ''}`,
+    `┣ Produk    : ${params.productName}`,
+    ...(params.destination ? [`┣ Tujuan    : ${params.destination}`] : []),
+    `┣ Nominal   : Rp ${params.amount.toLocaleString('id-ID')}`,
+    `┣ Status    : ${params.status}`,
+    ...(hasInlineSimpleSn ? [`┣ SN/Token  : ${snLines[0]}`] : []),
+    `┣ Catatan   : ${params.note}`,
+    `╰ Waktu     : ${timestamp}`,
+  ];
+
+  if (hasDetailSnBox) {
+    lines.push('');
+    lines.push('📋 KETERANGAN / SN PRODUK');
+    lines.push('╭───────────────────────');
+    for (const snLine of snLines) {
+      if (snLine.startsWith('  ')) {
+        lines.push(`│ ${snLine}`);
+      } else {
+        lines.push(`│ • ${snLine}`);
+      }
+    }
+    lines.push('╰───────────────────────');
+  }
+
+  return lines.join('\n');
+}
+
 // 2. Log all transaksi admin
 export function emitTransactionLogToGroups(params: {
   eventKey: string;
@@ -146,19 +249,9 @@ export function emitTransactionLogToGroups(params: {
   amount: number;
   status: string;
   note: string;
+  sn?: string | null;
 }): void {
-  const timestamp = formatGroupLogTimestamp();
-  const customerLabel = params.customerDisplayId || params.customerCode || '-';
-  const text =
-    `[ALL TRANSAKSI ADMIN]\n` +
-    `Waktu: ${timestamp}\n` +
-    `ID: ${params.transactionId}\n` +
-    `Pelanggan: ${customerLabel}${params.platform ? ` (${params.platform})` : ''}\n` +
-    `Produk: ${params.productName}\n` +
-    (params.destination ? `Tujuan: ${params.destination}\n` : '') +
-    `Nominal: Rp ${params.amount.toLocaleString('id-ID')}\n` +
-    `Status: ${params.status}\n` +
-    `Keterangan: ${params.note}`;
+  const text = formatTransactionLogMessage(params);
 
   if (config.whatsapp.enabled && config.whatsapp.transactionLogGroup) {
     enqueueNotification({
@@ -206,8 +299,7 @@ export interface SuccessGroupLogParams {
   completedAt?: string;
 }
 
-// 3. Log transaksi sukses admin (FULL TANPA SENSOR, khusus grup admin)
-export function emitSuccessAdminLogToGroups(params: SuccessGroupLogParams): void {
+export function formatSuccessAdminLogMessage(params: SuccessGroupLogParams): string {
   const timestamp = formatGroupLogTimestamp(params.completedAt);
   const serviceLabel =
     params.categoryName && params.brand && params.categoryName.toLowerCase() !== params.brand.toLowerCase()
@@ -228,22 +320,60 @@ export function emitSuccessAdminLogToGroups(params: SuccessGroupLogParams): void
     buyerIdentityParts.push(`ID:${params.platformUserId}`);
   }
 
-  const text =
-    `✅ [LOG TRANSAKSI SUKSES ADMIN]\n` +
-    `Waktu: ${timestamp}\n` +
-    `Order ID: ${params.transactionId}\n` +
-    `Platform: ${params.platform}\n` +
-    `Pembeli: ${buyerIdentityParts.join(' | ') || '-'}\n` +
-    `Layanan: ${serviceLabel}\n` +
-    `Produk: ${params.productName} (${params.productSku})\n` +
-    `Tujuan: ${params.destination}\n` +
-    `SN / Token: ${params.sn || '-'}\n` +
-    `Modal Supplier: Rp ${params.supplierPrice.toLocaleString('id-ID')}\n` +
-    `Diskon: Rp ${params.discount.toLocaleString('id-ID')} | Kode Unik: ${params.uniqueCode}\n` +
-    `Total Bayar: Rp ${params.paymentAmount.toLocaleString('id-ID')}\n` +
-    `Margin: Rp ${params.margin.toLocaleString('id-ID')}\n` +
-    `Ref Supplier: ${params.supplierReference || '-'}\n` +
-    `Ref Gateway: ${params.gatewayReference || '-'}`;
+  const snLines = params.sn ? formatSerialNumberLines(params.sn) : [];
+  const hasInlineSimpleSn = snLines.length === 1 && snLines[0].length <= 60;
+  const hasDetailSnBox = snLines.length >= 2 || (snLines.length === 1 && snLines[0].length > 60);
+
+  const lines: string[] = [
+    '✅ LOG TRANSAKSI SUKSES ADMIN',
+    '╭───────────────────────',
+    '│ DETAIL PESANAN',
+    '├───────────────────────',
+    `┣ Order ID  : ${params.transactionId}`,
+    `┣ Platform  : ${params.platform}`,
+    `┣ Pembeli   : ${buyerIdentityParts.join(' | ') || '-'}`,
+    `┣ Layanan   : ${serviceLabel}`,
+    `┣ Produk    : ${params.productName} (${params.productSku})`,
+    `┣ Tujuan    : ${params.destination}`,
+    ...(hasInlineSimpleSn
+      ? [`┣ SN/Token  : ${snLines[0]}`]
+      : !params.sn
+        ? ['┣ SN/Token  : -']
+        : []),
+    `╰ Waktu     : ${timestamp}`,
+  ];
+
+  if (hasDetailSnBox) {
+    lines.push('');
+    lines.push('📋 KETERANGAN / SN PRODUK');
+    lines.push('╭───────────────────────');
+    for (const snLine of snLines) {
+      if (snLine.startsWith('  ')) {
+        lines.push(`│ ${snLine}`);
+      } else {
+        lines.push(`│ • ${snLine}`);
+      }
+    }
+    lines.push('╰───────────────────────');
+  }
+
+  lines.push('');
+  lines.push('💰 RINCIAN KEUANGAN & REF');
+  lines.push('╭───────────────────────');
+  lines.push(`┣ Modal     : Rp ${params.supplierPrice.toLocaleString('id-ID')}`);
+  lines.push(`┣ Diskon    : Rp ${params.discount.toLocaleString('id-ID')}`);
+  lines.push(`┣ Kode Unik : ${params.uniqueCode}`);
+  lines.push(`┣ Total     : Rp ${params.paymentAmount.toLocaleString('id-ID')}`);
+  lines.push(`┣ Margin    : Rp ${params.margin.toLocaleString('id-ID')}`);
+  lines.push(`┣ Ref Supp  : ${params.supplierReference || '-'}`);
+  lines.push(`╰ Ref Pay   : ${params.gatewayReference || '-'}`);
+
+  return lines.join('\n');
+}
+
+// 3. Log transaksi sukses admin (FULL TANPA SENSOR, khusus grup admin)
+export function emitSuccessAdminLogToGroups(params: SuccessGroupLogParams): void {
+  const text = formatSuccessAdminLogMessage(params);
 
   if (config.whatsapp.enabled && config.whatsapp.successLogGroup) {
     enqueueNotification({
@@ -270,6 +400,205 @@ export function emitSuccessAdminLogToGroups(params: SuccessGroupLogParams): void
   }
 }
 
+export function formatFailedDigiflazzLogMessage(params: {
+  transactionId: string;
+  customerDisplayId: string;
+  platform: string;
+  productSku: string;
+  productName: string;
+  destination: string;
+  paymentAmount: number;
+  supplierReference?: string | null;
+  supplierMessage?: string | null;
+  refundStatusText: string;
+  failedAt?: string;
+}): string {
+  const timestamp = formatGroupLogTimestamp(params.failedAt);
+  const lines = [
+    '❌ LOG TRANSAKSI DIGIFLAZZ GAGAL',
+    '╭───────────────────────',
+    '│ DETAIL KEGAGALAN',
+    '├───────────────────────',
+    `┣ Order ID  : ${params.transactionId}`,
+    `┣ Pembeli   : ${params.customerDisplayId} (${params.platform})`,
+    `┣ Produk    : ${params.productName} (${params.productSku})`,
+    `┣ Tujuan    : ${params.destination}`,
+    `┣ Nominal   : Rp ${params.paymentAmount.toLocaleString('id-ID')}`,
+    `┣ Ref Supp  : ${params.supplierReference || '-'}`,
+    `┣ Pesan     : ${params.supplierMessage || 'Gagal definitif'}`,
+    `┣ Refund    : ${params.refundStatusText}`,
+    `╰ Waktu     : ${timestamp}`,
+  ];
+  return lines.join('\n');
+}
+
+export function formatAdminTransactionSummaryReport(report: {
+  page: number;
+  totalPages: number;
+  summary: {
+    totalCount: number;
+    successCount: number;
+    pendingCount: number;
+    failedCount: number;
+    expiredCount: number;
+    totalAmount: number;
+  };
+  items: Array<{
+    transaction_id: string;
+    product_name_snapshot: string;
+    payment_amount: number;
+    transaction_status: string;
+  }>;
+}): string {
+  const lines: string[] = [
+    `📊 RINGKASAN TRANSAKSI (Hal ${report.page}/${report.totalPages})`,
+    '╭───────────────────────',
+    '│ STATISTIK GLOBAL',
+    '├───────────────────────',
+    `┣ Total   : ${report.summary.totalCount} trx`,
+    `┣ Sukses  : ${report.summary.successCount}  | Pending : ${report.summary.pendingCount}`,
+    `┣ Gagal   : ${report.summary.failedCount}  | Expired : ${report.summary.expiredCount}`,
+    `╰ Omzet   : Rp ${report.summary.totalAmount.toLocaleString('id-ID')}`,
+    '',
+    '🧾 DAFTAR TRANSAKSI',
+    '╭───────────────────────',
+  ];
+
+  if (report.items.length === 0) {
+    lines.push('│ Belum ada transaksi.');
+  } else {
+    for (const item of report.items) {
+      const badge = resolveTransactionLogBadge(item.transaction_status);
+      lines.push(`│ ${badge} ${item.transaction_id}`);
+      lines.push(`│   ${item.product_name_snapshot} • Rp ${item.payment_amount.toLocaleString('id-ID')} (${item.transaction_status})`);
+    }
+  }
+  lines.push('╰───────────────────────');
+
+  return lines.join('\n');
+}
+
+export function formatAdminDailyTransactionReport(
+  today: string,
+  report: {
+    summary: {
+      totalCount: number;
+      successCount: number;
+      pendingCount: number;
+      failedCount: number;
+      totalAmount: number;
+    };
+    items: Array<{
+      transaction_id: string;
+      product_name_snapshot?: string;
+      payment_amount: number;
+      transaction_status: string;
+    }>;
+  }
+): string {
+  const lines: string[] = [
+    `📅 TRANSAKSI HARI INI (${today})`,
+    '╭───────────────────────',
+    '│ REKAP HARIAN',
+    '├───────────────────────',
+    `┣ Total   : ${report.summary.totalCount} trx`,
+    `┣ Sukses  : ${report.summary.successCount} | Pending : ${report.summary.pendingCount}`,
+    `┣ Gagal   : ${report.summary.failedCount}`,
+    `╰ Omzet   : Rp ${report.summary.totalAmount.toLocaleString('id-ID')}`,
+    '',
+    '🧾 TRANSAKSI TERBARU',
+    '╭───────────────────────',
+  ];
+
+  if (report.items.length === 0) {
+    lines.push('│ Belum ada transaksi hari ini.');
+  } else {
+    for (const item of report.items) {
+      const badge = resolveTransactionLogBadge(item.transaction_status);
+      const productLabel = item.product_name_snapshot ? `${item.product_name_snapshot} • ` : '';
+      lines.push(`│ ${badge} ${item.transaction_id}`);
+      lines.push(`│   ${productLabel}Rp ${item.payment_amount.toLocaleString('id-ID')} (${item.transaction_status})`);
+    }
+  }
+  lines.push('╰───────────────────────');
+
+  return lines.join('\n');
+}
+
+export function formatAdminTransactionDetailReport(tx: {
+  transaction_id: string;
+  customer_display_id: string;
+  product_name_snapshot: string;
+  product_sku_snapshot: string;
+  destination: string;
+  payment_amount: number;
+  unique_code?: number;
+  transaction_status: string;
+  payment_status: string;
+  supplier_status: string;
+  gateway_reference?: string | null;
+  supplier_reference?: string | null;
+  sn?: string | null;
+}): string {
+  const badge = resolveTransactionLogBadge(tx.transaction_status);
+  const snLines = tx.sn ? formatSerialNumberLines(tx.sn) : [];
+  const hasInlineSimpleSn = snLines.length === 1 && snLines[0].length <= 60;
+  const hasDetailSnBox = snLines.length >= 2 || (snLines.length === 1 && snLines[0].length > 60);
+
+  const lines: string[] = [
+    `${badge} DETAIL TRANSAKSI ADMIN`,
+    '╭───────────────────────',
+    '│ INFORMASI ORDER',
+    '├───────────────────────',
+    `┣ Order ID   : ${tx.transaction_id}`,
+    `┣ Pelanggan  : ${tx.customer_display_id}`,
+    `┣ Produk     : ${tx.product_name_snapshot} (${tx.product_sku_snapshot})`,
+    `┣ Tujuan     : ${tx.destination}`,
+    `┣ Nominal    : Rp ${tx.payment_amount.toLocaleString('id-ID')}${tx.unique_code ? ` (unik: ${tx.unique_code})` : ''}`,
+    `┣ Status     : ${tx.transaction_status}`,
+    `┣ Pembayaran : ${tx.payment_status} | Supplier: ${tx.supplier_status}`,
+    ...(hasInlineSimpleSn ? [`┣ SN/Token   : ${snLines[0]}`] : []),
+    `┣ Ref Pay    : ${tx.gateway_reference || '-'}`,
+    `╰ Ref Supp   : ${tx.supplier_reference || '-'}`,
+  ];
+
+  if (hasDetailSnBox) {
+    lines.push('');
+    lines.push('📋 KETERANGAN / SN PRODUK');
+    lines.push('╭───────────────────────');
+    for (const snLine of snLines) {
+      if (snLine.startsWith('  ')) {
+        lines.push(`│ ${snLine}`);
+      } else {
+        lines.push(`│ • ${snLine}`);
+      }
+    }
+    lines.push('╰───────────────────────');
+  }
+
+  return lines.join('\n');
+}
+
+export function formatAdminServiceStatusReport(params: {
+  maintenanceMode: boolean;
+  running: boolean;
+  lastPaymentPollAt?: string | null;
+  lastSupplierPollAt?: string | null;
+}): string {
+  const payPoll = params.lastPaymentPollAt ? formatGroupLogTimestamp(params.lastPaymentPollAt) : '-';
+  const supPoll = params.lastSupplierPollAt ? formatGroupLogTimestamp(params.lastSupplierPollAt) : '-';
+  return [
+    '🩺 STATUS LAYANAN PPOB',
+    '╭───────────────────────',
+    '│ KESEHATAN SISTEM',
+    '├───────────────────────',
+    `┣ Maintenance   : ${params.maintenanceMode ? '🟡 AKTIF' : '🟢 NONAKTIF'}`,
+    `┣ Scheduler     : ${params.running ? '🟢 RUNNING' : '🔴 STOPPED'}`,
+    `┣ Poll Bayar    : ${payPoll}`,
+    `╰ Poll Supplier : ${supPoll}`,
+  ].join('\n');
+}
+
 // 5. Log transaksi gagal Digiflazz (khusus grup failed admin + tombol Tembak Ulang & Penyesuaian Saldo di Telegram)
 export function emitFailedDigiflazzLogToGroups(params: {
   eventKey: string;
@@ -285,18 +614,7 @@ export function emitFailedDigiflazzLogToGroups(params: {
   refundStatusText: string;
   failedAt?: string;
 }): void {
-  const timestamp = formatGroupLogTimestamp(params.failedAt);
-  const text =
-    `❌ [TRANSAKSI DIGIFLAZZ GAGAL]\n` +
-    `Waktu: ${timestamp}\n` +
-    `Order ID: ${params.transactionId}\n` +
-    `User: ${params.customerDisplayId} (${params.platform})\n` +
-    `Produk: ${params.productName} (${params.productSku})\n` +
-    `Tujuan: ${params.destination}\n` +
-    `Nominal: Rp ${params.paymentAmount.toLocaleString('id-ID')}\n` +
-    `Ref Digiflazz: ${params.supplierReference || '-'}\n` +
-    `Pesan Digiflazz: ${params.supplierMessage || 'Gagal definitif'}\n` +
-    `Status Refund: ${params.refundStatusText}`;
+  const text = formatFailedDigiflazzLogMessage(params);
 
   if (config.whatsapp.enabled && config.whatsapp.failedLogGroup) {
     enqueueNotification({

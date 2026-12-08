@@ -53,7 +53,13 @@ import {
   setMaintenanceMode,
 } from '../services/settings.service';
 import { centralScheduler } from '../workers/scheduler';
-import { formatSerialNumberLines } from '../services/notification.service';
+import {
+  formatAdminDailyTransactionReport,
+  formatAdminServiceStatusReport,
+  formatAdminTransactionDetailReport,
+  formatAdminTransactionSummaryReport,
+  formatSerialNumberLines,
+} from '../services/notification.service';
 import { sendTelegramQrisInvoice, deleteTelegramMessageSafely } from './telegram.notification.service';
 import {
   acquireOrderExecutionLock,
@@ -1948,16 +1954,7 @@ export async function dispatchTelegramCommand(
       page,
       limit: 5,
     });
-    const lines = report.items.map(
-      (i) => `• ${i.transaction_id} | ${i.product_name_snapshot} | Rp${i.payment_amount.toLocaleString('id-ID')} | ${i.transaction_status}`
-    );
-    await transport.reply(
-      `Ringkasan Transaksi (Hal ${report.page}/${report.totalPages})\n` +
-        `Total: ${report.summary.totalCount} | Sukses: ${report.summary.successCount} | Pending: ${report.summary.pendingCount} | Gagal: ${report.summary.failedCount} | Expired: ${report.summary.expiredCount}\n` +
-        `Omzet: Rp${report.summary.totalAmount.toLocaleString('id-ID')}\n\n` +
-        (lines.length > 0 ? lines.join('\n') : 'Belum ada transaksi.'),
-      TG_ADMIN_MENU_BUTTONS
-    );
+    await transport.reply(formatAdminTransactionSummaryReport(report), TG_ADMIN_MENU_BUTTONS);
     return;
   }
 
@@ -1975,15 +1972,7 @@ export async function dispatchTelegramCommand(
       page: 1,
       limit: 8,
     });
-    const lines = report.items.map(
-      (i) => `• ${i.transaction_id} | Rp${i.payment_amount.toLocaleString('id-ID')} | ${i.transaction_status}`
-    );
-    await transport.reply(
-      `Transaksi Hari Ini (${today})\n` +
-        `Total: ${report.summary.totalCount} | Sukses: ${report.summary.successCount} | Pending: ${report.summary.pendingCount}\n\n` +
-        (lines.length > 0 ? lines.join('\n') : 'Belum ada transaksi hari ini.'),
-      TG_ADMIN_MENU_BUTTONS
-    );
+    await transport.reply(formatAdminDailyTransactionReport(today, report), TG_ADMIN_MENU_BUTTONS);
     return;
   }
 
@@ -2004,18 +1993,7 @@ export async function dispatchTelegramCommand(
       return;
     }
     const t = detail.transaction;
-    await transport.reply(
-      `Detail ${t.transaction_id}\n` +
-        `Pelanggan: ${t.customer_display_id}\n` +
-        `Produk: ${t.product_name_snapshot} (${t.product_sku_snapshot})\n` +
-        `Tujuan: ${t.destination}\n` +
-        `Nominal: Rp${t.payment_amount.toLocaleString('id-ID')}\n` +
-        `Status: ${t.transaction_status}\n` +
-        `Pembayaran: ${t.payment_status} | Supplier: ${t.supplier_status}\n` +
-        `Ref Gateway: ${t.gateway_reference || '-'}\n` +
-        `Ref Supplier: ${t.supplier_reference || '-'}`,
-      TG_ADMIN_MENU_BUTTONS
-    );
+    await transport.reply(formatAdminTransactionDetailReport(t), TG_ADMIN_MENU_BUTTONS);
     return;
   }
 
@@ -2027,11 +2005,12 @@ export async function dispatchTelegramCommand(
     }
     const sched = centralScheduler.getStatus();
     await transport.reply(
-      `Status Layanan PPOB\n` +
-        `Maintenance Mode: ${isMaintenanceMode() ? 'AKTIF' : 'NONAKTIF'}\n` +
-        `Scheduler: ${sched.running ? 'RUNNING' : 'STOPPED'}\n` +
-        `Last Payment Poll: ${sched.lastPaymentPollAt || '-'}\n` +
-        `Last Supplier Poll: ${sched.lastSupplierPollAt || '-'}`,
+      formatAdminServiceStatusReport({
+        maintenanceMode: isMaintenanceMode(),
+        running: sched.running,
+        lastPaymentPollAt: sched.lastPaymentPollAt,
+        lastSupplierPollAt: sched.lastSupplierPollAt,
+      }),
       TG_ADMIN_MENU_BUTTONS
     );
     return;

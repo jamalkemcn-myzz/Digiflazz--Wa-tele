@@ -5365,6 +5365,140 @@ test('Urgent Customer Notifications & Interactive STATUS_ Callback Immediate Rep
   }
 });
 
+test('42. Log report formatters produce clean structured boxes without raw SN blobs', async () => {
+  const {
+    formatServiceLogMessage,
+    formatTransactionLogMessage,
+    formatSuccessAdminLogMessage,
+    formatFailedDigiflazzLogMessage,
+    formatAdminTransactionSummaryReport,
+    formatAdminDailyTransactionReport,
+    formatAdminTransactionDetailReport,
+    formatAdminServiceStatusReport,
+  } = await import('../services/notification.service');
+
+  const multiFieldSn =
+    '-Nomor : 00895393968913 -Status Nomor : Aktif -Masa Aktif Kartu : 31-12-2026 -Masa tenggang : 30-01-2027 -Info Paket Aktif : #1 - Happy 100GB 28Days=90833 MB (03-12-2026 s/d 31-12-2026)';
+
+  const svcText = formatServiceLogMessage({
+    title: 'Tiket Top Up Saldo H2H Digiflazz Dibuat',
+    safeSummary: 'Tiket DEP-001 | Bank: BCA | Nominal Transfer: Rp100.123 | Oleh: admin (DASHBOARD)',
+    timestamp: '2026-12-07T10:00:00.000Z',
+  });
+  assert.match(svcText, /🛠️ LOG LAYANAN SISTEM/);
+  assert.match(svcText, /📋 RINCIAN/);
+  assert.match(svcText, /│ • Bank: BCA/);
+  assert.equal(svcText.includes(' | '), false);
+
+  const txLogText = formatTransactionLogMessage({
+    transactionId: 'TRX-20261207-419BF876',
+    customerDisplayId: '8686345389',
+    platform: 'TELEGRAM',
+    productName: 'Tri Cek Sisa Paket Kuota',
+    destination: '0895393968913',
+    amount: 500,
+    status: 'SUCCESS',
+    sn: multiFieldSn,
+    note: 'Sukses diproses Digiflazz',
+    timestamp: '2026-12-07T10:00:00.000Z',
+  });
+  assert.match(txLogText, /✅ LOG TRANSAKSI ADMIN/);
+  assert.match(txLogText, /📋 KETERANGAN \/ SN PRODUK/);
+  assert.match(txLogText, /│ • Nomor: 00895393968913/);
+  assert.match(txLogText, /│ • Status Nomor: Aktif/);
+  assert.equal(txLogText.includes('SN:-Nomor'), false);
+
+  const adminOkText = formatSuccessAdminLogMessage({
+    transactionId: 'TRX-20261207-419BF876',
+    platform: 'TELEGRAM',
+    customerCode: 'CUS-999',
+    customerDisplayId: '8686345389',
+    platformUserId: '8686345389',
+    platformUsername: 'lynzz_buyer',
+    categoryName: 'Data',
+    brand: 'TRI',
+    productSku: 'TRICEK',
+    productName: 'Tri Cek Sisa Paket Kuota',
+    destination: '0895393968913',
+    sn: multiFieldSn,
+    supplierPrice: 100,
+    margin: 400,
+    discount: 0,
+    uniqueCode: 12,
+    paymentAmount: 512,
+    supplierReference: 'SUP-REF-1',
+    gatewayReference: 'PAY-REF-1',
+    completedAt: '2026-12-07T10:00:00.000Z',
+  });
+  assert.match(adminOkText, /✅ LOG TRANSAKSI SUKSES ADMIN/);
+  assert.match(adminOkText, /│ DETAIL PESANAN/);
+  assert.match(adminOkText, /📋 KETERANGAN \/ SN PRODUK/);
+  assert.match(adminOkText, /│ • Nomor: 00895393968913/);
+  assert.match(adminOkText, /💰 RINCIAN KEUANGAN & REF/);
+  assert.ok(adminOkText.includes('0895393968913'));
+
+  const failLogText = formatFailedDigiflazzLogMessage({
+    transactionId: 'TRX-20261207-FAIL01',
+    customerDisplayId: '77440011',
+    platform: 'TELEGRAM',
+    productSku: 'TSEL10',
+    productName: 'Telkomsel 10K',
+    destination: '081234567890',
+    paymentAmount: 10500,
+    supplierReference: 'SUP-FAIL-1',
+    supplierMessage: 'Nomor tujuan salah',
+    refundStatusText: 'Auto-refund Rp10.500 dicatat ke saldo user',
+    failedAt: '2026-12-07T10:00:00.000Z',
+  });
+  assert.match(failLogText, /❌ LOG TRANSAKSI DIGIFLAZZ GAGAL/);
+  assert.match(failLogText, /│ DETAIL KEGAGALAN/);
+  assert.equal(failLogText.includes('CUS-'), false);
+
+  const summaryText = formatAdminTransactionSummaryReport({
+    page: 1,
+    totalPages: 2,
+    summary: { totalCount: 3, successCount: 2, pendingCount: 1, failedCount: 0, expiredCount: 0, totalAmount: 25000 },
+    items: [
+      { transaction_id: 'TRX-20261207-419BF876', product_name_snapshot: 'Tri Cek Sisa Paket Kuota', payment_amount: 500, transaction_status: 'SUCCESS' },
+    ],
+  });
+  assert.match(summaryText, /📊 RINGKASAN TRANSAKSI \(Hal 1\/2\)/);
+  assert.match(summaryText, /│ ✅ TRX-20261207-419BF876/);
+
+  const dailyText = formatAdminDailyTransactionReport('2026-12-07', {
+    summary: { totalCount: 1, successCount: 1, pendingCount: 0, failedCount: 0, totalAmount: 500 },
+    items: [{ transaction_id: 'TRX-20261207-419BF876', product_name_snapshot: 'Tri Cek', payment_amount: 500, transaction_status: 'SUCCESS' }],
+  });
+  assert.match(dailyText, /📅 TRANSAKSI HARI INI \(2026-12-07\)/);
+
+  const detailText = formatAdminTransactionDetailReport({
+    transaction_id: 'TRX-20261207-419BF876',
+    customer_display_id: '8686345389',
+    product_name_snapshot: 'Tri Cek Sisa Paket Kuota',
+    product_sku_snapshot: 'TRICEK',
+    destination: '0895393968913',
+    payment_amount: 512,
+    unique_code: 12,
+    transaction_status: 'SUCCESS',
+    payment_status: 'PAID',
+    supplier_status: 'SUCCESS',
+    gateway_reference: 'GW-1',
+    supplier_reference: 'SUP-1',
+    sn: multiFieldSn,
+  });
+  assert.match(detailText, /✅ DETAIL TRANSAKSI ADMIN/);
+  assert.match(detailText, /📋 KETERANGAN \/ SN PRODUK/);
+
+  const statusText = formatAdminServiceStatusReport({
+    maintenanceMode: false,
+    running: true,
+    lastPaymentPollAt: '2026-12-07T10:00:00.000Z',
+    lastSupplierPollAt: null,
+  });
+  assert.match(statusText, /🩺 STATUS LAYANAN PPOB/);
+  assert.match(statusText, /🟢 RUNNING/);
+});
+
 test.after(() => {
   closeDb();
   fs.rmSync(tempDir, { recursive: true, force: true });

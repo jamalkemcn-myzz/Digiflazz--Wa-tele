@@ -1005,7 +1005,8 @@ function emitSupplierSuccessEffects(
     platform: tx.platform,
     amount: tx.payment_amount,
     status: 'SUCCESS',
-    note: `Sukses Digiflazz${resp.sn ? ` SN:${resp.sn}` : ''}`,
+    sn: resp.sn ?? null,
+    note: 'Sukses diproses Digiflazz',
   });
 
   const successPayload = {

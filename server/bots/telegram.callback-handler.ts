@@ -32,6 +32,9 @@ import { defaultPaymentGateway } from '../integrations/myzzstore.gateway';
 import { digiflazzService } from '../integrations/digiflazz.service';
 import {
   flushPendingNotificationsForTransaction,
+  formatAdminDailyTransactionReport,
+  formatAdminServiceStatusReport,
+  formatAdminTransactionSummaryReport,
   formatCustomerTransactionSuccessMessage,
   formatSerialNumberLines,
   hasSentCustomerNotification,
@@ -843,16 +846,7 @@ export async function dispatchTelegramCallback(
         page,
         limit: 5,
       });
-      const lines = report.items.map(
-        (i) => `• ${i.transaction_id} | ${i.product_name_snapshot} | Rp${i.payment_amount.toLocaleString('id-ID')} | ${i.transaction_status}`
-      );
-      await transport.reply(
-        `Ringkasan Transaksi (Hal ${report.page}/${report.totalPages})\n` +
-          `Total: ${report.summary.totalCount} | Sukses: ${report.summary.successCount} | Pending: ${report.summary.pendingCount} | Gagal: ${report.summary.failedCount} | Expired: ${report.summary.expiredCount}\n` +
-          `Omzet: Rp${report.summary.totalAmount.toLocaleString('id-ID')}\n\n` +
-          (lines.length > 0 ? lines.join('\n') : 'Belum ada transaksi.'),
-        TG_ADMIN_MENU_BUTTONS
-      );
+      await transport.reply(formatAdminTransactionSummaryReport(report), TG_ADMIN_MENU_BUTTONS);
       return;
     }
 
@@ -865,26 +859,19 @@ export async function dispatchTelegramCallback(
         page: 1,
         limit: 8,
       });
-      const lines = report.items.map(
-        (i) => `• ${i.transaction_id} | Rp${i.payment_amount.toLocaleString('id-ID')} | ${i.transaction_status}`
-      );
-      await transport.reply(
-        `Transaksi Hari Ini (${today})\n` +
-          `Total: ${report.summary.totalCount} | Sukses: ${report.summary.successCount} | Pending: ${report.summary.pendingCount}\n\n` +
-          (lines.length > 0 ? lines.join('\n') : 'Belum ada transaksi hari ini.'),
-        TG_ADMIN_MENU_BUTTONS
-      );
+      await transport.reply(formatAdminDailyTransactionReport(today, report), TG_ADMIN_MENU_BUTTONS);
       return;
     }
 
     if (data === 'ADMIN_STATUS' && checkAdminPermission(admin, 'bots:read')) {
       const sched = centralScheduler.getStatus();
       await transport.reply(
-        `Status Layanan PPOB\n` +
-          `Maintenance Mode: ${isMaintenanceMode() ? 'AKTIF' : 'NONAKTIF'}\n` +
-          `Scheduler: ${sched.running ? 'RUNNING' : 'STOPPED'}\n` +
-          `Last Payment Poll: ${sched.lastPaymentPollAt || '-'}\n` +
-          `Last Supplier Poll: ${sched.lastSupplierPollAt || '-'}`,
+        formatAdminServiceStatusReport({
+          maintenanceMode: isMaintenanceMode(),
+          running: sched.running,
+          lastPaymentPollAt: sched.lastPaymentPollAt,
+          lastSupplierPollAt: sched.lastSupplierPollAt,
+        }),
         TG_ADMIN_MENU_BUTTONS
       );
       return;
