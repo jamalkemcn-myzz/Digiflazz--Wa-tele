@@ -939,7 +939,7 @@ function reversePriorRefundLedgerIfPresent(
   return { reversed: true, amount: netRefund };
 }
 
-function emitSupplierSuccessEffects(
+export function emitSupplierSuccessEffects(
   tx: TransactionRow,
   cusCustomerCode: string,
   resp: { sn?: string | null; refId?: string | null },

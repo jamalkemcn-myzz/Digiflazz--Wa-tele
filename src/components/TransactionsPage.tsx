@@ -31,6 +31,10 @@ export function TransactionsPage({ permissions }: { permissions: string[] }) {
   const [reconciling, setReconciling] = useState(false);
   const [retryingSupplier, setRetryingSupplier] = useState(false);
   const [confirmRetryTxId, setConfirmRetryTxId] = useState<string | null>(null);
+  const [manualResolveMode, setManualResolveMode] = useState<'EXPIRED' | 'SUCCESS' | 'FAILED_REFUND' | null>(null);
+  const [manualResolveReason, setManualResolveReason] = useState('');
+  const [manualResolveSn, setManualResolveSn] = useState('');
+  const [manualResolving, setManualResolving] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [digiBalance, setDigiBalance] = useState<DigiflazzBalanceResult | null>(null);
   const [digiLoading, setDigiLoading] = useState(false);
@@ -82,6 +86,9 @@ export function TransactionsPage({ permissions }: { permissions: string[] }) {
     setDetailLoading(true);
     setFeedback(null);
     setConfirmRetryTxId(preConfirmRetry ? txId : null);
+    setManualResolveMode(null);
+    setManualResolveReason('');
+    setManualResolveSn('');
     try {
       const res = await api.getTransactionDetail(txId);
       setSelectedDetail(res.data);
@@ -132,6 +139,36 @@ export function TransactionsPage({ permissions }: { permissions: string[] }) {
       setFeedback(err instanceof Error ? err.message : 'Tembak ulang Digiflazz gagal dijalankan');
     } finally {
       setRetryingSupplier(false);
+    }
+  }
+
+  async function handleManualResolve(txId: string) {
+    if (!manualResolveMode) return;
+    setManualResolving(true);
+    setFeedback(null);
+    try {
+      const res = await api.manualResolveTransaction(txId, {
+        resolution: manualResolveMode,
+        reason: manualResolveReason.trim(),
+        sn: manualResolveMode === 'SUCCESS' ? manualResolveSn.trim() || undefined : undefined,
+      });
+      const result = res.data;
+      setManualResolveMode(null);
+      setManualResolveReason('');
+      setManualResolveSn('');
+      await openDetail(txId);
+      const refundNote =
+        typeof result.refundAmount === 'number' && result.refundAmount > 0
+          ? ` Saldo Rp${result.refundAmount.toLocaleString('id-ID')} otomatis di-refund ke akun user.`
+          : '';
+      setFeedback(
+        `Penyelesaian manual untuk ${txId} berhasil → Status akhir: ${result.transaction?.transaction_status || '-'}.${refundNote}`
+      );
+      await load(pagination.page);
+    } catch (err) {
+      setFeedback(err instanceof Error ? err.message : 'Penyelesaian manual gagal diproses');
+    } finally {
+      setManualResolving(false);
     }
   }
 
@@ -553,6 +590,113 @@ export function TransactionsPage({ permissions }: { permissions: string[] }) {
                           </div>
                         </div>
                       )}
+
+                    {['CREATED', 'PENDING_PAYMENT', 'PAYMENT_PROCESSING', 'PAID', 'PAID_PROCESSING', 'SUPPLIER_PENDING', 'SUPPLIER_PROCESSING', 'UNKNOWN'].includes(
+                      selectedDetail.transaction.transaction_status
+                    ) && (
+                      <div className="p-3.5 rounded-lg bg-[#0f1727] border border-[#24324d] space-y-2.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div>
+                            <p className="text-xs font-semibold text-slate-200">Penyelesaian Manual Transaksi Tertahan</p>
+                            <p className="text-[11px] text-slate-400">
+                              {selectedDetail.transaction.payment_status !== 'PAID'
+                                ? 'Pembayaran belum lunas (belum dikirim ke Digiflazz). Tutup invoice jika sudah melewati batas waktu.'
+                                : 'Gunakan hanya jika transaksi tertahan di Digiflazz sudah dipastikan statusnya secara manual di portal Digiflazz.'}
+                            </p>
+                          </div>
+                          {!manualResolveMode && (
+                            <div className="flex flex-wrap items-center gap-2">
+                              {selectedDetail.transaction.payment_status !== 'PAID' && (
+                                <button
+                                  disabled={manualResolving || reconciling}
+                                  onClick={() => {
+                                    setManualResolveMode('EXPIRED');
+                                    setManualResolveReason('Invoice kadaluwarsa dan tidak ada pembayaran masuk');
+                                  }}
+                                  className="px-3 py-1.5 text-xs font-semibold text-amber-200 bg-amber-950/70 border border-amber-700/70 rounded-md hover:bg-amber-900/70 disabled:opacity-50 cursor-pointer"
+                                >
+                                  Tutup / Tandai Kadaluarsa
+                                </button>
+                              )}
+                              {selectedDetail.transaction.payment_status === 'PAID' && permissions.includes('refunds:adjust') && (
+                                <>
+                                  <button
+                                    disabled={manualResolving || reconciling}
+                                    onClick={() => {
+                                      setManualResolveMode('FAILED_REFUND');
+                                      setManualResolveReason('Data transaksi tidak ditemukan / gagal di Digiflazz setelah reset harian');
+                                    }}
+                                    className="px-3 py-1.5 text-xs font-semibold text-red-200 bg-red-950/70 border border-red-700/70 rounded-md hover:bg-red-900/70 disabled:opacity-50 cursor-pointer"
+                                  >
+                                    Tandai Gagal &amp; Refund Saldo
+                                  </button>
+                                  <button
+                                    disabled={manualResolving || reconciling}
+                                    onClick={() => {
+                                      setManualResolveMode('SUCCESS');
+                                      setManualResolveReason('Terverifikasi sukses di portal Digiflazz');
+                                    }}
+                                    className="px-3 py-1.5 text-xs font-semibold text-emerald-200 bg-emerald-950/70 border border-emerald-700/70 rounded-md hover:bg-emerald-900/70 disabled:opacity-50 cursor-pointer"
+                                  >
+                                    Tandai Sukses Manual
+                                  </button>
+                                </>
+                              )}
+                            </div>
+                          )}
+                        </div>
+
+                        {manualResolveMode && (
+                          <div className="pt-2 border-t border-[#1e2a42] space-y-2.5">
+                            <p className="text-xs font-semibold text-slate-100">
+                              {manualResolveMode === 'EXPIRED'
+                                ? 'Konfirmasi Tutup Invoice Belum Dibayar (EXPIRED)'
+                                : manualResolveMode === 'FAILED_REFUND'
+                                  ? 'Konfirmasi Tandai Gagal & Auto-Refund ke Saldo User'
+                                  : 'Konfirmasi Tandai Transaksi Sukses Manual'}
+                            </p>
+                            {manualResolveMode === 'SUCCESS' && (
+                              <div>
+                                <label className="block text-[11px] text-slate-400 mb-1">SN / Token (opsional)</label>
+                                <input
+                                  type="text"
+                                  value={manualResolveSn}
+                                  onChange={(e) => setManualResolveSn(e.target.value)}
+                                  placeholder="Masukkan SN dari portal Digiflazz jika ada"
+                                  className="w-full px-3 py-1.5 text-xs rounded-md bg-[#121a2a] border border-[#2a3852] text-slate-100 focus:outline-none focus:border-blue-500"
+                                />
+                              </div>
+                            )}
+                            <div>
+                              <label className="block text-[11px] text-slate-400 mb-1">Alasan / Catatan Audit (minimal 5 karakter)</label>
+                              <input
+                                type="text"
+                                value={manualResolveReason}
+                                onChange={(e) => setManualResolveReason(e.target.value)}
+                                placeholder="Contoh: Sudah dicek di portal Digiflazz tidak ada / sukses / kadaluarsa"
+                                className="w-full px-3 py-1.5 text-xs rounded-md bg-[#121a2a] border border-[#2a3852] text-slate-100 focus:outline-none focus:border-blue-500"
+                              />
+                            </div>
+                            <div className="flex items-center justify-end gap-2">
+                              <button
+                                disabled={manualResolving}
+                                onClick={() => setManualResolveMode(null)}
+                                className="px-3 py-1.5 text-xs font-medium text-slate-300 bg-[#192233] border border-[#2a3852] rounded-md hover:bg-[#232e42] disabled:opacity-50 cursor-pointer"
+                              >
+                                Batal
+                              </button>
+                              <button
+                                disabled={manualResolving || manualResolveReason.trim().length < 5}
+                                onClick={() => void handleManualResolve(selectedDetail.transaction.transaction_id)}
+                                className="px-3.5 py-1.5 text-xs font-semibold text-white bg-[#1668ff] rounded-md hover:bg-[#2574ff] disabled:opacity-50 cursor-pointer"
+                              >
+                                {manualResolving ? 'Memproses...' : 'Simpan Penyelesaian'}
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </div>
                 )}
 

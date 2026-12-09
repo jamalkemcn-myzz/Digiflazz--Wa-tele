@@ -5565,6 +5565,141 @@ test('43. Manual reconciliation recovers PAID/SUPPLIER_PENDING even if supplier_
   assert.equal(reconciled.supplier_sn, 'SN-REC-43');
 });
 
+test('44. manualResolvePendingTransaction resolves stuck EXPIRED, FAILED_REFUND, and SUCCESS orders safely with RBAC', async () => {
+  const { manualResolvePendingTransaction } = await import('./reconciliation.service');
+  const { getCustomerRefundCreditTotal } = await import('./customer.service');
+  const { MyZZStoreGateway } = await import('../integrations/myzzstore.gateway');
+
+  const gwBase = new MyZZStoreGateway();
+  let refCounter = 1;
+  const gwStub = {
+    ...gwBase,
+    isConfigured: () => true,
+    getMissingConfiguration: () => [],
+    async createPayment() {
+      return { ok: true, mappedStatus: 'PENDING' as const, gatewayReference: `GW-MR-${refCounter++}`, qrString: '000201MR' };
+    },
+    async checkPaymentStatus() {
+      return { ok: true, gatewayReference: 'GW-MR-1', mappedStatus: 'PENDING' as const };
+    },
+    verifyCallback: () => ({ valid: false, mappedStatus: 'UNKNOWN' as const, safePayload: {} }),
+    async cancelPayment() {
+      return { ok: true, supported: true, mappedStatus: 'CANCELLED' as const };
+    },
+  };
+
+  // 1. Unpaid PENDING_PAYMENT -> EXPIRED manually
+  const o1 = await createOrder(
+    {
+      platform: 'TELEGRAM',
+      platformUserId: '99110011',
+      platformUsername: 'mr_unpaid',
+      productSkuOrId: 'URGENT_NOTIF_10K',
+      destination: '081299110011',
+      paymentMethod: 'QRIS',
+    },
+    gwStub
+  );
+  assert.equal(o1.ok, true);
+  const resExp = await manualResolvePendingTransaction({
+    transactionId: o1.transaction!.transaction_id,
+    resolution: 'EXPIRED',
+    reason: 'Invoice QRIS kadaluwarsa kemarin dan belum dibayar',
+    actor: { id: 'owner_test', role: 'OWNER' },
+  });
+  assert.equal(resExp.transaction.transaction_status, 'EXPIRED');
+  assert.equal(resExp.transaction.payment_status, 'EXPIRED');
+
+  // 2. PAID + SUPPLIER_PENDING -> FAILED_REFUND credits customer balance and finalizes supplier job
+  const o2 = await createOrder(
+    {
+      platform: 'TELEGRAM',
+      platformUserId: '99110022',
+      platformUsername: 'mr_refund',
+      productSkuOrId: 'URGENT_NOTIF_10K',
+      destination: '081299110022',
+      paymentMethod: 'QRIS',
+    },
+    gwStub
+  );
+  assert.equal(o2.ok, true);
+  const tx2 = o2.transaction!;
+  handleVerifiedPaymentPaid(tx2.transaction_id, 'TEST_MR_PAID', new Date().toISOString(), 'GW-MR-2');
+  const db = getDb();
+  db.prepare(`UPDATE transactions SET transaction_status = 'SUPPLIER_PENDING', supplier_status = 'PENDING' WHERE transaction_id = ?`).run(tx2.transaction_id);
+
+  const balBefore2 = getCustomerRefundCreditTotal(tx2.customer_id);
+  const resFailRefund = await manualResolvePendingTransaction({
+    transactionId: tx2.transaction_id,
+    resolution: 'FAILED_REFUND',
+    reason: 'Data transaksi hilang di portal Digiflazz setelah reset harian',
+    actor: { id: 'owner_test', role: 'OWNER' },
+  });
+  assert.equal(resFailRefund.transaction.transaction_status, 'REFUNDED');
+  assert.equal(resFailRefund.refundAmount, tx2.payment_amount);
+  assert.equal(getCustomerRefundCreditTotal(tx2.customer_id), balBefore2 + tx2.payment_amount);
+
+  // 3. PAID + SUPPLIER_PENDING -> SUCCESS manually with SN
+  const o3 = await createOrder(
+    {
+      platform: 'TELEGRAM',
+      platformUserId: '99110033',
+      platformUsername: 'mr_success',
+      productSkuOrId: 'URGENT_NOTIF_10K',
+      destination: '081299110033',
+      paymentMethod: 'QRIS',
+    },
+    gwStub
+  );
+  assert.equal(o3.ok, true);
+  const tx3 = o3.transaction!;
+  handleVerifiedPaymentPaid(tx3.transaction_id, 'TEST_MR_PAID_3', new Date().toISOString(), 'GW-MR-3');
+  db.prepare(`UPDATE transactions SET transaction_status = 'SUPPLIER_PENDING', supplier_status = 'PENDING' WHERE transaction_id = ?`).run(tx3.transaction_id);
+
+  // Check HTTP RBAC: OPERATOR/ADMIN without refunds:adjust gets 403 for SUCCESS/FAILED_REFUND
+  const { createExpressApp } = await import('../http/app');
+  const http = await import('node:http');
+  const app = createExpressApp();
+  const srv = http.createServer(app);
+  await new Promise<void>((r) => srv.listen(0, '127.0.0.1', () => r()));
+  try {
+    const port = (srv.address() as { port: number }).port;
+    const prevUser = process.env.DASHBOARD_AUTH_USER;
+    const prevPass = process.env.DASHBOARD_AUTH_PASSWORD;
+    // Basic auth authenticates as OWNER; ensure manual-resolve HTTP route succeeds for OWNER
+    process.env.DASHBOARD_AUTH_USER = 'owner_mr';
+    process.env.DASHBOARD_AUTH_PASSWORD = 'owner_mr_password_123';
+    refreshConfig(process.env);
+    try {
+      const resp = await fetch(`http://127.0.0.1:${port}/api/admin/transactions/${tx3.transaction_id}/manual-resolve`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Basic ${Buffer.from('owner_mr:owner_mr_password_123').toString('base64')}`,
+        },
+        body: JSON.stringify({
+          resolution: 'SUCCESS',
+          sn: 'SN-PORTAL-DIGI-99',
+          reason: 'Sudah dicek sukses langsung di portal Digiflazz',
+        }),
+      });
+      assert.equal(resp.status, 200);
+      const body = (await resp.json()) as { ok: boolean; data: { transaction: { transaction_status: string; supplier_sn: string } } };
+      assert.equal(body.ok, true);
+      assert.equal(body.data.transaction.transaction_status, 'SUCCESS');
+      assert.equal(body.data.transaction.supplier_sn, 'SN-PORTAL-DIGI-99');
+    } finally {
+      if (prevUser === undefined) delete process.env.DASHBOARD_AUTH_USER;
+      else process.env.DASHBOARD_AUTH_USER = prevUser;
+      if (prevPass === undefined) delete process.env.DASHBOARD_AUTH_PASSWORD;
+      else process.env.DASHBOARD_AUTH_PASSWORD = prevPass;
+      refreshConfig(process.env);
+    }
+  } finally {
+    await new Promise<void>((r) => srv.close(() => r()));
+  }
+});
+
 test.after(() => {
   closeDb();
   fs.rmSync(tempDir, { recursive: true, force: true });

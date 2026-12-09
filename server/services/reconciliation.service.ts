@@ -4,11 +4,16 @@ import { defaultPaymentGateway, type PaymentGatewayPort } from '../integrations/
 import { digiflazzService, type DigiflazzService } from '../integrations/digiflazz.service';
 import { pollPendingPayments, reconcileUnknownAndMissedCallbacks } from './payment.reconciliation.service';
 import {
+  emitSupplierSuccessEffects,
   processSingleSupplierJob,
   resolveGatewayReference,
   transitionTransactionStatus,
   type TransactionRow,
 } from './transaction.service';
+import { deleteQrMessagesForTransaction } from './payment.service';
+import { processAutomaticRefund } from './refund.service';
+import { emitTransactionLogToGroups } from './notification.service';
+import { resolveCustomerDisplayId } from './customer.service';
 
 export async function pollPendingSupplierJobs(
   workerId = 'scheduler',
@@ -217,4 +222,198 @@ export async function reconcileSingleTransactionManual(
   }
 
   return db.prepare('SELECT * FROM transactions WHERE transaction_id = ?').get(transactionId);
+}
+
+export class ManualResolveError extends Error {
+  constructor(
+    message: string,
+    public readonly statusCode: number = 400
+  ) {
+    super(message);
+    this.name = 'ManualResolveError';
+  }
+}
+
+export async function manualResolvePendingTransaction(params: {
+  transactionId: string;
+  resolution: 'EXPIRED' | 'SUCCESS' | 'FAILED_REFUND';
+  reason: string;
+  sn?: string | null;
+  actor: { id: string; role: string };
+}): Promise<{
+  transaction: TransactionRow;
+  refundAmount?: number;
+  alreadyRefunded?: boolean;
+}> {
+  const cleanReason = (params.reason || '').trim().slice(0, 220);
+  if (cleanReason.length < 5) {
+    throw new ManualResolveError('Alasan penyelesaian manual wajib diisi minimal 5 karakter', 400);
+  }
+
+  const db = getDb();
+  const tx = db
+    .prepare('SELECT * FROM transactions WHERE transaction_id = ?')
+    .get(params.transactionId) as TransactionRow | undefined;
+
+  if (!tx) {
+    throw new ManualResolveError('Transaksi tidak ditemukan', 404);
+  }
+
+  if (['SUCCESS', 'EXPIRED', 'CANCELLED', 'REFUNDED'].includes(tx.transaction_status)) {
+    throw new ManualResolveError(
+      `Transaksi sudah berstatus final (${tx.transaction_status}) dan tidak perlu diselesaikan manual`,
+      409
+    );
+  }
+
+  const nowIso = new Date().toISOString();
+
+  if (params.resolution === 'EXPIRED') {
+    if (tx.payment_status === 'PAID') {
+      throw new ManualResolveError(
+        'Pembayaran sudah berstatus PAID; gunakan Tandai Sukses atau Gagal & Refund',
+        400
+      );
+    }
+    if (!['CREATED', 'PENDING_PAYMENT', 'PAYMENT_PROCESSING', 'UNKNOWN'].includes(tx.transaction_status)) {
+      throw new ManualResolveError(
+        `Status ${tx.transaction_status} tidak dapat ditutup sebagai kadaluarsa`,
+        409
+      );
+    }
+
+    const updated = transitionTransactionStatus(
+      tx.transaction_id,
+      'EXPIRED',
+      'MANUAL_ADMIN_RESOLVE',
+      `Ditutup manual oleh ${params.actor.id} (${params.actor.role}): ${cleanReason}`,
+      {
+        paymentStatus: 'EXPIRED',
+        supplierMessage: `Ditutup manual: ${cleanReason}`.slice(0, 250),
+        completedAt: nowIso,
+      }
+    );
+
+    await deleteQrMessagesForTransaction(tx).catch(() => undefined);
+
+    emitTransactionLogToGroups({
+      eventKey: 'manual-expired',
+      transactionId: tx.transaction_id,
+      customerDisplayId: resolveCustomerDisplayId(tx.customer_id, tx.platform),
+      productName: tx.product_name_snapshot,
+      destination: tx.destination,
+      platform: tx.platform,
+      amount: tx.payment_amount,
+      status: 'EXPIRED',
+      note: `Ditutup manual (${params.actor.id}): ${cleanReason}`,
+    });
+
+    return { transaction: updated };
+  }
+
+  if (tx.payment_status !== 'PAID') {
+    throw new ManualResolveError(
+      'Pembayaran belum lunas (bukan PAID); hanya bisa ditutup sebagai EXPIRED',
+      400
+    );
+  }
+
+  if (!['PAID', 'PAID_PROCESSING', 'SUPPLIER_PENDING', 'SUPPLIER_PROCESSING', 'UNKNOWN'].includes(tx.transaction_status)) {
+    throw new ManualResolveError(
+      `Status ${tx.transaction_status} tidak memenuhi syarat penyelesaian manual transaksi tertahan`,
+      409
+    );
+  }
+
+  const cus = db.prepare('SELECT customer_code FROM customers WHERE id = ?').get(tx.customer_id) as {
+    customer_code: string;
+  };
+
+  if (params.resolution === 'SUCCESS') {
+    const cleanSn = (params.sn || '').trim().slice(0, 200) || null;
+    withTransaction((txDb) => {
+      txDb
+        .prepare(
+          `INSERT OR IGNORE INTO supplier_jobs (transaction_id, status, attempts, next_attempt_at, created_at, updated_at)
+           VALUES (?, 'COMPLETED', 1, ?, ?, ?)`
+        )
+        .run(tx.transaction_id, nowIso, nowIso, nowIso);
+      txDb
+        .prepare(
+          `UPDATE supplier_jobs
+           SET status = 'COMPLETED', last_attempt_at = ?, last_error = NULL, locked_by = NULL, locked_at = NULL, updated_at = ?
+           WHERE transaction_id = ?`
+        )
+        .run(nowIso, nowIso, tx.transaction_id);
+    }, db);
+
+    const updated = transitionTransactionStatus(
+      tx.transaction_id,
+      'SUCCESS',
+      'MANUAL_ADMIN_RESOLVE',
+      `Diselesaikan SUKSES manual oleh ${params.actor.id} (${params.actor.role}): ${cleanReason}`,
+      {
+        supplierStatus: 'SUCCESS',
+        supplierReference: tx.supplier_reference || tx.transaction_id,
+        supplierSn: cleanSn,
+        supplierMessage: cleanReason,
+        completedAt: nowIso,
+      }
+    );
+
+    emitSupplierSuccessEffects(
+      updated,
+      cus.customer_code,
+      { sn: cleanSn, refId: updated.supplier_reference || updated.transaction_id },
+      nowIso
+    );
+
+    return { transaction: updated };
+  }
+
+  // FAILED_REFUND
+  withTransaction((txDb) => {
+    txDb
+      .prepare(
+        `INSERT OR IGNORE INTO supplier_jobs (transaction_id, status, attempts, next_attempt_at, created_at, updated_at)
+         VALUES (?, 'FAILED_DEFINITIVE', 1, ?, ?, ?)`
+      )
+      .run(tx.transaction_id, nowIso, nowIso, nowIso);
+    txDb
+      .prepare(
+        `UPDATE supplier_jobs
+         SET status = 'FAILED_DEFINITIVE', last_attempt_at = ?, last_error = ?, locked_by = NULL, locked_at = NULL, updated_at = ?
+         WHERE transaction_id = ?`
+      )
+      .run(nowIso, cleanReason, nowIso, tx.transaction_id);
+  }, db);
+
+  transitionTransactionStatus(
+    tx.transaction_id,
+    'FAILED',
+    'MANUAL_ADMIN_RESOLVE',
+    `Diselesaikan GAGAL manual oleh ${params.actor.id} (${params.actor.role}): ${cleanReason}`,
+    {
+      supplierStatus: 'FAILED',
+      supplierReference: tx.supplier_reference || tx.transaction_id,
+      supplierMessage: cleanReason,
+      completedAt: nowIso,
+    }
+  );
+
+  const refundRes = processAutomaticRefund(
+    tx.transaction_id,
+    'MANUAL_ADMIN_RESOLVE',
+    cleanReason
+  );
+
+  const finalTx = db
+    .prepare('SELECT * FROM transactions WHERE transaction_id = ?')
+    .get(tx.transaction_id) as TransactionRow;
+
+  return {
+    transaction: finalTx,
+    refundAmount: refundRes.amount,
+    alreadyRefunded: refundRes.alreadyRefunded,
+  };
 }

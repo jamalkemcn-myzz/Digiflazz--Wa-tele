@@ -75,7 +75,11 @@ import {
   removeAdminIdentity,
   resetAdminsAndSyncOwner,
 } from '../../services/admin.service';
-import { reconcileSingleTransactionManual } from '../../services/reconciliation.service';
+import {
+  ManualResolveError,
+  manualResolvePendingTransaction,
+  reconcileSingleTransactionManual,
+} from '../../services/reconciliation.service';
 import { digiflazzService } from '../../integrations/digiflazz.service';
 import { whatsappService } from '../../bots/whatsapp.service';
 import { telegramService } from '../../bots/telegram.service';
@@ -255,6 +259,65 @@ adminRouter.post(
       res.json({ ok: true, data: result });
     } catch (err) {
       if (err instanceof SupplierRetryError) {
+        res.status(err.statusCode).json({ ok: false, error: err.message });
+        return;
+      }
+      next(err);
+    }
+  }
+);
+
+adminRouter.post(
+  '/transactions/:transactionId/manual-resolve',
+  requirePermission('transactions:reconcile'),
+  async (req: Request, res: Response, next) => {
+    try {
+      const txId = String(req.params.transactionId);
+      const resolution = String(req.body?.resolution || '').toUpperCase();
+      if (!['EXPIRED', 'SUCCESS', 'FAILED_REFUND'].includes(resolution)) {
+        res.status(400).json({ ok: false, error: 'Tipe penyelesaian harus EXPIRED, SUCCESS, atau FAILED_REFUND' });
+        return;
+      }
+
+      if (resolution === 'SUCCESS' || resolution === 'FAILED_REFUND') {
+        const canAdjust = hasPermission(req.admin!.role, req.admin!.permissions, 'refunds:adjust');
+        if (!canAdjust) {
+          res.status(403).json({
+            ok: false,
+            error: 'Hanya OWNER atau admin dengan izin refunds:adjust yang dapat menyelesaikan transaksi PAID secara manual',
+          });
+          return;
+        }
+      }
+
+      const result = await manualResolvePendingTransaction({
+        transactionId: txId,
+        resolution: resolution as 'EXPIRED' | 'SUCCESS' | 'FAILED_REFUND',
+        reason: typeof req.body?.reason === 'string' ? req.body.reason : '',
+        sn: typeof req.body?.sn === 'string' ? req.body.sn : undefined,
+        actor: {
+          id: req.admin!.username,
+          role: req.admin!.role,
+        },
+      });
+
+      recordAuditLog({
+        actorId: req.admin!.username,
+        actorRole: req.admin!.role,
+        action: 'TRANSACTION_MANUAL_RESOLVE',
+        targetType: 'TRANSACTION',
+        targetId: txId,
+        details: {
+          resolution,
+          reason: typeof req.body?.reason === 'string' ? req.body.reason.slice(0, 220) : '',
+          finalStatus: result.transaction.transaction_status,
+          refundAmount: result.refundAmount ?? null,
+        },
+      });
+
+      res.json({ ok: true, data: result });
+    } catch (err) {
+      if (err instanceof ManualResolveError) {
         res.status(err.statusCode).json({ ok: false, error: err.message });
         return;
       }

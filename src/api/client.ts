@@ -144,6 +144,21 @@ export const api = {
     }>(`/api/admin/transactions/${encodeURIComponent(txId)}/retry-supplier`, {
       method: 'POST',
     }),
+  manualResolveTransaction: (
+    txId: string,
+    payload: { resolution: 'EXPIRED' | 'SUCCESS' | 'FAILED_REFUND'; reason: string; sn?: string }
+  ) =>
+    requestJson<{
+      ok: true;
+      data: {
+        transaction: any;
+        refundAmount?: number;
+        alreadyRefunded?: boolean;
+      };
+    }>(`/api/admin/transactions/${encodeURIComponent(txId)}/manual-resolve`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 
   getProducts: (params: Record<string, string | number | undefined>) => {
     const qs = new URLSearchParams();
