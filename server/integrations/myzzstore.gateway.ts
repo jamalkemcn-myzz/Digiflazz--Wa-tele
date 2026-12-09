@@ -132,11 +132,11 @@ export class MyZZStoreGateway implements PaymentGatewayPort {
       isFalseFlag(obj.is_paid)
     ) {
       status = 'PENDING';
-    } else if (['EXPIRED', 'TIMEOUT'].includes(upper)) {
+    } else if (['EXPIRED', 'EXPIRE', 'TIMEOUT', 'KADALUARSA', 'KEDALUWARSA'].includes(upper)) {
       status = 'EXPIRED';
-    } else if (['CANCELLED', 'CANCELED', 'VOID'].includes(upper)) {
+    } else if (['CANCELLED', 'CANCELED', 'CANCEL', 'VOID', 'BATAL', 'DIBATALKAN'].includes(upper)) {
       status = 'CANCELLED';
-    } else if (['FAILED', 'ERROR', 'REJECTED'].includes(upper)) {
+    } else if (['FAILED', 'FAIL', 'ERROR', 'REJECTED', 'GAGAL'].includes(upper)) {
       status = 'FAILED';
     }
 

@@ -1410,6 +1410,17 @@ export async function processSingleSupplierJob(
         status: 'SUPPLIER_PENDING',
         note: 'Menunggu hasil supplier (inquiry terjadwal)',
       });
+    } else {
+      db.prepare(
+        `UPDATE transactions
+         SET supplier_message = ?, supplier_reference = COALESCE(NULLIF(TRIM(?), ''), supplier_reference), updated_at = ?
+         WHERE transaction_id = ?`
+      ).run(
+        (resp.message || 'Pending').slice(0, 250),
+        resp.refId || activeRefId || '',
+        finishNow,
+        tx.transaction_id
+      );
     }
 
     return { handled: true, status: 'PENDING' };

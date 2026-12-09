@@ -5499,6 +5499,72 @@ test('42. Log report formatters produce clean structured boxes without raw SN bl
   assert.match(statusText, /🟢 RUNNING/);
 });
 
+test('43. Manual reconciliation recovers PAID/SUPPLIER_PENDING even if supplier_jobs was missing and parses gateway kadaluarsa/batal', async () => {
+  const { reconcileSingleTransactionManual } = await import('./reconciliation.service');
+  const { MyZZStoreGateway } = await import('../integrations/myzzstore.gateway');
+  const gw = new MyZZStoreGateway();
+  assert.equal(gw.parseGatewayResponse({ status: 'kadaluarsa' }).status, 'EXPIRED');
+  assert.equal(gw.parseGatewayResponse({ status: 'batal' }).status, 'CANCELLED');
+  assert.equal(gw.parseGatewayResponse({ status: 'gagal' }).status, 'FAILED');
+
+  const prodRes = await createOrder(
+    {
+      platform: 'TELEGRAM',
+      platformUserId: '88112233',
+      platformUsername: 'rec_tester',
+      productSkuOrId: 'URGENT_NOTIF_10K',
+      destination: '081288112233',
+      paymentMethod: 'QRIS',
+    },
+    {
+      ...gw,
+      isConfigured: () => true,
+      getMissingConfiguration: () => [],
+      async createPayment() {
+        return { ok: true, mappedStatus: 'PENDING' as const, gatewayReference: 'GW-REC-43', qrString: '000201REC' };
+      },
+      async checkPaymentStatus() {
+        return { ok: true, gatewayReference: 'GW-REC-43', mappedStatus: 'PAID' as const };
+      },
+      verifyCallback: () => ({ valid: false, mappedStatus: 'UNKNOWN' as const, safePayload: {} }),
+      async cancelPayment() {
+        return { ok: true, supported: true, mappedStatus: 'CANCELLED' as const };
+      },
+    }
+  );
+  assert.equal(prodRes.ok, true);
+  const txId = prodRes.transaction!.transaction_id;
+
+  handleVerifiedPaymentPaid(txId, 'TEST_REC_PAID', new Date().toISOString(), 'GW-REC-43');
+  const db = getDb();
+  // Simulate missing supplier_jobs row while transaction stays SUPPLIER_PENDING
+  db.prepare('DELETE FROM supplier_jobs WHERE transaction_id = ?').run(txId);
+  db.prepare(`UPDATE transactions SET transaction_status = 'SUPPLIER_PENDING', supplier_status = 'PENDING' WHERE transaction_id = ?`).run(txId);
+
+  const okSupplier = new DigiflazzService({
+    isConfigured: () => true,
+    async fetchPriceList() {
+      return { ok: true, items: [] };
+    },
+    async createTransaction() {
+      return { ok: true, mappedStatus: 'SUCCESS', refId: txId, sn: 'SN-REC-43', message: 'Sukses' };
+    },
+    async inquireTransaction() {
+      return { ok: true, mappedStatus: 'SUCCESS', refId: txId, sn: 'SN-REC-43', message: 'Sukses' };
+    },
+    async checkBalance() {
+      return { ok: true, balance: 100000 };
+    },
+  });
+
+  const reconciled = (await reconcileSingleTransactionManual(txId, gw, okSupplier)) as {
+    transaction_status: string;
+    supplier_sn: string | null;
+  };
+  assert.equal(reconciled.transaction_status, 'SUCCESS');
+  assert.equal(reconciled.supplier_sn, 'SN-REC-43');
+});
+
 test.after(() => {
   closeDb();
   fs.rmSync(tempDir, { recursive: true, force: true });

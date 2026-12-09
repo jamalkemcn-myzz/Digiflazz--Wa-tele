@@ -100,8 +100,9 @@ export function TransactionsPage({ permissions }: { permissions: string[] }) {
       const res = await api.reconcileTransaction(txId);
       const updated = res.data;
       await openDetail(txId);
+      const msgSuffix = updated?.supplier_message ? ` · Info Supplier: ${updated.supplier_message}` : '';
       setFeedback(
-        `Rekonsiliasi untuk ${txId} selesai → Status: ${updated?.transaction_status || '-'} (Pembayaran: ${updated?.payment_status || '-'}).`
+        `Rekonsiliasi untuk ${txId} selesai → Status: ${updated?.transaction_status || '-'} (Pembayaran: ${updated?.payment_status || '-'}${msgSuffix}).`
       );
       await load(pagination.page);
     } catch (err) {

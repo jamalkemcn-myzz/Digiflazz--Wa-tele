@@ -21,6 +21,7 @@ export async function pollPendingPayments(
     .prepare(
       `SELECT * FROM transactions
        WHERE transaction_status IN ('PENDING_PAYMENT', 'PAYMENT_PROCESSING')
+          OR (transaction_status = 'CREATED' AND payment_method = 'QRIS' AND created_at <= datetime('now', '-2 minutes'))
        ORDER BY id ASC LIMIT 30`
     )
     .all() as TransactionRow[];
@@ -30,7 +31,10 @@ export async function pollPendingPayments(
   let unknown = 0;
 
   for (const tx of pending) {
-    const isPastExpiry = tx.expired_at ? Date.now() >= new Date(tx.expired_at).getTime() : false;
+    const fallbackExpiryMs = new Date(tx.created_at).getTime() + 5 * 60_000;
+    const isPastExpiry = tx.expired_at
+      ? Date.now() >= new Date(tx.expired_at).getTime()
+      : Number.isFinite(fallbackExpiryMs) && Date.now() >= fallbackExpiryMs;
 
     if (isPastExpiry) {
       const outcome = await finalizeExpiredInvoice(tx, 'PAYMENT_POLLER', gateway);
@@ -86,7 +90,7 @@ export async function reconcileUnknownAndMissedCallbacks(
       `SELECT * FROM transactions
        WHERE (transaction_status = 'UNKNOWN' AND payment_status IN ('CREATED', 'PENDING', 'PROCESSING', 'UNKNOWN'))
           OR (transaction_status = 'EXPIRED' AND payment_status != 'PAID' AND gateway_reference IS NOT NULL AND updated_at >= datetime('now', '-2 hours'))
-       ORDER BY id ASC LIMIT 25`
+       ORDER BY updated_at ASC, id ASC LIMIT 25`
     )
     .all() as TransactionRow[];
 

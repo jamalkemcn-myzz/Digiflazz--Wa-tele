@@ -21,7 +21,7 @@ export async function pollPendingSupplierJobs(
     .prepare(
       `SELECT transaction_id FROM supplier_jobs
        WHERE status IN ('PENDING', 'UNKNOWN') AND next_attempt_at <= ?
-       ORDER BY id ASC LIMIT 20`
+       ORDER BY next_attempt_at ASC, id ASC LIMIT 20`
     )
     .all(now) as Array<{ transaction_id: string }>;
 
@@ -192,11 +192,27 @@ export async function reconcileSingleTransactionManual(
     .prepare('SELECT * FROM transactions WHERE transaction_id = ?')
     .get(transactionId) as TransactionRow;
 
-  if (refreshed.payment_status === 'PAID' && !['SUCCESS', 'REFUNDED'].includes(refreshed.transaction_status)) {
-    // Make sure job is due now so manual inquiry runs immediately
+  if (
+    refreshed.payment_status === 'PAID' &&
+    ['PAID', 'PAID_PROCESSING', 'SUPPLIER_PENDING', 'SUPPLIER_PROCESSING', 'UNKNOWN'].includes(
+      refreshed.transaction_status
+    )
+  ) {
+    const nowIso = new Date().toISOString();
+    // Ensure supplier_jobs row exists and is runnable so manual inquiry always executes immediately
     db.prepare(
-      `UPDATE supplier_jobs SET next_attempt_at = ?, locked_by = NULL, locked_at = NULL WHERE transaction_id = ?`
-    ).run(new Date().toISOString(), transactionId);
+      `INSERT OR IGNORE INTO supplier_jobs (transaction_id, status, attempts, next_attempt_at, created_at, updated_at)
+       VALUES (?, 'PENDING', 0, ?, ?, ?)`
+    ).run(transactionId, nowIso, nowIso, nowIso);
+    db.prepare(
+      `UPDATE supplier_jobs
+       SET status = CASE WHEN status IN ('PENDING', 'UNKNOWN') THEN status ELSE 'PENDING' END,
+           next_attempt_at = ?,
+           locked_by = NULL,
+           locked_at = NULL,
+           updated_at = ?
+       WHERE transaction_id = ?`
+    ).run(nowIso, nowIso, transactionId);
     await processSingleSupplierJob(transactionId, 'manual-reconcile', supplier);
   }
 
