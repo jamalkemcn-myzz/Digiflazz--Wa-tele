@@ -737,7 +737,7 @@ test('Bot Demo Simulator: simulates WhatsApp & Telegram replies, inline callback
     actor: { id: 'testowner', role: 'OWNER' },
   });
   assert.equal(waMenu.replies.length, 1);
-  assert.match(waMenu.replies[0].text, /Selamat datang di/i);
+  assert.match(waMenu.replies[0].text, /Pusat Layanan Produk Digital & PPOB/i);
   assert.ok(waMenu.replies[0].buttons && waMenu.replies[0].buttons.length === 3);
 
   // Unprefixed greeting ("halo apakabar") opens Main Menu on WhatsApp without requiring ! or . prefix
@@ -749,7 +749,7 @@ test('Bot Demo Simulator: simulates WhatsApp & Telegram replies, inline callback
     actor: { id: 'testowner', role: 'OWNER' },
   });
   assert.equal(waNoPrefix.replies.length, 1);
-  assert.match(waNoPrefix.replies[0].text, /Selamat datang di/i);
+  assert.match(waNoPrefix.replies[0].text, /Pusat Layanan Produk Digital & PPOB/i);
 
   // Unknown command (without prefix) returns warm message + clickable menu buttons
   const waUnknown = await runBotDemoInteraction({
@@ -1700,19 +1700,22 @@ test('PulsaSync Bot Revision: SHOP_NAME env, /start greeting & buttons, /profil 
   const { handleWhatsappCommand, clearWhatsappCooldown } = await import('../bots/whatsapp.command-handler');
   clearWhatsappCooldown();
 
-  // Verify 6 main menu buttons & absence of Deposit button on Telegram
+  // Verify 5 main menu buttons (1-2-2 layout) & absence of Deposit / Semua Produk button on Telegram
+  assert.deepEqual(
+    TG_MAIN_MENU_BUTTONS.map((row) => row.length),
+    [1, 2, 2]
+  );
   const tgButtonLabels = TG_MAIN_MENU_BUTTONS.flat().map((b) => b.text);
   assert.deepEqual(tgButtonLabels, [
-    '📂 Kategori Produk',
-    '🛒 Daftar Produk',
-    '👤 Profil & Saldo',
-    '🎟️ Redeem Voucher',
-    '📜 Riwayat Transaksi',
+    '🛒 Beli Produk',
+    '👤 Profil Saya',
+    '📜 Riwayat Order',
+    '🎟️ Pakai Voucher',
     '👨‍💼 Hubungi Admin',
   ]);
-  assert.equal(tgButtonLabels.some((t) => /deposit/i.test(t)), false);
+  assert.equal(tgButtonLabels.some((t) => /deposit|semua produk/i.test(t)), false);
 
-  // Telegram /start renders exact greeting, SHOP_NAME, user summary & buttons (without Total Pengguna Bot)
+  // Telegram /start renders clean dashboard-card header, subtitle, summary, CTA & buttons (without Mode aktif / user clutter)
   const tgStartReplies: Array<{ text: string; buttons?: unknown }> = [];
   await dispatchTelegramCommand(
     {
@@ -1723,14 +1726,12 @@ test('PulsaSync Bot Revision: SHOP_NAME env, /start greeting & buttons, /profil 
     { userId: '910001', username: '@nadia_tg', displayName: 'Nadia Putri', text: '/start' }
   );
   const startMsg = tgStartReplies[0].text;
-  assert.ok(startMsg.includes('Halo Kak Nadia Putri!'));
-  assert.ok(startMsg.includes('Selamat datang di Toko PulsaSync Jaya — Layanan Pelanggan.'));
-  assert.ok(
-    startMsg.includes('Silakan pilih menu lewat tombol praktis di bawah tanpa perlu mengetik perintah manual:')
-  );
-  assert.ok(startMsg.includes('ID User: 910001'));
-  assert.match(startMsg, /Status:\s*Member/);
-  assert.equal(/Total Pengguna Bot/i.test(startMsg), false);
+  assert.ok(startMsg.includes('🛍️ *Toko PulsaSync Jaya*'));
+  assert.ok(startMsg.includes('*Pusat Layanan Produk Digital & PPOB*'));
+  assert.ok(startMsg.includes('Kelola pembelian pulsa, paket data, token listrik, saldo, voucher, dan riwayat transaksi melalui satu dashboard.'));
+  assert.ok(startMsg.includes('Silakan pilih menu yang kamu perlukan di bawah ini.'));
+  assert.equal(/Mode aktif|\/mode/i.test(startMsg), false);
+  assert.equal(/ID User:|Total Pengguna Bot/i.test(startMsg), false);
 
   // Telegram /profil renders Akun & Keuangan sections cleanly
   const tgProfileReplies: string[] = [];
@@ -1766,26 +1767,29 @@ test('PulsaSync Bot Revision: SHOP_NAME env, /start greeting & buttons, /profil 
     },
   };
 
-  // Unprefixed 'start' works immediately and renders exact greeting, SHOP_NAME, and 6 buttons
+  // Unprefixed 'start' works immediately and renders clean shop header, SHOP_NAME, and 5 buttons
   await handleWhatsappCommand(waTransport, '628777000111', 'start', 'Andi WA', { now: 10_000 });
   assert.equal(waSent.length, 1);
-  assert.ok(waSent[0].text.includes('Halo Kak Andi WA!'));
-  assert.ok(waSent[0].text.includes('Selamat datang di Toko PulsaSync Jaya — Layanan Pelanggan.'));
+  assert.ok(waSent[0].text.includes('🛍️ *Toko PulsaSync Jaya*'));
+  assert.ok(waSent[0].text.includes('*Pusat Layanan Produk Digital & PPOB*'));
+  assert.equal(/Mode aktif|\/mode/i.test(waSent[0].text), false);
   assert.equal(/tombol praktis di bawah/i.test(waSent[0].text), false);
-  assert.ok(waSent[0].text.includes('ID User: 628777000111'));
-  assert.ok(waSent[0].text.includes('*1.* 📂 Kategori Produk'));
-  assert.ok(waSent[0].text.includes('*6.* 👨‍💼 Hubungi Admin'));
-  assert.equal(/Total Pengguna Bot/i.test(waSent[0].text), false);
+  assert.ok(waSent[0].text.includes('*1.* 🛒 Beli Produk'));
+  assert.ok(waSent[0].text.includes('*5.* 👨‍💼 Hubungi Admin'));
+  assert.equal(/Semua Produk|Total Pengguna Bot/i.test(waSent[0].text), false);
+  assert.deepEqual(
+    (waSent[0].buttons || []).map((row) => row.length),
+    [1, 2, 2]
+  );
   const waBtns = (waSent[0].buttons || []).flat().map((b) => b.text);
   assert.deepEqual(waBtns, [
-    '📂 Kategori Produk',
-    '🛒 Daftar Produk',
-    '👤 Profil & Saldo',
-    '🎟️ Redeem Voucher',
-    '📜 Riwayat Transaksi',
+    '🛒 Beli Produk',
+    '👤 Profil Saya',
+    '📜 Riwayat Order',
+    '🎟️ Pakai Voucher',
     '👨‍💼 Hubungi Admin',
   ]);
-  assert.equal(waBtns.some((t) => /deposit/i.test(t)), false);
+  assert.equal(waBtns.some((t) => /deposit|semua produk/i.test(t)), false);
 
   // Unprefixed 'profil' and 'halo kak' also work directly after cooldown
   await handleWhatsappCommand(waTransport, '628777000111', 'profil', 'Andi WA', { now: 15_000 });
@@ -1796,7 +1800,7 @@ test('PulsaSync Bot Revision: SHOP_NAME env, /start greeting & buttons, /profil 
 
   await handleWhatsappCommand(waTransport, '628777000111', 'halo kak', 'Andi WA', { now: 20_000 });
   assert.equal(waSent.length, 3);
-  assert.ok(waSent[2].text.includes('Selamat datang di Toko PulsaSync Jaya — Layanan Pelanggan.'));
+  assert.ok(waSent[2].text.includes('*Pusat Layanan Produk Digital & PPOB*'));
 
   // Optional prefix (.start) also still works
   await handleWhatsappCommand(waTransport, '628777000111', '.start', 'Andi WA', { now: 25_000 });
@@ -1831,8 +1835,8 @@ test('PulsaSync Bot Revision: SHOP_NAME env, /start greeting & buttons, /profil 
   // Unknown input "P" on real WhatsApp renders full numbered menu options directly in text
   await handleWhatsappCommand(waTransport, '628777000444', 'P', 'Dina WA', { now: 40_000 });
   assert.equal(waSent.length, 10);
-  assert.ok(waSent[9].text.includes('*1.* 📂 Kategori Produk'));
-  assert.ok(waSent[9].text.includes('*6.* 👨‍💼 Hubungi Admin'));
+  assert.ok(waSent[9].text.includes('*1.* 🛒 Beli Produk'));
+  assert.ok(waSent[9].text.includes('*5.* 👨‍💼 Hubungi Admin'));
 });
 
 test('Production config boots cleanly without SESSION_SECRET and derives strong deterministic/ephemeral secret', async () => {
@@ -3619,14 +3623,14 @@ test('Balance payment method (BALANCE), platform-based User ID (Telegram ID / WA
             fromMe: false,
           },
           pushName: 'Musa',
-          message: { conversation: 'menu' },
+          message: { conversation: 'profil' },
         },
       ],
     }
   );
   assert.equal(lidReplies.length, 1);
   assert.equal(lidReplies[0].to, '229847182931@lid');
-  assert.ok(lidReplies[0].text.includes('ID User: 6285169758268'));
+  assert.ok(lidReplies[0].text.includes('ID: 6285169758268'));
   assert.equal(lidReplies[0].text.includes('CUS-'), false);
 
   // 3. Insufficient balance rejection (atomic check, ledger untouched)

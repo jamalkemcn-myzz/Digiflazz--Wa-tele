@@ -106,15 +106,14 @@ export interface WhatsappCommandOptions {
 
 const MAIN_MENU_BUTTONS: WhatsappQuickButton[][] = [
   [
-    { text: '📂 Kategori Produk', replyText: '!kategori' },
-    { text: '🛒 Daftar Produk', replyText: '!produk' },
+    { text: '🛒 Beli Produk', replyText: '!kategori' },
   ],
   [
-    { text: '👤 Profil & Saldo', replyText: '!profil' },
-    { text: '🎟️ Redeem Voucher', replyText: '!voucher' },
+    { text: '👤 Profil Saya', replyText: '!profil' },
+    { text: '📜 Riwayat Order', replyText: '!riwayat' },
   ],
   [
-    { text: '📜 Riwayat Transaksi', replyText: '!riwayat' },
+    { text: '🎟️ Pakai Voucher', replyText: '!voucher' },
     { text: '👨‍💼 Hubungi Admin', replyText: '!kontak' },
   ],
 ];
@@ -281,12 +280,11 @@ async function sendMainMenu(
         supportsButtons: hasButtons,
       })}\n\n` +
       `*Menu Utama:*\n` +
-      `*1.* 📂 Kategori Produk (kategori)\n` +
-      `*2.* 🛒 Daftar Produk (produk)\n` +
-      `*3.* 👤 Profil & Saldo (profil)\n` +
-      `*4.* 🎟️ Redeem Voucher (voucher)\n` +
-      `*5.* 📜 Riwayat Transaksi (riwayat)\n` +
-      `*6.* 👨‍💼 Hubungi Admin (kontak)\n\n` +
+      `*1.* 🛒 Beli Produk (kategori)\n` +
+      `*2.* 👤 Profil Saya (profil)\n` +
+      `*3.* 📜 Riwayat Order (riwayat)\n` +
+      `*4.* 🎟️ Pakai Voucher (voucher)\n` +
+      `*5.* 👨‍💼 Hubungi Admin (kontak)\n\n` +
       (hasButtons
         ? `_Ketik angka/perintah di atas atau tap tombol di bawah._`
         : `_Balas *angka* (misal: *1*) atau ketik *nama menu* (misal: *kategori*)._`),
@@ -2565,13 +2563,12 @@ export async function handleWhatsappCommand(
         }
         return;
       }
-    } else if (numericChoice >= 1 && numericChoice <= 6) {
+    } else if (numericChoice >= 1 && numericChoice <= 5) {
       if (numericChoice === 1) return sendCategoryList(sock, jid, dryRun);
-      if (numericChoice === 2) return sendProductPage(sock, jid, { page: 1 }, dryRun);
-      if (numericChoice === 3) return sendWhatsappProfile(sock, jid, pushName, dryRun);
+      if (numericChoice === 2) return sendWhatsappProfile(sock, jid, pushName, dryRun);
+      if (numericChoice === 3) return sendWhatsappHistory(sock, jid, pushName, dryRun);
       if (numericChoice === 4) return handleWhatsappVoucherCommand(sock, jid, null, dryRun);
-      if (numericChoice === 5) return sendWhatsappHistory(sock, jid, pushName, dryRun);
-      if (numericChoice === 6) return sendWhatsappContactAdmin(sock, jid, dryRun);
+      if (numericChoice === 5) return sendWhatsappContactAdmin(sock, jid, dryRun);
     }
   }
 
@@ -2587,12 +2584,11 @@ export async function handleWhatsappCommand(
     text:
       `${greetingPrefix(pushName)}! Maaf, saya belum memahami perintah "${trimmed}".\n\n` +
       `Silakan balas *angka* atau ketik menu berikut ya Kak:\n` +
-      `*1.* 📂 Kategori Produk (kategori)\n` +
-      `*2.* 🛒 Daftar Produk (produk)\n` +
-      `*3.* 👤 Profil & Saldo (profil)\n` +
-      `*4.* 🎟️ Redeem Voucher (voucher)\n` +
-      `*5.* 📜 Riwayat Transaksi (riwayat)\n` +
-      `*6.* 👨‍💼 Hubungi Admin (kontak)`,
+      `*1.* 🛒 Beli Produk (kategori)\n` +
+      `*2.* 👤 Profil Saya (profil)\n` +
+      `*3.* 📜 Riwayat Order (riwayat)\n` +
+      `*4.* 🎟️ Pakai Voucher (voucher)\n` +
+      `*5.* 👨‍💼 Hubungi Admin (kontak)`,
     quickReplies: MAIN_MENU_BUTTONS,
   });
 }

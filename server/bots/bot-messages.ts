@@ -38,17 +38,15 @@ export function formatStartMessage(params: {
   totalUsers?: number;
   supportsButtons?: boolean;
 }): string {
-  const name = resolveDisplayName(params.displayName, params.username);
-  const subtitle =
+  const prompt =
     params.supportsButtons === false
-      ? 'Silakan pilih menu dengan membalas angka atau ketik perintah di bawah ini:'
-      : 'Silakan pilih menu lewat tombol praktis di bawah tanpa perlu mengetik perintah manual:';
+      ? 'Silakan pilih menu yang kamu perlukan di bawah ini:'
+      : 'Silakan pilih menu yang kamu perlukan di bawah ini.';
   return (
-    `Halo Kak ${name}!\n` +
-    `Selamat datang di ${params.shopName} — Layanan Pelanggan.\n` +
-    `${subtitle}\n\n` +
-    `• ID User: ${params.userId}\n` +
-    `• Status: ${params.isAdmin ? 'Admin' : 'Member'}`
+    `🛍️ *${params.shopName}*\n` +
+    `*Pusat Layanan Produk Digital & PPOB*\n\n` +
+    `Kelola pembelian pulsa, paket data, token listrik, saldo, voucher, dan riwayat transaksi melalui satu dashboard.\n\n` +
+    `${prompt}`
   );
 }
 
