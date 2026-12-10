@@ -124,14 +124,15 @@ export interface TelegramCommandOptions {
 
 export const TG_MAIN_MENU_BUTTONS: TelegramInlineButton[][] = [
   [
-    { text: '🛒 Beli Produk', callbackData: 'CAT_LIST' },
+    { text: '📂 Kategori Produk', callbackData: 'CAT_LIST' },
+    { text: '🛒 Daftar Produk', callbackData: 'PROD_PAGE_1' },
   ],
   [
-    { text: '👤 Profil Saya', callbackData: 'MY_PROFILE' },
-    { text: '📜 Riwayat Order', callbackData: 'MY_HISTORY' },
+    { text: '👤 Profil & Saldo', callbackData: 'MY_PROFILE' },
+    { text: '🎟️ Redeem Voucher', callbackData: 'REDEEM_VOUCHER' },
   ],
   [
-    { text: '🎟️ Pakai Voucher', callbackData: 'REDEEM_VOUCHER' },
+    { text: '📜 Riwayat Transaksi', callbackData: 'MY_HISTORY' },
     { text: '👨‍💼 Hubungi Admin', callbackData: 'CONTACT_ADMIN' },
   ],
 ];
@@ -152,14 +153,15 @@ export function getTelegramMainMenuButtons(cfg = config): TelegramInlineButton[]
   const adminUrl = getTelegramAdminProfileUrl(cfg);
   return [
     [
-      { text: '🛒 Beli Produk', callbackData: 'CAT_LIST' },
+      { text: '📂 Kategori Produk', callbackData: 'CAT_LIST' },
+      { text: '🛒 Daftar Produk', callbackData: 'PROD_PAGE_1' },
     ],
     [
-      { text: '👤 Profil Saya', callbackData: 'MY_PROFILE' },
-      { text: '📜 Riwayat Order', callbackData: 'MY_HISTORY' },
+      { text: '👤 Profil & Saldo', callbackData: 'MY_PROFILE' },
+      { text: '🎟️ Redeem Voucher', callbackData: 'REDEEM_VOUCHER' },
     ],
     [
-      { text: '🎟️ Pakai Voucher', callbackData: 'REDEEM_VOUCHER' },
+      { text: '📜 Riwayat Transaksi', callbackData: 'MY_HISTORY' },
       adminUrl
         ? { text: '👨‍💼 Hubungi Admin', url: adminUrl }
         : { text: '👨‍💼 Hubungi Admin', callbackData: 'CONTACT_ADMIN' },
