@@ -71,7 +71,10 @@ test('Percentage margin supports optional maxMargin cap (e.g. 30% max Rp3.000)',
   assert.equal(uncapped.sellingPrice, 6500);
 });
 
-test('Unique code selection avoids active payment amount collisions in 1..99', () => {
+test('Unique code selection returns 0 when disabled and avoids collisions when 1..99 is enabled', () => {
+  assert.equal(selectAvailableUniqueCode(10000, new Set([10000]), 0, 0), 0);
+  assert.equal(computeFinalPaymentAmount(11000, 1000, 0), 10000);
+
   const active = new Set<number>();
   for (let i = 1; i <= 98; i++) {
     active.add(10000 + i);

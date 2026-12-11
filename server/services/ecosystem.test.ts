@@ -27,6 +27,7 @@ import { setGlobalMargin, setCategoryMargin, listMarginHistory } from './margin.
 import { createCoupon } from './coupon.service';
 import {
   createOrder,
+  previewOrderDryRun,
   handleVerifiedPaymentPaid,
   processSingleSupplierJob,
   transitionTransactionStatus,
@@ -346,12 +347,9 @@ test('Scenario A & F: Full order -> coupon -> unique code -> anti-double-order -
   );
   assert.equal(order1.ok, true);
   assert.ok(order1.transaction);
-  assert.ok(order1.transaction.unique_code >= 1 && order1.transaction.unique_code <= 99);
+  assert.equal(order1.transaction.unique_code, 0);
   assert.equal(order1.transaction.discount_snapshot, 500);
-  assert.equal(
-    order1.transaction.payment_amount,
-    11200 - 500 + order1.transaction.unique_code
-  );
+  assert.equal(order1.transaction.payment_amount, 11200 - 500);
 
   // Anti-Double-Order: second order for same customer rejected while first is active
   const order2 = await createOrder(
@@ -3688,7 +3686,8 @@ test('Balance payment method (BALANCE), platform-based User ID (Telegram ID / WA
   );
   const confirmMsg = tgPromptReplies[1];
   assert.ok(confirmMsg.text.includes('Saldo Anda: Rp50.000'));
-  assert.ok(confirmMsg.text.includes('Total Bayar via Saldo: Rp20.000'));
+  assert.ok(confirmMsg.text.includes('Total Bayar: Rp20.000'));
+  assert.ok(!confirmMsg.text.includes('Kode Unik'));
   const confirmBtns = (confirmMsg.buttons || []).flat().map((b) => b.callbackData);
   assert.ok(confirmBtns.includes('CONFIRM_ORDER_BALANCE'));
   assert.ok(confirmBtns.includes('CONFIRM_ORDER'));
@@ -3814,7 +3813,8 @@ test('Balance payment method (BALANCE), platform-based User ID (Telegram ID / WA
   waBrandReplies.length = 0;
   await handleWhatsappCommand(waMockSock, '6285169758268@s.whatsapp.net', 'pilih BAL_ISAT_10', 'Musa', { now: 110_000 });
   await handleWhatsappCommand(waMockSock, '6285169758268@s.whatsapp.net', '085799998888', 'Musa', { now: 115_000 });
-  assert.ok(waBrandReplies[1].text.includes('Total Bayar via Saldo: *Rp20.000*'));
+  assert.ok(waBrandReplies[1].text.includes('*Total Bayar: Rp20.000*'));
+  assert.ok(!waBrandReplies[1].text.includes('Kode Unik'));
   assert.ok(waBrandReplies[1].text.includes('saldo'));
   await handleWhatsappCommand(waMockSock, '6285169758268@s.whatsapp.net', 'saldo', 'Musa', { now: 120_000 });
   assert.ok(waBrandReplies[2].text.includes('*PEMBAYARAN SALDO BERHASIL*'));
@@ -5808,6 +5808,63 @@ test('45. Telegram callback transport edits inline text messages in-place via ed
   assert.equal(replies.length, 1);
   assert.match(String(replies[0].text), /Selamat datang/i);
   assert.equal(deleteCalls, 0);
+});
+
+test('46. Concurrent QRIS orders from different customers support exact identical payment_amount (unique_code = 0)', async () => {
+  const actor = { id: 'test', role: 'OWNER' as const };
+  setMaintenanceMode(false, actor);
+  const cats = listCategories(true);
+  upsertProduct(
+    {
+      sku: 'EXACT_QRIS_TEST',
+      name: 'Pulsa Exact 15K',
+      categoryId: cats[0]?.id ?? null,
+      supplierPrice: 14000,
+      marginType: 'FIXED',
+      marginValue: 1000,
+    },
+    actor
+  );
+  const gw = new TestPaymentGateway();
+
+  const dry = previewOrderDryRun({
+    platform: 'TELEGRAM',
+    platformUserId: '880001',
+    productSkuOrId: 'EXACT_QRIS_TEST',
+    destination: '081299990001',
+  });
+  assert.equal(dry.ok, true, dry.errorMessage);
+  assert.equal(dry.transaction?.unique_code, 0);
+  const expectedAmount = dry.transaction!.payment_amount;
+  assert.equal(expectedAmount, 15000);
+
+  const ordA = await createOrder(
+    {
+      platform: 'TELEGRAM',
+      platformUserId: '880001',
+      productSkuOrId: 'EXACT_QRIS_TEST',
+      destination: '081299990001',
+      idempotencyKey: 'idem-same-price-a',
+    },
+    gw
+  );
+  const ordB = await createOrder(
+    {
+      platform: 'TELEGRAM',
+      platformUserId: '880002',
+      productSkuOrId: 'EXACT_QRIS_TEST',
+      destination: '081299990002',
+      idempotencyKey: 'idem-same-price-b',
+    },
+    gw
+  );
+
+  assert.equal(ordA.ok, true, ordA.errorMessage);
+  assert.equal(ordB.ok, true, ordB.errorMessage);
+  assert.equal(ordA.transaction?.unique_code, 0);
+  assert.equal(ordB.transaction?.unique_code, 0);
+  assert.equal(ordA.transaction?.payment_amount, expectedAmount);
+  assert.equal(ordB.transaction?.payment_amount, expectedAmount);
 });
 
 test.after(() => {

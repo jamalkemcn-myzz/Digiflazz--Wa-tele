@@ -655,6 +655,15 @@ const MIGRATIONS: Migration[] = [
       `);
     },
   },
+  {
+    id: '009',
+    name: 'drop_unique_active_payment_amount',
+    up: (db) => {
+      db.exec(`
+        DROP INDEX IF EXISTS idx_unique_active_payment_amount;
+      `);
+    },
+  },
 ];
 
 export function runMigrations(customDb?: Database.Database): void {

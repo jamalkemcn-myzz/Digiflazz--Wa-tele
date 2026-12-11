@@ -183,8 +183,8 @@ export function validateAndLoadConfig(env: NodeJS.ProcessEnv = process.env): App
   let waMaxDelay = 60000;
   let invoiceExpiryMinutes = 5;
   let cooldownSeconds = 30;
-  let uniqueCodeMin = 1;
-  let uniqueCodeMax = 99;
+  let uniqueCodeMin = 0;
+  let uniqueCodeMax = 0;
   let linkExpiryMinutes = 5;
   let linkMaxAttempts = 5;
   let paymentPollSeconds = 5;
@@ -239,8 +239,8 @@ export function validateAndLoadConfig(env: NodeJS.ProcessEnv = process.env): App
     }
     invoiceExpiryMinutes = parseIntBounded('INVOICE_EXPIRY_MINUTES', env.INVOICE_EXPIRY_MINUTES, 5, 1, 60);
     cooldownSeconds = parseIntBounded('TRANSACTION_COOLDOWN_SECONDS', env.TRANSACTION_COOLDOWN_SECONDS, 30, 0, 3600);
-    uniqueCodeMin = parseIntBounded('UNIQUE_CODE_MIN', env.UNIQUE_CODE_MIN, 1, 1, 99);
-    uniqueCodeMax = parseIntBounded('UNIQUE_CODE_MAX', env.UNIQUE_CODE_MAX, 99, 1, 99);
+    uniqueCodeMin = parseIntBounded('UNIQUE_CODE_MIN', env.UNIQUE_CODE_MIN, 0, 0, 99);
+    uniqueCodeMax = parseIntBounded('UNIQUE_CODE_MAX', env.UNIQUE_CODE_MAX, 0, 0, 99);
     if (uniqueCodeMax < uniqueCodeMin) {
       errors.push('UNIQUE_CODE_MAX must be >= UNIQUE_CODE_MIN');
     }

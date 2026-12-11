@@ -79,11 +79,14 @@ export function resolveEffectiveMargin(input: MarginResolutionInput): MarginReso
 export function selectAvailableUniqueCode(
   baseAmountBeforeUniqueCode: number,
   activePaymentAmounts: Set<number>,
-  minCode = 1,
-  maxCode = 99
+  minCode = 0,
+  maxCode = 0
 ): number {
   if (baseAmountBeforeUniqueCode <= 0) {
     throw new Error('Base amount before unique code must be positive');
+  }
+  if (maxCode <= 0 || minCode <= 0) {
+    return 0;
   }
   const candidates: number[] = [];
   for (let code = minCode; code <= maxCode; code++) {
@@ -101,10 +104,10 @@ export function selectAvailableUniqueCode(
 export function computeFinalPaymentAmount(
   sellingPrice: number,
   discountAmount: number,
-  uniqueCode: number
+  uniqueCode = 0
 ): number {
   if (discountAmount < 0) throw new Error('Discount amount cannot be negative');
-  if (uniqueCode < 1 || uniqueCode > 99) throw new Error('Unique code must be between 1 and 99');
+  if (uniqueCode < 0 || uniqueCode > 99) throw new Error('Unique code must be between 0 and 99');
   const afterDiscount = Math.max(0, sellingPrice - discountAmount);
   const total = afterDiscount + uniqueCode;
   if (total <= 0) throw new Error('Final payment amount must be greater than zero');

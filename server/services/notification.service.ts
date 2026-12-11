@@ -362,7 +362,9 @@ export function formatSuccessAdminLogMessage(params: SuccessGroupLogParams): str
   lines.push('╭───────────────────────');
   lines.push(`┣ Modal     : Rp ${params.supplierPrice.toLocaleString('id-ID')}`);
   lines.push(`┣ Diskon    : Rp ${params.discount.toLocaleString('id-ID')}`);
-  lines.push(`┣ Kode Unik : ${params.uniqueCode}`);
+  if (params.uniqueCode > 0) {
+    lines.push(`┣ Kode Unik : ${params.uniqueCode}`);
+  }
   lines.push(`┣ Total     : Rp ${params.paymentAmount.toLocaleString('id-ID')}`);
   lines.push(`┣ Margin    : Rp ${params.margin.toLocaleString('id-ID')}`);
   lines.push(`┣ Ref Supp  : ${params.supplierReference || '-'}`);
