@@ -101,6 +101,7 @@ export interface TelegramInlineButton {
 
 export interface TelegramReplyTransport {
   reply(text: string, buttons?: TelegramInlineButton[][]): Promise<void>;
+  supportsInPlaceEdit?: boolean;
   sendQris?(caption: string, qris?: { qrString?: string; qrUrl?: string }, buttons?: TelegramInlineButton[][]): Promise<number | null>;
   sendStatusMessage?(text: string): Promise<(() => Promise<void>) | void>;
   answerCbQuery?(text?: string, showAlert?: boolean): Promise<void>;
@@ -2072,8 +2073,6 @@ export function registerTelegramCommands(bot: Telegraf): void {
     if (!ctx.from) return;
     const text = (ctx.message && 'text' in ctx.message ? ctx.message.text : '') || '';
     if (!text.trim()) return;
-    const chatId = ctx.chat?.id ?? ctx.from.id;
-    const cleanupPromise = chatId ? clearTrackedTelegramMessages(bot, chatId) : Promise.resolve();
     const { displayName, username } = extractTelegramUserMeta(ctx.from);
     await dispatchTelegramCommand(createTelegrafTransport(bot, ctx), {
       userId: String(ctx.from.id),
@@ -2081,7 +2080,6 @@ export function registerTelegramCommands(bot: Telegraf): void {
       displayName,
       text,
     });
-    await cleanupPromise;
   };
 
   bot.command(

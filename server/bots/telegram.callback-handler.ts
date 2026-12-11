@@ -63,7 +63,6 @@ import {
   toMarkupKeyboard,
   toTelegramHtml,
   extractTelegramUserMeta,
-  clearTrackedTelegramMessages,
   TG_ADMIN_MENU_BUTTONS,
   TG_NAV_BACK_BUTTONS,
   type TelegramInlineButton,
@@ -135,7 +134,7 @@ export async function dispatchTelegramCallback(
           }
           return;
         }
-        if (transport.deleteSourceMessage) {
+        if (!transport.supportsInPlaceEdit && transport.deleteSourceMessage) {
           await transport.deleteSourceMessage();
         }
         if (transport.answerCbQuery) await transport.answerCbQuery();
@@ -179,7 +178,7 @@ export async function dispatchTelegramCallback(
       }
       return;
     }
-    if (transport.deleteSourceMessage) {
+    if (!transport.supportsInPlaceEdit && transport.deleteSourceMessage) {
       await transport.deleteSourceMessage();
     }
     clearBotSession('TELEGRAM', userId, dryRun);
@@ -194,7 +193,7 @@ export async function dispatchTelegramCallback(
     data.startsWith('BAL_ADJ_REJ_') ||
     data.startsWith('GRP_RETRY_') ||
     data.startsWith('GRP_ADJ_');
-  if (!isGroupOrApprovalCallback && transport.deleteSourceMessage) {
+  if (!isGroupOrApprovalCallback && !transport.supportsInPlaceEdit && transport.deleteSourceMessage) {
     await transport.deleteSourceMessage();
   }
 
@@ -1182,8 +1181,23 @@ export function registerTelegramCallbacks(bot: Telegraf): void {
   bot.on('callback_query', async (ctx) => {
     const data = ctx.callbackQuery && 'data' in ctx.callbackQuery ? ctx.callbackQuery.data : '';
     const chatId = ctx.chat?.id ?? ctx.callbackQuery?.message?.chat.id ?? ctx.from?.id;
+    const cbMessage =
+      ctx.callbackQuery && 'message' in ctx.callbackQuery ? ctx.callbackQuery.message : undefined;
+    const sourceMessageId = cbMessage ? cbMessage.message_id : null;
+    const sourceMessageHasMedia = Boolean(
+      cbMessage && ('photo' in cbMessage || 'document' in cbMessage || 'video' in cbMessage)
+    );
+    const isGroupOrApprovalCallback =
+      data.startsWith('STATUS_') ||
+      data.startsWith('BAL_ADJ_ACC_') ||
+      data.startsWith('BAL_ADJ_REJ_') ||
+      data.startsWith('GRP_RETRY_') ||
+      data.startsWith('GRP_ADJ_');
+
     let answered = false;
     let deleted = false;
+    let activeMessageId: number | null =
+      !isGroupOrApprovalCallback && !sourceMessageHasMedia ? sourceMessageId : null;
 
     const answerOnce = async (text?: string, showAlert?: boolean) => {
       if (answered) return;
@@ -1194,11 +1208,7 @@ export function registerTelegramCallbacks(bot: Telegraf): void {
     // Immediately acknowledge non-alert, non-confirmation callbacks so Telegram removes the spinner right away;
     // STATUS_* waits for DB lookup alert text, and CONFIRM_ORDER / CANCEL_CONFIRM_ORDER answer right after lock check.
     if (
-      !data.startsWith('STATUS_') &&
-      !data.startsWith('BAL_ADJ_ACC_') &&
-      !data.startsWith('BAL_ADJ_REJ_') &&
-      !data.startsWith('GRP_RETRY_') &&
-      !data.startsWith('GRP_ADJ_') &&
+      !isGroupOrApprovalCallback &&
       data !== 'CONFIRM_ORDER' &&
       data !== 'CONFIRM_ORDER_BALANCE' &&
       data !== 'CANCEL_CONFIRM_ORDER'
@@ -1208,8 +1218,49 @@ export function registerTelegramCallbacks(bot: Telegraf): void {
 
     let cleanupPromise: Promise<void> | null = null;
     const transport: TelegramReplyTransport = {
+      supportsInPlaceEdit: true,
       async reply(text: string, buttons?: TelegramInlineButton[][]) {
         const keyboard = toMarkupKeyboard(buttons);
+        if (!isGroupOrApprovalCallback && !deleted && chatId && activeMessageId) {
+          try {
+            await ctx.telegram.editMessageText(
+              chatId,
+              activeMessageId,
+              undefined,
+              toTelegramHtml(text),
+              {
+                parse_mode: 'HTML',
+                ...(keyboard ?? {}),
+              }
+            );
+            return;
+          } catch (editErr) {
+            const errMsg = editErr instanceof Error ? editErr.message : String(editErr);
+            if (/message is not modified/i.test(errMsg)) {
+              return;
+            }
+            if (/can't parse entities/i.test(errMsg)) {
+              try {
+                await ctx.telegram.editMessageText(
+                  chatId,
+                  activeMessageId,
+                  undefined,
+                  text,
+                  keyboard
+                );
+                return;
+              } catch (plainEditErr) {
+                const plainErrMsg =
+                  plainEditErr instanceof Error ? plainEditErr.message : String(plainEditErr);
+                if (/message is not modified/i.test(plainErrMsg)) {
+                  return;
+                }
+              }
+            }
+            // If message is not editable (e.g. non-text, deleted, >48h), fall back to sending a new message
+          }
+        }
+
         let sent;
         try {
           sent = await ctx.reply(toTelegramHtml(text), {
@@ -1221,6 +1272,9 @@ export function registerTelegramCallbacks(bot: Telegraf): void {
         }
         if (chatId && sent?.message_id) {
           recordTelegramBotMessageId(chatId, sent.message_id);
+          if (!isGroupOrApprovalCallback && !deleted) {
+            activeMessageId = sent.message_id;
+          }
         }
       },
       async sendQris(caption: string, qris?: { qrString?: string; qrUrl?: string }, buttons?: TelegramInlineButton[][]) {
@@ -1257,17 +1311,11 @@ export function registerTelegramCallbacks(bot: Telegraf): void {
       async deleteSourceMessage() {
         if (deleted) return;
         deleted = true;
-        cleanupPromise = Promise.allSettled([
-          ctx.deleteMessage().catch(() => undefined),
-          chatId ? clearTrackedTelegramMessages(bot, chatId) : Promise.resolve(),
-        ]).then(() => undefined);
+        activeMessageId = null;
+        cleanupPromise = ctx.deleteMessage().catch(() => undefined).then(() => undefined);
       },
     };
     const { displayName, username } = extractTelegramUserMeta(ctx.from);
-    const sourceMessageId =
-      ctx.callbackQuery && 'message' in ctx.callbackQuery && ctx.callbackQuery.message
-        ? ctx.callbackQuery.message.message_id
-        : null;
     await dispatchTelegramCallback(transport, {
       data,
       userId: ctx.from ? String(ctx.from.id) : null,

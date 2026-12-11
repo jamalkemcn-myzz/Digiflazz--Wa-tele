@@ -898,12 +898,13 @@ test('Bot Demo Simulator: simulates WhatsApp & Telegram replies, inline callback
   const txCountAfter = (db.prepare('SELECT COUNT(*) as cnt FROM transactions').get() as { cnt: number }).cnt;
   assert.equal(txCountAfter, txCountBefore);
 
-  // Confirm Telegram callback invokes deleteSourceMessage so previous message is deleted
+  // Confirm Telegram inline navigation with supportsInPlaceEdit updates in-place without deleting source message
   const { dispatchTelegramCallback } = await import('../bots/telegram.callback-handler');
   let deletedPrevCount = 0;
   let repliedText = '';
   await dispatchTelegramCallback(
     {
+      supportsInPlaceEdit: true,
       async reply(text) {
         repliedText = text;
       },
@@ -915,7 +916,7 @@ test('Bot Demo Simulator: simulates WhatsApp & Telegram replies, inline callback
     { data: 'CAT_LIST', userId: '555666', username: 'Tester' },
     { dryRun: true }
   );
-  assert.equal(deletedPrevCount, 1);
+  assert.equal(deletedPrevCount, 0);
   assert.match(repliedText, /Pilih kategori produk/i);
 });
 
@@ -5698,6 +5699,115 @@ test('44. manualResolvePendingTransaction resolves stuck EXPIRED, FAILED_REFUND,
   } finally {
     await new Promise<void>((r) => srv.close(() => r()));
   }
+});
+
+test('45. Telegram callback transport edits inline text messages in-place via editMessageText without deleting history', async () => {
+  const { registerTelegramCallbacks } = await import('../bots/telegram.callback-handler');
+
+  type CbHandler = (ctx: Record<string, unknown>) => Promise<void>;
+  const handlers: CbHandler[] = [];
+  const fakeBot = {
+    on(event: string, handler: CbHandler) {
+      if (event === 'callback_query') {
+        handlers.push(handler);
+      }
+    },
+  };
+  registerTelegramCallbacks(fakeBot as never);
+  assert.equal(handlers.length, 1);
+  const invokeCallback = handlers[0];
+
+  const edits: Array<{ chatId: unknown; messageId: unknown; text: unknown }> = [];
+  const replies: Array<{ text: unknown }> = [];
+  let deleteCalls = 0;
+
+  // 1. Text inline menu -> edits in-place without calling deleteMessage or reply
+  await invokeCallback({
+    callbackQuery: {
+      data: 'CAT_LIST',
+      message: { message_id: 7001, chat: { id: 910999 }, text: 'Halo Kak!' },
+    },
+    chat: { id: 910999 },
+    from: { id: 910999, username: 'inplace_user', first_name: 'Inplace' },
+    telegram: {
+      async editMessageText(chatId: unknown, messageId: unknown, _inline: unknown, text: unknown) {
+        edits.push({ chatId, messageId, text });
+        return true;
+      },
+      async sendChatAction() {},
+    },
+    async reply(text: unknown) {
+      replies.push({ text });
+      return { message_id: 7002 };
+    },
+    async deleteMessage() {
+      deleteCalls++;
+    },
+    async answerCbQuery() {},
+  });
+
+  assert.equal(edits.length, 1);
+  assert.equal(edits[0].chatId, 910999);
+  assert.equal(edits[0].messageId, 7001);
+  assert.match(String(edits[0].text), /Pilih kategori produk/i);
+  assert.equal(replies.length, 0);
+  assert.equal(deleteCalls, 0);
+
+  // 2. "message is not modified" error is absorbed cleanly without duplicate reply
+  await invokeCallback({
+    callbackQuery: {
+      data: 'MAIN_MENU',
+      message: { message_id: 7001, chat: { id: 910999 }, text: 'Menu' },
+    },
+    chat: { id: 910999 },
+    from: { id: 910999, username: 'inplace_user', first_name: 'Inplace' },
+    telegram: {
+      async editMessageText() {
+        throw new Error('400: Bad Request: message is not modified');
+      },
+      async sendChatAction() {},
+    },
+    async reply(text: unknown) {
+      replies.push({ text });
+      return { message_id: 7003 };
+    },
+    async deleteMessage() {
+      deleteCalls++;
+    },
+    async answerCbQuery() {},
+  });
+  assert.equal(replies.length, 0);
+  assert.equal(deleteCalls, 0);
+
+  // 3. Photo source message falls back cleanly to ctx.reply without calling editMessageText or deleteMessage
+  let photoEditAttempts = 0;
+  await invokeCallback({
+    callbackQuery: {
+      data: 'MAIN_MENU',
+      message: { message_id: 7010, chat: { id: 910999 }, photo: [{ file_id: 'abc' }] },
+    },
+    chat: { id: 910999 },
+    from: { id: 910999, username: 'inplace_user', first_name: 'Inplace' },
+    telegram: {
+      async editMessageText() {
+        photoEditAttempts++;
+        return true;
+      },
+      async sendChatAction() {},
+    },
+    async reply(text: unknown) {
+      replies.push({ text });
+      return { message_id: 7011 };
+    },
+    async deleteMessage() {
+      deleteCalls++;
+    },
+    async answerCbQuery() {},
+  });
+  assert.equal(photoEditAttempts, 0);
+  assert.equal(replies.length, 1);
+  assert.match(String(replies[0].text), /Selamat datang/i);
+  assert.equal(deleteCalls, 0);
 });
 
 test.after(() => {
