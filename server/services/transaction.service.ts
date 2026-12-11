@@ -4,7 +4,6 @@ import { config } from '../config/env';
 import { logger } from '../logging/logger';
 import {
   resolveEffectiveMargin,
-  selectAvailableUniqueCode,
   computeFinalPaymentAmount,
   computeBalancePaymentAmount,
   type MarginRule,
@@ -56,7 +55,6 @@ export interface TransactionRow {
   margin_snapshot: number;
   coupon_code_snapshot: string | null;
   discount_snapshot: number;
-  unique_code: number;
   payment_amount: number;
   payment_method: string;
   payment_status: PaymentStatus;
@@ -398,7 +396,6 @@ export async function createOrder(
       const nowIso = now.toISOString();
 
       if (paymentMethod === 'BALANCE') {
-        const uniqueCode = 0;
         const paymentAmount = computeBalancePaymentAmount(marginCalc.sellingPrice, discountAmount);
 
         const balRow = txDb
@@ -434,7 +431,7 @@ export async function createOrder(
               coupon_code_snapshot, discount_snapshot, unique_code, payment_amount,
               payment_method, payment_status, supplier_status, transaction_status,
               destination, created_at, updated_at, expired_at, paid_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'BALANCE', 'PAID', 'NONE', 'PAID_PROCESSING', ?, ?, ?, NULL, ?)`
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 'BALANCE', 'PAID', 'NONE', 'PAID_PROCESSING', ?, ?, ?, NULL, ?)`
           )
           .run(
             transactionId,
@@ -448,7 +445,6 @@ export async function createOrder(
             marginCalc.marginAmount,
             couponCodeSnapshot,
             discountAmount,
-            uniqueCode,
             paymentAmount,
             destination,
             nowIso,
@@ -500,23 +496,8 @@ export async function createOrder(
         };
       }
 
-      // 5. Select collision-free unique code 1..99
-      const activeAmountRows = txDb
-        .prepare(
-          `SELECT payment_amount FROM transactions
-           WHERE transaction_status IN ('CREATED', 'PENDING_PAYMENT', 'PAYMENT_PROCESSING')`
-        )
-        .all() as Array<{ payment_amount: number }>;
-      const activeAmounts = new Set(activeAmountRows.map((r) => r.payment_amount));
-
-      const baseAfterDiscount = Math.max(0, marginCalc.sellingPrice - discountAmount);
-      const uniqueCode = selectAvailableUniqueCode(
-        baseAfterDiscount,
-        activeAmounts,
-        config.transaction.uniqueCodeMin,
-        config.transaction.uniqueCodeMax
-      );
-      const paymentAmount = computeFinalPaymentAmount(marginCalc.sellingPrice, discountAmount, uniqueCode);
+      // 5. Compute exact final payment amount (selling price minus coupon discount)
+      const paymentAmount = computeFinalPaymentAmount(marginCalc.sellingPrice, discountAmount);
 
       const expiredAt = new Date(now.getTime() + config.transaction.invoiceExpiryMinutes * 60 * 1000).toISOString();
 
@@ -528,7 +509,7 @@ export async function createOrder(
             coupon_code_snapshot, discount_snapshot, unique_code, payment_amount,
             payment_method, payment_status, supplier_status, transaction_status,
             destination, created_at, updated_at, expired_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'QRIS', 'CREATED', 'NONE', 'CREATED', ?, ?, ?, ?)`
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 'QRIS', 'CREATED', 'NONE', 'CREATED', ?, ?, ?, ?)`
         )
         .run(
           transactionId,
@@ -542,7 +523,6 @@ export async function createOrder(
           marginCalc.marginAmount,
           couponCodeSnapshot,
           discountAmount,
-          uniqueCode,
           paymentAmount,
           destination,
           nowIso,
@@ -1025,7 +1005,6 @@ export function emitSupplierSuccessEffects(
     supplierPrice: tx.supplier_price_snapshot,
     margin: tx.margin_snapshot,
     discount: tx.discount_snapshot,
-    uniqueCode: tx.unique_code,
     paymentAmount: tx.payment_amount,
     supplierReference: resp.refId ?? tx.supplier_reference ?? null,
     gatewayReference: tx.gateway_reference ?? null,
@@ -2193,7 +2172,6 @@ export function previewOrderDryRun(input: {
       margin_snapshot: marginCalc.marginAmount,
       coupon_code_snapshot: couponCodeSnapshot,
       discount_snapshot: discountAmount,
-      unique_code: 0,
       payment_amount: paymentAmount,
       payment_method: 'BALANCE',
       payment_status: 'PAID',
@@ -2221,19 +2199,9 @@ export function previewOrderDryRun(input: {
     };
   }
 
-  const activeRows = db
-    .prepare("SELECT payment_amount FROM transactions WHERE transaction_status IN ('CREATED', 'PENDING_PAYMENT', 'PAYMENT_PROCESSING')")
-    .all() as Array<{ payment_amount: number }>;
-  const uniqueCode = selectAvailableUniqueCode(
-    Math.max(100, marginCalc.sellingPrice - discountAmount),
-    new Set(activeRows.map((r) => r.payment_amount)),
-    config.transaction.uniqueCodeMin,
-    config.transaction.uniqueCodeMax
-  );
   const paymentAmount = computeFinalPaymentAmount(
     marginCalc.sellingPrice,
-    discountAmount,
-    uniqueCode
+    discountAmount
   );
 
   const expiredAt = new Date(now.getTime() + config.transaction.invoiceExpiryMinutes * 60 * 1000).toISOString();
@@ -2252,7 +2220,6 @@ export function previewOrderDryRun(input: {
     margin_snapshot: marginCalc.marginAmount,
     coupon_code_snapshot: couponCodeSnapshot,
     discount_snapshot: discountAmount,
-    unique_code: uniqueCode,
     payment_amount: paymentAmount,
     payment_method: 'QRIS',
     payment_status: 'PENDING',

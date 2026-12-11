@@ -10,12 +10,12 @@ Seluruh kanal (WhatsApp, Telegram, dan Web Dashboard) memakai satu *Shared Servi
 
 1. **Alur Pembelian Pelanggan**:
    - Pelanggan memesan melalui **Bot Telegram** atau **Bot WhatsApp** (bisa memilih kategori/operator atau langsung mengirim nomor tujuan untuk deteksi operator otomatis).
-   - Pelanggan dapat membayar menggunakan **QRIS (MyZZStore Payment Gateway)** dengan kode unik otomatis (berlaku sesuai `INVOICE_EXPIRY_MINUTES`, default 5 menit) atau langsung memakai **Saldo Kredit Refund Internal** (jika saldo mencukupi).
+   - Pelanggan dapat membayar menggunakan **QRIS (MyZZStore Payment Gateway)** dengan nominal pas sesuai harga produk (berlaku sesuai `INVOICE_EXPIRY_MINUTES`, default 5 menit) atau langsung memakai **Saldo Kredit Refund Internal** (jika saldo mencukupi).
 2. **Pemrosesan ke Supplier (Digiflazz)**:
    - Setelah pembayaran terverifikasi `PAID` (lewat *polling* cepat MyZZStore atau callback/webhook), server langsung menembak API **Digiflazz** secara idempoten.
    - Status transaksi dipantau otomatis lewat **Webhook Digiflazz** (`/api/webhooks/digiflazz`) maupun **Scheduler Inquiry** berkala.
 3. **Penanganan Kegagalan & Refund Otomatis**:
-   - Jika Digiflazz menyatakan transaksi **gagal definitif**, server otomatis mengembalikan dana (**total bayar termasuk kode unik**) ke **Saldo Kredit Refund Internal** pelanggan — dan tidak memiliki fitur deposit/top-up bebas.
+   - Jika Digiflazz menyatakan transaksi **gagal definitif**, server otomatis mengembalikan dana (**total bayar**) ke **Saldo Kredit Refund Internal** pelanggan — dan tidak memiliki fitur deposit/top-up bebas.
    - Admin dapat melakukan **Tembak Ulang** (maksimal **1 jam** setelah transaksi dinyatakan gagal dan **belum direfund**), atau mengirim **Penyesuaian Saldo** yang wajib mendapat **persetujuan (ACC) Owner via Telegram** (kecuali jika diajukan langsung oleh Owner melalui Telegram).
 4. **Identitas & Penghubungan Akun**:
    - Pengguna dikenali langsung menggunakan **ID Telegram** atau **Nomor WhatsApp / LID** (tanpa menampilkan kode internal `CUS-...`).

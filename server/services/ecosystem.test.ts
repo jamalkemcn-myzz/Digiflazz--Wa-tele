@@ -304,7 +304,7 @@ test('Setup DB and run migrations', () => {
   assert.equal(verifyDatabaseIntegrity(db), true);
 });
 
-test('Scenario A & F: Full order -> coupon -> unique code -> anti-double-order -> verified callback -> idempotent duplicate -> Digiflazz success', async () => {
+test('Scenario A & F: Full order -> coupon -> exact price -> anti-double-order -> verified callback -> idempotent duplicate -> Digiflazz success', async () => {
   const cats = listCategories(true);
   const prod = upsertProduct(
     {
@@ -347,7 +347,6 @@ test('Scenario A & F: Full order -> coupon -> unique code -> anti-double-order -
   );
   assert.equal(order1.ok, true);
   assert.ok(order1.transaction);
-  assert.equal(order1.transaction.unique_code, 0);
   assert.equal(order1.transaction.discount_snapshot, 500);
   assert.equal(order1.transaction.payment_amount, 11200 - 500);
 
@@ -3714,14 +3713,12 @@ test('Balance payment method (BALANCE), platform-based User ID (Telegram ID / WA
     payment_method: string;
     payment_status: string;
     transaction_status: string;
-    unique_code: number;
     payment_amount: number;
     expired_at: string | null;
   };
   assert.equal(tgTxRow.payment_method, 'BALANCE');
   assert.equal(tgTxRow.payment_status, 'PAID');
   assert.equal(tgTxRow.transaction_status, 'PAID_PROCESSING');
-  assert.equal(tgTxRow.unique_code, 0);
   assert.equal(tgTxRow.payment_amount, 20000);
   assert.equal(tgTxRow.expired_at, null);
 
@@ -5143,7 +5140,6 @@ test('Customer Receipt Formatting & Privacy Scope: Unmasked Destinations Everywh
     supplierPrice: 400,
     margin: 100,
     discount: 0,
-    uniqueCode: 0,
     paymentAmount: 500,
   });
   assert.equal(testimony.includes('0895393968913'), false);
@@ -5425,8 +5421,7 @@ test('42. Log report formatters produce clean structured boxes without raw SN bl
     supplierPrice: 100,
     margin: 400,
     discount: 0,
-    uniqueCode: 12,
-    paymentAmount: 512,
+    paymentAmount: 500,
     supplierReference: 'SUP-REF-1',
     gatewayReference: 'PAY-REF-1',
     completedAt: '2026-12-07T10:00:00.000Z',
@@ -5478,8 +5473,7 @@ test('42. Log report formatters produce clean structured boxes without raw SN bl
     product_name_snapshot: 'Tri Cek Sisa Paket Kuota',
     product_sku_snapshot: 'TRICEK',
     destination: '0895393968913',
-    payment_amount: 512,
-    unique_code: 12,
+    payment_amount: 500,
     transaction_status: 'SUCCESS',
     payment_status: 'PAID',
     supplier_status: 'SUCCESS',
@@ -5810,7 +5804,7 @@ test('45. Telegram callback transport edits inline text messages in-place via ed
   assert.equal(deleteCalls, 0);
 });
 
-test('46. Concurrent QRIS orders from different customers support exact identical payment_amount (unique_code = 0)', async () => {
+test('46. Concurrent QRIS orders from different customers support exact identical payment_amount', async () => {
   const actor = { id: 'test', role: 'OWNER' as const };
   setMaintenanceMode(false, actor);
   const cats = listCategories(true);
@@ -5834,7 +5828,6 @@ test('46. Concurrent QRIS orders from different customers support exact identica
     destination: '081299990001',
   });
   assert.equal(dry.ok, true, dry.errorMessage);
-  assert.equal(dry.transaction?.unique_code, 0);
   const expectedAmount = dry.transaction!.payment_amount;
   assert.equal(expectedAmount, 15000);
 
@@ -5861,8 +5854,6 @@ test('46. Concurrent QRIS orders from different customers support exact identica
 
   assert.equal(ordA.ok, true, ordA.errorMessage);
   assert.equal(ordB.ok, true, ordB.errorMessage);
-  assert.equal(ordA.transaction?.unique_code, 0);
-  assert.equal(ordB.transaction?.unique_code, 0);
   assert.equal(ordA.transaction?.payment_amount, expectedAmount);
   assert.equal(ordB.transaction?.payment_amount, expectedAmount);
 });

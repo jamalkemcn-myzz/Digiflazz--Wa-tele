@@ -2,7 +2,6 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   resolveEffectiveMargin,
-  selectAvailableUniqueCode,
   computeFinalPaymentAmount,
 } from './pricing';
 import { evaluateCoupon } from './coupon';
@@ -71,17 +70,9 @@ test('Percentage margin supports optional maxMargin cap (e.g. 30% max Rp3.000)',
   assert.equal(uncapped.sellingPrice, 6500);
 });
 
-test('Unique code selection returns 0 when disabled and avoids collisions when 1..99 is enabled', () => {
-  assert.equal(selectAvailableUniqueCode(10000, new Set([10000]), 0, 0), 0);
-  assert.equal(computeFinalPaymentAmount(11000, 1000, 0), 10000);
-
-  const active = new Set<number>();
-  for (let i = 1; i <= 98; i++) {
-    active.add(10000 + i);
-  }
-  const code = selectAvailableUniqueCode(10000, active, 1, 99);
-  assert.equal(code, 99);
-  assert.equal(computeFinalPaymentAmount(11000, 1000, code), 10099);
+test('Final payment amount uses exact selling price minus discount without unique code', () => {
+  assert.equal(computeFinalPaymentAmount(11000, 1000), 10000);
+  assert.throws(() => computeFinalPaymentAmount(1000, 1000));
 });
 
 test('Coupon evaluation enforces min purchase, percentage cap, expiry, and claim limit', () => {

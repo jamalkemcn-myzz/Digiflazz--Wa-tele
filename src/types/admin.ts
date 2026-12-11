@@ -92,8 +92,6 @@ export interface SafeConfigSummary {
   transaction: {
     invoiceExpiryMinutes: number;
     cooldownSeconds: number;
-    uniqueCodeMin: number;
-    uniqueCodeMax: number;
   };
   accountLinking: {
     codeExpiryMinutes: number;
@@ -231,7 +229,6 @@ export interface TransactionItem {
   margin_snapshot: number;
   coupon_code_snapshot: string | null;
   discount_snapshot: number;
-  unique_code: number;
   payment_amount: number;
   payment_status: string;
   supplier_status: string;

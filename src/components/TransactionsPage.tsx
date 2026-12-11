@@ -481,14 +481,9 @@ export function TransactionsPage({ permissions }: { permissions: string[] }) {
                     <p className="font-mono tabular-nums text-emerald-400">{formatRp(selectedDetail.transaction.margin_snapshot)}</p>
                   </div>
                   <div>
-                    <p className="text-xs text-slate-400">
-                      {selectedDetail.transaction.unique_code > 0 ? 'Diskon / Kode Unik' : 'Diskon'}
-                    </p>
+                    <p className="text-xs text-slate-400">Diskon</p>
                     <p className="font-mono tabular-nums text-slate-200">
                       -{formatRp(selectedDetail.transaction.discount_snapshot)}
-                      {selectedDetail.transaction.unique_code > 0
-                        ? ` / +${selectedDetail.transaction.unique_code}`
-                        : ''}
                     </p>
                   </div>
                   <div>

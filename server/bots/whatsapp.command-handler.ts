@@ -1088,13 +1088,7 @@ async function promptWhatsappOrderConfirmation(
       : `Keterangan: ${productDesc}\n`
     : '';
 
-  const totalText =
-    p.unique_code > 0
-      ? canPayWithBalance
-        ? `Total Bayar via Saldo: *Rp${exactTotal.toLocaleString('id-ID')}* (tanpa kode unik)\n` +
-          `Estimasi Total (+ Kode Unik QRIS): *Rp${p.payment_amount.toLocaleString('id-ID')}*\n`
-        : `Estimasi Total (+ Kode Unik): *Rp${p.payment_amount.toLocaleString('id-ID')}*\n`
-      : `*Total Bayar: Rp${p.payment_amount.toLocaleString('id-ID')}*\n`;
+  const totalText = `*Total Bayar: Rp${p.payment_amount.toLocaleString('id-ID')}*\n`;
 
   const actionText = canPayWithBalance
     ? `\nPilih metode pembayaran:\n` +
@@ -1247,7 +1241,6 @@ async function executeWhatsappOrder(
     `Produk: ${tx.product_name_snapshot}\n` +
     `Tujuan: ${tx.destination}\n` +
     (tx.discount_snapshot > 0 ? `Diskon Kupon: -Rp${tx.discount_snapshot.toLocaleString('id-ID')}\n` : '') +
-    (tx.unique_code > 0 ? `Kode Unik: ${tx.unique_code}\n` : '') +
     `*Total Bayar: Rp${tx.payment_amount.toLocaleString('id-ID')}*\n` +
     (originalPaymentUrl ? `Link Pembayaran: ${originalPaymentUrl}\n` : '') +
     `Berlaku hingga: ${new Date(tx.expired_at!).toLocaleTimeString('id-ID')} (${config.transaction.invoiceExpiryMinutes} menit)\n\n` +

@@ -292,7 +292,6 @@ export interface SuccessGroupLogParams {
   supplierPrice: number;
   margin: number;
   discount: number;
-  uniqueCode: number;
   paymentAmount: number;
   supplierReference?: string | null;
   gatewayReference?: string | null;
@@ -362,9 +361,6 @@ export function formatSuccessAdminLogMessage(params: SuccessGroupLogParams): str
   lines.push('╭───────────────────────');
   lines.push(`┣ Modal     : Rp ${params.supplierPrice.toLocaleString('id-ID')}`);
   lines.push(`┣ Diskon    : Rp ${params.discount.toLocaleString('id-ID')}`);
-  if (params.uniqueCode > 0) {
-    lines.push(`┣ Kode Unik : ${params.uniqueCode}`);
-  }
   lines.push(`┣ Total     : Rp ${params.paymentAmount.toLocaleString('id-ID')}`);
   lines.push(`┣ Margin    : Rp ${params.margin.toLocaleString('id-ID')}`);
   lines.push(`┣ Ref Supp  : ${params.supplierReference || '-'}`);
@@ -534,7 +530,6 @@ export function formatAdminTransactionDetailReport(tx: {
   product_sku_snapshot: string;
   destination: string;
   payment_amount: number;
-  unique_code?: number;
   transaction_status: string;
   payment_status: string;
   supplier_status: string;
@@ -556,7 +551,7 @@ export function formatAdminTransactionDetailReport(tx: {
     `┣ Pelanggan  : ${tx.customer_display_id}`,
     `┣ Produk     : ${tx.product_name_snapshot} (${tx.product_sku_snapshot})`,
     `┣ Tujuan     : ${tx.destination}`,
-    `┣ Nominal    : Rp ${tx.payment_amount.toLocaleString('id-ID')}${tx.unique_code ? ` (unik: ${tx.unique_code})` : ''}`,
+    `┣ Nominal    : Rp ${tx.payment_amount.toLocaleString('id-ID')}`,
     `┣ Status     : ${tx.transaction_status}`,
     `┣ Pembayaran : ${tx.payment_status} | Supplier: ${tx.supplier_status}`,
     ...(hasInlineSimpleSn ? [`┣ SN/Token   : ${snLines[0]}`] : []),

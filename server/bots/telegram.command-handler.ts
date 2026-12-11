@@ -1128,10 +1128,7 @@ export async function promptTelegramOrderConfirmation(
       `Tujuan: ${params.destination.trim()}\n` +
       `Harga: Rp${sellingPrice.toLocaleString('id-ID')}\n` +
       (p.coupon_code_snapshot ? `Kupon: ${p.coupon_code_snapshot} (-Rp${p.discount_snapshot.toLocaleString('id-ID')})\n` : '') +
-      (p.unique_code > 0
-        ? (canPayWithBalance ? `Total Bayar via Saldo: Rp${exactTotal.toLocaleString('id-ID')}\n` : '') +
-          `Estimasi Total QRIS (+ Kode Unik): Rp${p.payment_amount.toLocaleString('id-ID')}\n`
-        : `Total Bayar: Rp${p.payment_amount.toLocaleString('id-ID')}\n`) +
+      `Total Bayar: Rp${p.payment_amount.toLocaleString('id-ID')}\n` +
       `Saldo Anda: Rp${customerBalance.toLocaleString('id-ID')}\n` +
       productDescLine +
       (globalDesc ? `Catatan: ${globalDesc}\n` : '') +
@@ -1247,7 +1244,6 @@ export async function executeTelegramOrder(
       `Produk: ${tx.product_name_snapshot}\n` +
       `Tujuan: ${tx.destination}\n` +
       (tx.discount_snapshot > 0 ? `Diskon: -Rp${tx.discount_snapshot.toLocaleString('id-ID')}\n` : '') +
-      (tx.unique_code > 0 ? `Kode Unik: ${tx.unique_code}\n` : '') +
       `Total Bayar: Rp${tx.payment_amount.toLocaleString('id-ID')}\n` +
       (originalPaymentUrl ? `Link Pembayaran: ${originalPaymentUrl}\n` : '') +
       `Kedaluwarsa: ${new Date(tx.expired_at!).toLocaleTimeString('id-ID')} (${config.transaction.invoiceExpiryMinutes} menit)\n\n` +
