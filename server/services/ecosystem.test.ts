@@ -5858,6 +5858,300 @@ test('46. Concurrent QRIS orders from different customers support exact identica
   assert.equal(ordB.transaction?.payment_amount, expectedAmount);
 });
 
+test('47. Dashboard coupon creation enforces Owner Telegram ACC before activation', async () => {
+  const db = getDb();
+  const prevOwnerTg = process.env.OWNER_TELEGRAM_ID;
+  const prevAuthUser = process.env.DASHBOARD_AUTH_USER;
+  const prevAuthPass = process.env.DASHBOARD_AUTH_PASSWORD;
+  process.env.OWNER_TELEGRAM_ID = '555001';
+  process.env.DASHBOARD_AUTH_USER = 'cpn_owner';
+  process.env.DASHBOARD_AUTH_PASSWORD = 'cpn_owner_password_123';
+  refreshConfig(process.env);
+  resetAdminsAndSyncOwner('SYNC_OWNER_FROM_ENV', { id: 'test', role: 'OWNER' });
+
+  // Register a non-OWNER admin to verify strict OWNER-only callback enforcement
+  createAdmin(
+    {
+      name: 'Staff Admin Coupon Test',
+      role: 'ADMIN',
+      platform: 'TELEGRAM',
+      platformUserId: '555002',
+    },
+    { id: 'test', role: 'OWNER' }
+  );
+
+  const { createExpressApp } = await import('../http/app');
+  const { submitCouponCreationRequest } = await import('./coupon.service');
+  const app = createExpressApp();
+  const srv = http.createServer(app);
+  await new Promise<void>((r) => srv.listen(0, '127.0.0.1', () => r()));
+
+  try {
+    const port = (srv.address() as { port: number }).port;
+    const authHeader = `Basic ${Buffer.from('cpn_owner:cpn_owner_password_123').toString('base64')}`;
+    const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
+
+    // 1. Submit coupon via Dashboard API -> must stay PENDING Owner ACC
+    const postRes = await fetch(`http://127.0.0.1:${port}/api/admin/coupons`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: authHeader,
+      },
+      body: JSON.stringify({
+        code: 'ACCOWNER10',
+        name: 'Promo Wajib ACC',
+        discountType: 'FIXED',
+        discountValue: 2500,
+        minPurchase: 10000,
+        claimLimit: 50,
+        startsAt: new Date(Date.now() - 60_000).toISOString(),
+        expiresAt,
+      }),
+    });
+    assert.equal(postRes.status, 202);
+    const postJson = (await postRes.json()) as {
+      ok: boolean;
+      data: { status: string; autoApproved: boolean; requestId: string; couponCode: string };
+    };
+    assert.equal(postJson.ok, true);
+    assert.equal(postJson.data.status, 'PENDING');
+    assert.equal(postJson.data.autoApproved, false);
+    assert.equal(postJson.data.couponCode, 'ACCOWNER10');
+    const reqId = postJson.data.requestId;
+    assert.match(reqId, /^CPN-/);
+
+    // Coupon must NOT exist in coupons table yet
+    const notYetCoupon = db.prepare('SELECT id FROM coupons WHERE code = ?').get('ACCOWNER10');
+    assert.equal(notYetCoupon, undefined);
+
+    // Verify Owner Telegram notification job was queued with ACC/REJ buttons
+    const notifRow = db
+      .prepare(
+        "SELECT message_type, payload_json FROM notification_jobs WHERE recipient_id = '555001' AND message_type = 'OWNER_COUPON_APPROVAL_REQUEST' ORDER BY id DESC LIMIT 1"
+      )
+      .get() as { message_type: string; payload_json: string } | undefined;
+    assert.ok(notifRow);
+    const notifPayload = JSON.parse(notifRow.payload_json) as {
+      text: string;
+      buttons: Array<Array<{ callbackData: string }>>;
+    };
+    assert.ok(notifPayload.text.includes(reqId));
+    assert.ok(notifPayload.text.includes('ACCOWNER10'));
+    assert.equal(notifPayload.buttons[0][0].callbackData, `CPN_ACC_${reqId}`);
+    assert.equal(notifPayload.buttons[0][1].callbackData, `CPN_REJ_${reqId}`);
+
+    // 2. Non-OWNER Telegram admin tapping ACC must be denied
+    const deniedReplies: string[] = [];
+    const alerts: string[] = [];
+    await dispatchTelegramCallback(
+      {
+        async reply(text) {
+          deniedReplies.push(text);
+        },
+        async answerCbQuery(text) {
+          if (text) alerts.push(text);
+        },
+      },
+      { data: `CPN_ACC_${reqId}`, userId: '555002' }
+    );
+    assert.match(alerts[0] || deniedReplies[0] || '', /Hanya akun Telegram OWNER/i);
+    assert.equal(db.prepare('SELECT id FROM coupons WHERE code = ?').get('ACCOWNER10'), undefined);
+
+    // 3. OWNER tapping CPN_ACC approves & activates coupon atomically
+    const accReplies: string[] = [];
+    const accAlerts: string[] = [];
+    await dispatchTelegramCallback(
+      {
+        async reply(text) {
+          accReplies.push(text);
+        },
+        async answerCbQuery(text) {
+          if (text) accAlerts.push(text);
+        },
+      },
+      { data: `CPN_ACC_${reqId}`, userId: '555001' }
+    );
+    assert.match(accAlerts[0] || '', /DISETUJUI/i);
+    assert.match(accReplies[0] || '', /ACCOWNER10/);
+    const activatedCoupon = db
+      .prepare('SELECT id, code, status, discount_value FROM coupons WHERE code = ?')
+      .get('ACCOWNER10') as { id: number; code: string; status: string; discount_value: number } | undefined;
+    assert.ok(activatedCoupon);
+    assert.equal(activatedCoupon.status, 'ACTIVE');
+    assert.equal(activatedCoupon.discount_value, 2500);
+
+    // 4. Double tap on CPN_ACC is idempotent
+    const dupReplies: string[] = [];
+    const dupAlerts: string[] = [];
+    await dispatchTelegramCallback(
+      {
+        async reply(text) {
+          dupReplies.push(text);
+        },
+        async answerCbQuery(text) {
+          if (text) dupAlerts.push(text);
+        },
+      },
+      { data: `CPN_ACC_${reqId}`, userId: '555001' }
+    );
+    assert.match(dupAlerts[0] || dupReplies[0] || '', /sudah diproses sebelumnya/i);
+
+    // 5. Rejection flow leaves coupon uncreated
+    const postRejRes = await fetch(`http://127.0.0.1:${port}/api/admin/coupons`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: authHeader,
+      },
+      body: JSON.stringify({
+        code: 'REJOWNER10',
+        name: 'Promo Ditolak',
+        discountType: 'FIXED',
+        discountValue: 1500,
+        minPurchase: 10000,
+        startsAt: new Date(Date.now() - 60_000).toISOString(),
+        expiresAt,
+      }),
+    });
+    assert.equal(postRejRes.status, 202);
+    const rejJson = (await postRejRes.json()) as { data: { requestId: string } };
+    const rejReplies: string[] = [];
+    await dispatchTelegramCallback(
+      {
+        async reply(text) {
+          rejReplies.push(text);
+        },
+      },
+      { data: `CPN_REJ_${rejJson.data.requestId}`, userId: '555001' }
+    );
+    assert.match(rejReplies[0] || '', /DITOLAK/i);
+    assert.equal(db.prepare('SELECT id FROM coupons WHERE code = ?').get('REJOWNER10'), undefined);
+
+    // 6. GET /api/admin/coupons returns both active coupons and coupon approval requests
+    const getRes = await fetch(`http://127.0.0.1:${port}/api/admin/coupons`, {
+      headers: { Authorization: authHeader },
+    });
+    assert.equal(getRes.status, 200);
+    const getJson = (await getRes.json()) as {
+      data: { coupons: Array<{ code: string }>; requests: { items: Array<{ request_id: string; status: string }> } };
+    };
+    assert.ok(getJson.data.coupons.some((c) => c.code === 'ACCOWNER10'));
+    assert.ok(getJson.data.requests.items.some((r) => r.request_id === reqId && r.status === 'APPROVED'));
+    assert.ok(getJson.data.requests.items.some((r) => r.request_id === rejJson.data.requestId && r.status === 'REJECTED'));
+
+    // 7. Direct Owner via Telegram auto-approves immediately
+    const tgDirect = submitCouponCreationRequest(
+      {
+        code: 'TGDIRECT10',
+        name: 'Direct Owner TG',
+        discountType: 'PERCENT',
+        discountValue: 5,
+        minPurchase: 20000,
+        startsAt: new Date(Date.now() - 60_000).toISOString(),
+        expiresAt,
+      },
+      { id: 'TG:555001', role: 'OWNER', platform: 'TELEGRAM', telegramUserId: '555001' }
+    );
+    assert.equal(tgDirect.status, 'APPROVED');
+    assert.equal(tgDirect.autoApproved, true);
+    assert.ok(db.prepare('SELECT id FROM coupons WHERE code = ?').get('TGDIRECT10'));
+  } finally {
+    await new Promise<void>((r) => srv.close(() => r()));
+    if (prevOwnerTg === undefined) delete process.env.OWNER_TELEGRAM_ID;
+    else process.env.OWNER_TELEGRAM_ID = prevOwnerTg;
+    if (prevAuthUser === undefined) delete process.env.DASHBOARD_AUTH_USER;
+    else process.env.DASHBOARD_AUTH_USER = prevAuthUser;
+    if (prevAuthPass === undefined) delete process.env.DASHBOARD_AUTH_PASSWORD;
+    else process.env.DASHBOARD_AUTH_PASSWORD = prevAuthPass;
+    refreshConfig(process.env);
+  }
+});
+
+test('48. Telegram HTML formatter wraps copyable data in <code> while keeping URLs, masks, and HTML entities safe', async () => {
+  const { toTelegramHtml } = await import('../bots/telegram.command-handler');
+  const { formatSuccessAdminLogMessage, formatTestimonyMessage } = await import('./notification.service');
+
+  const adminLog = formatSuccessAdminLogMessage({
+    transactionId: 'TRX-COPY1234',
+    platform: 'TELEGRAM',
+    customerCode: 'CUS-IGNORED',
+    customerDisplayId: '82348234',
+    platformUserId: '82348234',
+    platformUsername: 'budi_ppob',
+    categoryName: 'Pulsa',
+    brand: 'XL',
+    productSku: 'XLD10',
+    productName: 'XL 10.000',
+    destination: '081812345678',
+    sn: '-Nama : BUDI <TEST> & CO -Token : 1234-5678-9012-3456',
+    supplierPrice: 9800,
+    margin: 500,
+    discount: 0,
+    paymentAmount: 10300,
+    supplierReference: 'DF-REF-8899',
+    gatewayReference: 'MZ-PAY-7766',
+  });
+
+  const adminHtml = toTelegramHtml(adminLog);
+  assert.ok(adminHtml.includes('<code>TRX-COPY1234</code>'));
+  assert.ok(adminHtml.includes('<code>82348234</code>'));
+  assert.ok(adminHtml.includes('<code>@budi_ppob</code>'));
+  assert.ok(adminHtml.includes('(<code>XLD10</code>)'));
+  assert.ok(adminHtml.includes('<code>081812345678</code>'));
+  assert.ok(adminHtml.includes('<code>1234-5678-9012-3456</code>'));
+  assert.ok(adminHtml.includes('<code>BUDI &lt;TEST&gt; &amp; CO</code>'));
+  assert.ok(adminHtml.includes('<code>DF-REF-8899</code>'));
+  assert.ok(adminHtml.includes('<code>MZ-PAY-7766</code>'));
+
+  // Voucher bold code must nest <b><code>...</code></b> cleanly (never <code><b>...</b></code>)
+  const voucherHtml = toTelegramHtml('• Kode: *PROMO10*\nLink Pembayaran: https://pay.example.com/TRX-COPY1234');
+  assert.ok(voucherHtml.includes('<b><code>PROMO10</code></b>'));
+  assert.equal(voucherHtml.includes('<code><b>'), false);
+  assert.ok(voucherHtml.includes('https://pay.example.com/TRX-COPY1234'));
+  assert.equal(voucherHtml.includes('<code>TRX-COPY1234</code>'), false);
+
+  // Testimony masked fields must NOT be wrapped in <code>
+  const testiPlain = formatTestimonyMessage({
+    transactionId: 'TRX-MASK9876',
+    platform: 'TELEGRAM',
+    customerCode: 'CUS-999',
+    platformUserId: '82348234',
+    platformUsername: 'budi',
+    categoryName: 'Pulsa',
+    brand: 'XL',
+    productSku: 'XLD10',
+    productName: 'XL 10.000',
+    destination: '081812345678',
+    supplierPrice: 9800,
+    margin: 500,
+    discount: 0,
+    paymentAmount: 10300,
+  });
+  const testiHtml = toTelegramHtml(testiPlain);
+  assert.equal(testiHtml.includes('<code>'), false);
+
+  // Notification transport sends parse_mode: 'HTML' with copyable tags
+  const { sendTelegramText } = await import('../bots/telegram.notification.service');
+  const sentPayloads: Array<{ text: string; extra?: Record<string, unknown> }> = [];
+  const ok = await sendTelegramText(
+    {
+      telegram: {
+        async sendMessage(_chatId: string, text: string, extra?: Record<string, unknown>) {
+          sentPayloads.push({ text, extra });
+          return { message_id: 1 };
+        },
+      },
+    } as never,
+    '555001',
+    'ID Request: CPN-ABCD1234\nKode Kupon: PROMO99'
+  );
+  assert.equal(ok, true);
+  assert.equal(sentPayloads[0].extra?.parse_mode, 'HTML');
+  assert.ok(sentPayloads[0].text.includes('<code>CPN-ABCD1234</code>'));
+  assert.ok(sentPayloads[0].text.includes('<code>PROMO99</code>'));
+});
+
 test.after(() => {
   closeDb();
   fs.rmSync(tempDir, { recursive: true, force: true });

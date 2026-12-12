@@ -311,6 +311,30 @@ export interface CouponItem {
   status: 'ACTIVE' | 'INACTIVE';
 }
 
+export interface CouponRequestItem {
+  id: number;
+  request_id: string;
+  coupon_code: string;
+  requested_by_actor: string;
+  requested_by_role: string;
+  requested_platform: string;
+  status: 'PENDING' | 'APPROVED' | 'REJECTED';
+  approved_by: string | null;
+  decision_note: string | null;
+  created_coupon_id: number | null;
+  created_at: string;
+  decided_at: string | null;
+  payload?: {
+    name?: string;
+    discountType?: 'FIXED' | 'PERCENT';
+    discountValue?: number;
+    minPurchase?: number;
+    maxDiscount?: number | null;
+    claimLimit?: number | null;
+    expiresAt?: string;
+  };
+}
+
 export interface RefundItem {
   id: number;
   transaction_id: string;

@@ -664,6 +664,31 @@ const MIGRATIONS: Migration[] = [
       `);
     },
   },
+  {
+    id: '010',
+    name: 'add_coupon_requests',
+    up: (db) => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS coupon_requests (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          request_id TEXT NOT NULL UNIQUE,
+          coupon_code TEXT NOT NULL,
+          payload_json TEXT NOT NULL,
+          requested_by_actor TEXT NOT NULL,
+          requested_by_role TEXT NOT NULL,
+          requested_platform TEXT NOT NULL CHECK(requested_platform IN ('DASHBOARD', 'TELEGRAM', 'WHATSAPP', 'SYSTEM')),
+          status TEXT NOT NULL DEFAULT 'PENDING' CHECK(status IN ('PENDING', 'APPROVED', 'REJECTED')),
+          approved_by TEXT,
+          decision_note TEXT,
+          created_coupon_id INTEGER REFERENCES coupons(id) ON DELETE SET NULL,
+          created_at TEXT NOT NULL,
+          decided_at TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_coupon_req_status ON coupon_requests(status, created_at);
+        CREATE INDEX IF NOT EXISTS idx_coupon_req_code ON coupon_requests(coupon_code);
+      `);
+    },
+  },
 ];
 
 export function runMigrations(customDb?: Database.Database): void {
@@ -718,6 +743,7 @@ export function verifyDatabaseIntegrity(customDb?: Database.Database): boolean {
     'products',
     'categories',
     'coupons',
+    'coupon_requests',
     'coupon_usages',
     'refund_ledger',
     'refunds',

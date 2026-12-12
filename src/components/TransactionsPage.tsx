@@ -2,6 +2,7 @@ import React, { useEffect, useState, useCallback } from 'react';
 import { Search, Eye, RefreshCw, X, RotateCcw, AlertTriangle, Wallet } from 'lucide-react';
 import { api } from '../api/client';
 import type { DigiflazzBalanceResult, PaginationInfo, TransactionItem } from '../types/admin';
+import { CopyButton } from './CopyButton';
 
 function formatRp(n: number) {
   return `Rp${n.toLocaleString('id-ID')}`;
@@ -337,18 +338,32 @@ export function TransactionsPage({ permissions }: { permissions: string[] }) {
               ) : (
                 items.map((tx) => (
                   <tr key={tx.transaction_id} className="hover:bg-[#19243b]">
-                    <td className="py-3 px-4 font-mono text-xs font-semibold text-[#4b8bff] tabular-nums">
-                      {tx.transaction_id}
+                    <td className="py-3 px-4 font-mono text-xs font-semibold text-[#4b8bff] tabular-nums whitespace-nowrap">
+                      <span className="inline-flex items-center gap-1">
+                        <span>{tx.transaction_id}</span>
+                        <CopyButton value={tx.transaction_id} label="ID Transaksi" />
+                      </span>
                     </td>
                     <td className="py-3 px-4 text-xs text-slate-400">
-                      {tx.customer_display_id || `User#${tx.customer_id}`} · {tx.platform}
+                      <span className="inline-flex items-center gap-1">
+                        <span>{tx.customer_display_id || `User#${tx.customer_id}`} · {tx.platform}</span>
+                        {tx.customer_display_id && (
+                          <CopyButton value={tx.customer_display_id} label="ID Pelanggan" />
+                        )}
+                      </span>
                     </td>
                     <td className="py-3 px-4 text-slate-100">
                       <div className="font-medium text-sm">{tx.product_name_snapshot}</div>
-                      <div className="text-xs font-mono text-slate-400">{tx.product_sku_snapshot}</div>
+                      <div className="text-xs font-mono text-slate-400 inline-flex items-center gap-1">
+                        <span>{tx.product_sku_snapshot}</span>
+                        <CopyButton value={tx.product_sku_snapshot} label="SKU" />
+                      </div>
                     </td>
-                    <td className="py-3 px-4 font-mono text-xs text-slate-300 tabular-nums">
-                      {tx.destination || tx.destination_masked}
+                    <td className="py-3 px-4 font-mono text-xs text-slate-300 tabular-nums whitespace-nowrap">
+                      <span className="inline-flex items-center gap-1">
+                        <span>{tx.destination || tx.destination_masked}</span>
+                        <CopyButton value={tx.destination || tx.destination_masked} label="Nomor Tujuan" />
+                      </span>
                     </td>
                     <td className="py-3 px-4 text-right font-mono font-semibold text-slate-100 tabular-nums">
                       {formatRp(tx.payment_amount)}
@@ -424,12 +439,24 @@ export function TransactionsPage({ permissions }: { permissions: string[] }) {
           >
             <div className="flex items-center justify-between border-b border-[#1f2b42] pb-4">
               <div>
-                <h3 className="text-lg font-bold text-[#60a5fa] font-mono">
-                  {selectedDetail?.transaction?.transaction_id || 'Memuat...'}
-                </h3>
-                <p className="text-xs text-slate-400">
-                  {selectedDetail?.transaction?.customer_display_id || `User#${selectedDetail?.transaction?.customer_id || ''}`} · {selectedDetail?.transaction?.platform}
-                </p>
+                <div className="flex items-center gap-1.5">
+                  <h3 className="text-lg font-bold text-[#60a5fa] font-mono">
+                    {selectedDetail?.transaction?.transaction_id || 'Memuat...'}
+                  </h3>
+                  <CopyButton
+                    value={selectedDetail?.transaction?.transaction_id}
+                    label="ID Transaksi"
+                  />
+                </div>
+                <div className="flex items-center gap-1 text-xs text-slate-400 mt-0.5">
+                  <span>
+                    {selectedDetail?.transaction?.customer_display_id || `User#${selectedDetail?.transaction?.customer_id || ''}`} · {selectedDetail?.transaction?.platform}
+                  </span>
+                  <CopyButton
+                    value={selectedDetail?.transaction?.customer_display_id}
+                    label="ID Pelanggan"
+                  />
+                </div>
               </div>
               <button
                 onClick={() => {
@@ -453,10 +480,22 @@ export function TransactionsPage({ permissions }: { permissions: string[] }) {
                   <div>
                     <p className="text-xs text-slate-400">Produk</p>
                     <p className="font-medium text-slate-100">{selectedDetail.transaction.product_name_snapshot}</p>
+                    <div className="inline-flex items-center gap-1 text-xs font-mono text-slate-400 mt-0.5">
+                      <span>{selectedDetail.transaction.product_sku_snapshot}</span>
+                      <CopyButton value={selectedDetail.transaction.product_sku_snapshot} label="SKU" />
+                    </div>
                   </div>
                   <div>
                     <p className="text-xs text-slate-400">Nomor Tujuan</p>
-                    <p className="font-mono font-semibold text-slate-100">{selectedDetail.transaction.destination || selectedDetail.transaction.destination_masked}</p>
+                    <div className="flex items-center gap-1">
+                      <p className="font-mono font-semibold text-slate-100 break-all">
+                        {selectedDetail.transaction.destination || selectedDetail.transaction.destination_masked}
+                      </p>
+                      <CopyButton
+                        value={selectedDetail.transaction.destination || selectedDetail.transaction.destination_masked}
+                        label="Nomor Tujuan"
+                      />
+                    </div>
                   </div>
                   <div>
                     <p className="text-xs text-slate-400">Status Transaksi</p>
@@ -497,13 +536,24 @@ export function TransactionsPage({ permissions }: { permissions: string[] }) {
                   </div>
                   <div>
                     <p className="text-xs text-slate-400">Gateway Ref</p>
-                    <p className="font-mono text-xs text-slate-300 break-all">{selectedDetail.transaction.gateway_reference || '-'}</p>
+                    <div className="flex items-center gap-1">
+                      <p className="font-mono text-xs text-slate-300 break-all">{selectedDetail.transaction.gateway_reference || '-'}</p>
+                      <CopyButton value={selectedDetail.transaction.gateway_reference} label="Gateway Ref" />
+                    </div>
                   </div>
                   <div>
-                    <p className="text-xs text-slate-400">Supplier Ref / SN</p>
-                    <p className="font-mono text-xs text-slate-300 break-all">
-                      {selectedDetail.transaction.supplier_reference || '-'} {selectedDetail.transaction.supplier_sn ? `· ${selectedDetail.transaction.supplier_sn}` : ''}
-                    </p>
+                    <p className="text-xs text-slate-400">Supplier Ref</p>
+                    <div className="flex items-center gap-1">
+                      <p className="font-mono text-xs text-slate-300 break-all">{selectedDetail.transaction.supplier_reference || '-'}</p>
+                      <CopyButton value={selectedDetail.transaction.supplier_reference} label="Supplier Ref" />
+                    </div>
+                  </div>
+                  <div>
+                    <p className="text-xs text-slate-400">SN / Token</p>
+                    <div className="flex items-center gap-1">
+                      <p className="font-mono text-xs text-emerald-300 break-all">{selectedDetail.transaction.supplier_sn || '-'}</p>
+                      <CopyButton value={selectedDetail.transaction.supplier_sn} label="SN / Token" />
+                    </div>
                   </div>
                 </div>
 

@@ -43,8 +43,9 @@ import {
 } from '../../services/margin.service';
 import {
   listCoupons,
+  listCouponRequests,
   listCouponUsages,
-  createCoupon,
+  submitCouponCreationRequest,
   updateCoupon,
   deleteCouponSafely,
 } from '../../services/coupon.service';
@@ -473,21 +474,27 @@ adminRouter.delete('/categories/:id', requirePermission('categories:write'), (re
   }
 });
 
-// E. COUPONS
-adminRouter.get('/coupons', requirePermission('coupons:read'), (_req: Request, res: Response) => {
+// E. COUPONS (Pembuatan dari Dashboard wajib ACC Owner via Telegram)
+adminRouter.get('/coupons', requirePermission('coupons:read'), (req: Request, res: Response) => {
+  const page = Number(req.query.page) || 1;
   res.json({
     ok: true,
     data: {
       coupons: listCoupons(),
       usages: listCouponUsages(undefined, 50),
+      requests: listCouponRequests(page, 25),
     },
   });
 });
 
 adminRouter.post('/coupons', requirePermission('coupons:write'), (req: Request, res: Response, next) => {
   try {
-    const created = createCoupon(req.body, { id: req.admin!.username, role: req.admin!.role });
-    res.status(201).json({ ok: true, data: created });
+    const result = submitCouponCreationRequest(req.body, {
+      id: req.admin!.username,
+      role: req.admin!.role,
+      platform: 'DASHBOARD',
+    });
+    res.status(result.status === 'APPROVED' ? 201 : 202).json({ ok: true, data: result });
   } catch (err) {
     next(err);
   }

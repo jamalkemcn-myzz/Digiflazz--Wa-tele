@@ -866,6 +866,7 @@ async function drainPendingNotificationsPass(): Promise<{ sent: number; failed: 
              'INVOICE_EXPIRED',
              'BALANCE_TOPUP_CREDITED',
              'OWNER_BALANCE_APPROVAL_REQUEST',
+             'OWNER_COUPON_APPROVAL_REQUEST',
              'FAILED_DIGIFLAZZ_LOG'
            ) THEN 0
            ELSE 1

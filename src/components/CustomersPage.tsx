@@ -2,6 +2,7 @@ import React, { useEffect, useState, useCallback } from 'react';
 import { RefreshCw, Search, Users } from 'lucide-react';
 import { api } from '../api/client';
 import type { CustomerUserItem, PaginationInfo } from '../types/admin';
+import { CopyButton } from './CopyButton';
 
 function formatRp(n: number) {
   return `Rp${n.toLocaleString('id-ID')}`;
@@ -114,7 +115,10 @@ export function CustomersPage() {
                 users.map((u) => (
                   <tr key={u.id} className="hover:bg-[#19243b]">
                     <td className="py-3 px-4 font-mono text-xs font-semibold text-[#4b8bff] whitespace-nowrap">
-                      {u.display_user_id || `User#${u.id}`}
+                      <span className="inline-flex items-center gap-1">
+                        <span>{u.display_user_id || `User#${u.id}`}</span>
+                        <CopyButton value={u.display_user_id || `User#${u.id}`} label="ID User" />
+                      </span>
                     </td>
                     <td className="py-3 px-4">
                       {u.identities.length === 0 ? (
@@ -135,6 +139,7 @@ export function CustomersPage() {
                                 {idn.platform}
                               </span>
                               <span className="font-mono text-slate-200">{idn.platform_user_id}</span>
+                              <CopyButton value={idn.platform_user_id} label={`ID ${idn.platform}`} />
                               {idn.platform_username && (
                                 <span className="text-slate-400">({idn.platform_username})</span>
                               )}

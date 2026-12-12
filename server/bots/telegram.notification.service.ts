@@ -5,6 +5,7 @@ import type { Telegraf } from 'telegraf';
 import QRCode from 'qrcode';
 import { logger } from '../logging/logger';
 import { appendRawFormatToQrisUrl, fetchQrisImageBuffer } from '../integrations/qris-image';
+import { toTelegramHtml } from './bot-messages';
 
 function detectImageMeta(buf: Buffer): { filename: string; mimeType: string } {
   if (buf.length >= 8 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
@@ -29,6 +30,7 @@ function detectImageMeta(buf: Buffer): { filename: string; mimeType: string } {
 function buildTelegramMultipartBody(params: {
   chatId: string | number;
   caption: string;
+  parseMode?: 'HTML';
   imageBuffer: Buffer;
   filename: string;
   mimeType: string;
@@ -49,6 +51,9 @@ function buildTelegramMultipartBody(params: {
   pushTextField('chat_id', String(params.chatId));
   if (params.caption) {
     pushTextField('caption', params.caption);
+    if (params.parseMode) {
+      pushTextField('parse_mode', params.parseMode);
+    }
   }
   if (params.inlineReplyMarkup !== undefined) {
     pushTextField(
@@ -76,6 +81,7 @@ export async function sendTelegramPhotoDirectIpv4(params: {
   token: string;
   chatId: string | number;
   caption: string;
+  parseMode?: 'HTML';
   imageBuffer: Buffer;
   filename: string;
   mimeType: string;
@@ -87,6 +93,7 @@ export async function sendTelegramPhotoDirectIpv4(params: {
   const { boundary, body } = buildTelegramMultipartBody({
     chatId: params.chatId,
     caption: params.caption,
+    parseMode: params.parseMode,
     imageBuffer: params.imageBuffer,
     filename: params.filename,
     mimeType: params.mimeType,
@@ -155,7 +162,16 @@ async function uploadPhotoResilient(
   replyMarkup?: Parameters<Telegraf['telegram']['sendMessage']>[2]
 ): Promise<number> {
   const { filename, mimeType } = detectImageMeta(imageBuffer);
-  const safeCaption = caption.length > 1000 ? `${caption.slice(0, 997)}...` : caption;
+  // Truncate raw text BEFORE HTML conversion so <code>/<b> tags are never cut mid-tag
+  const rawSafeCaption = caption.length > 860 ? `${caption.slice(0, 857)}...` : caption;
+  const htmlCaptionCandidate = toTelegramHtml(rawSafeCaption);
+  const useHtml = htmlCaptionCandidate.length <= 1020;
+  const finalCaption = useHtml
+    ? htmlCaptionCandidate
+    : caption.length > 1000
+      ? `${caption.slice(0, 997)}...`
+      : caption;
+  const parseMode: 'HTML' | undefined = useHtml ? 'HTML' : undefined;
   const inlineReplyMarkup =
     replyMarkup && typeof replyMarkup === 'object' && 'reply_markup' in replyMarkup
       ? (replyMarkup as { reply_markup?: unknown }).reply_markup
@@ -171,7 +187,8 @@ async function uploadPhotoResilient(
         apiRoot,
         token,
         chatId,
-        caption: safeCaption,
+        caption: finalCaption,
+        parseMode,
         imageBuffer,
         filename,
         mimeType,
@@ -186,12 +203,30 @@ async function uploadPhotoResilient(
     }
   }
 
-  const msg = await bot.telegram.sendPhoto(
-    chatId,
-    { source: imageBuffer, filename },
-    { caption: safeCaption, ...replyMarkup }
-  );
-  return msg.message_id;
+  try {
+    const msg = await bot.telegram.sendPhoto(
+      chatId,
+      { source: imageBuffer, filename },
+      {
+        caption: finalCaption,
+        ...(parseMode ? { parse_mode: parseMode } : {}),
+        ...replyMarkup,
+      }
+    );
+    return msg.message_id;
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (parseMode && /can't parse entities/i.test(msg)) {
+      const plainFallback = caption.length > 1000 ? `${caption.slice(0, 997)}...` : caption;
+      const sentPlain = await bot.telegram.sendPhoto(
+        chatId,
+        { source: imageBuffer, filename },
+        { caption: plainFallback, ...replyMarkup }
+      );
+      return sentPlain.message_id;
+    }
+    throw err;
+  }
 }
 
 export function splitTelegramTextChunks(text: string, maxLength = 4000): string[] {
@@ -239,10 +274,24 @@ export async function sendTelegramText(
             },
           }
         : undefined;
-    const chunks = splitTelegramTextChunks(text, 4000);
+    // Split raw text BEFORE HTML conversion so tags are never split across chunks
+    const chunks = splitTelegramTextChunks(text, 3200);
     for (let i = 0; i < chunks.length; i++) {
       const isLast = i === chunks.length - 1;
-      await bot.telegram.sendMessage(chatId, chunks[i], isLast ? extra : undefined);
+      const htmlChunk = toTelegramHtml(chunks[i]);
+      try {
+        await bot.telegram.sendMessage(chatId, htmlChunk, {
+          parse_mode: 'HTML',
+          ...(isLast && extra ? extra : {}),
+        });
+      } catch (chunkErr) {
+        const msg = chunkErr instanceof Error ? chunkErr.message : String(chunkErr);
+        if (/can't parse entities/i.test(msg)) {
+          await bot.telegram.sendMessage(chatId, chunks[i], isLast ? extra : undefined);
+        } else {
+          throw chunkErr;
+        }
+      }
     }
     return true;
   } catch (err) {
@@ -261,6 +310,23 @@ export async function sendTelegramQrisInvoice(
   qris?: { qrString?: string; qrUrl?: string },
   replyMarkup?: Parameters<Telegraf['telegram']['sendMessage']>[2]
 ): Promise<number | null> {
+  const sendTextFallback = async (): Promise<number> => {
+    try {
+      const msg = await bot.telegram.sendMessage(chatId, toTelegramHtml(caption), {
+        parse_mode: 'HTML',
+        ...replyMarkup,
+      });
+      return msg.message_id;
+    } catch (htmlErr) {
+      const errMsg = htmlErr instanceof Error ? htmlErr.message : String(htmlErr);
+      if (/can't parse entities/i.test(errMsg)) {
+        const msg = await bot.telegram.sendMessage(chatId, caption, replyMarkup);
+        return msg.message_id;
+      }
+      throw htmlErr;
+    }
+  };
+
   try {
     if (qris?.qrString) {
       const pngBuffer = await QRCode.toBuffer(qris.qrString, { width: 360, margin: 2 });
@@ -271,15 +337,13 @@ export async function sendTelegramQrisInvoice(
       const imageBuffer = await fetchQrisImageBuffer(rawQrUrl);
       return await uploadPhotoResilient(bot, chatId, imageBuffer, caption, replyMarkup);
     }
-    const msg = await bot.telegram.sendMessage(chatId, caption, replyMarkup);
-    return msg.message_id;
+    return await sendTextFallback();
   } catch (err) {
     logger.warn('Telegram sendTelegramQrisInvoice fallback to text', {
       service: 'telegram-notify',
       details: { error: err instanceof Error ? err.message : 'unknown' },
     });
-    const msg = await bot.telegram.sendMessage(chatId, caption, replyMarkup);
-    return msg.message_id;
+    return await sendTextFallback();
   }
 }
 

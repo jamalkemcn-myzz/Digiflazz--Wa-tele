@@ -83,7 +83,9 @@ import {
   formatVoucherPromptMessage,
   formatVoucherSuccessMessage,
   resolveDisplayName,
+  toTelegramHtml,
 } from './bot-messages';
+export { toTelegramHtml };
 import {
   TG_ADMIN_MENU_BUTTONS,
   handleTelegramAdminConfigSlashCommand,
@@ -243,23 +245,6 @@ export async function clearTrackedTelegramMessages(bot: Telegraf, chatId: string
   const prevIds = consumeTelegramBotMessageIds(chatId);
   if (prevIds.length === 0) return;
   await Promise.allSettled(prevIds.map((msgId) => deleteTelegramMessageSafely(bot, chatId, msgId)));
-}
-
-export function toTelegramHtml(raw: string): string {
-  const escaped = raw.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-  const withCallouts = escaped.replace(
-    /┏━+\n([\s\S]*?)\n┗━+/g,
-    (_match, inner: string) => {
-      const body = inner
-        .split('\n')
-        .map((line) => line.replace(/^┃ ?/, ''))
-        .join('\n');
-      return `<blockquote><b><i>${body}</i></b></blockquote>`;
-    }
-  );
-  return withCallouts.replace(/(<blockquote[\s\S]*?<\/blockquote>)|\*([^\n*]+)\*/g, (_m, block, bold) =>
-    block ? block : `<b>${bold}</b>`
-  );
 }
 
 function formatTelegramProductHighlightBlock(desc: string): string {

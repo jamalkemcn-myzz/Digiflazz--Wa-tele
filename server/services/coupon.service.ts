@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { getDb, withTransaction } from '../database/connection';
 import {
   evaluateCoupon,
@@ -7,6 +8,8 @@ import {
 } from '../domain/coupon';
 import { recordAuditLog } from './audit.service';
 import { getCustomerDisplayMap } from './customer.service';
+import { emitServiceLogToGroups, enqueueNotification } from './notification.service';
+import { resolveOwnerTelegramTargets } from './refund.service';
 
 interface CouponDbRow {
   id: number;
@@ -85,38 +88,72 @@ export function listCouponUsages(couponId?: number, limit = 50) {
   }));
 }
 
-export function createCoupon(
-  input: {
-    code: string;
-    name: string;
-    description?: string | null;
-    discountType: CouponDiscountType;
-    discountValue: number;
-    minPurchase?: number;
-    maxDiscount?: number | null;
-    claimLimit?: number | null;
-    perCustomerLimit?: number;
-    scopeType?: CouponScopeType;
-    scopeId?: number | null;
-    startsAt: string;
-    expiresAt: string;
-  },
-  actor: { id: string; role: string }
-): CouponDbRow {
-  const code = input.code.trim().toUpperCase();
+export interface CreateCouponInput {
+  code: string;
+  name: string;
+  description?: string | null;
+  discountType: CouponDiscountType;
+  discountValue: number;
+  minPurchase?: number;
+  maxDiscount?: number | null;
+  claimLimit?: number | null;
+  perCustomerLimit?: number;
+  scopeType?: CouponScopeType;
+  scopeId?: number | null;
+  startsAt: string;
+  expiresAt: string;
+}
+
+function normalizeAndValidateCouponInput(input: CreateCouponInput): CreateCouponInput {
+  const code = String(input.code || '').trim().toUpperCase();
   if (!code || !/^[A-Z0-9_-]{3,32}$/.test(code)) {
     throw new Error('Kode kupon harus 3–32 karakter alfanumerik');
   }
-  if (!input.name.trim()) throw new Error('Nama kupon wajib diisi');
-  if (!Number.isFinite(input.discountValue) || input.discountValue <= 0) {
+  const name = String(input.name || '').trim();
+  if (!name) throw new Error('Nama kupon wajib diisi');
+  const discountValue = Number(input.discountValue);
+  if (!Number.isFinite(discountValue) || discountValue <= 0) {
     throw new Error('Nilai diskon harus lebih dari 0');
   }
-  if (input.discountType === 'PERCENT' && input.discountValue > 100) {
+  if (input.discountType !== 'FIXED' && input.discountType !== 'PERCENT') {
+    throw new Error('Jenis diskon wajib FIXED atau PERCENT');
+  }
+  if (input.discountType === 'PERCENT' && discountValue > 100) {
     throw new Error('Diskon persentase maksimal 100%');
   }
-  if (new Date(input.expiresAt) <= new Date(input.startsAt)) {
+  const startsMs = new Date(input.startsAt).getTime();
+  const expiresMs = new Date(input.expiresAt).getTime();
+  if (!Number.isFinite(startsMs) || !Number.isFinite(expiresMs) || expiresMs <= startsMs) {
     throw new Error('Waktu berakhir kupon harus lebih besar dari waktu mulai');
   }
+  return {
+    code,
+    name,
+    description: input.description?.trim() || null,
+    discountType: input.discountType,
+    discountValue: Math.round(discountValue),
+    minPurchase: Math.max(0, Math.round(Number(input.minPurchase ?? 0) || 0)),
+    maxDiscount:
+      input.maxDiscount !== null && input.maxDiscount !== undefined && Number(input.maxDiscount) > 0
+        ? Math.round(Number(input.maxDiscount))
+        : null,
+    claimLimit:
+      input.claimLimit !== null && input.claimLimit !== undefined && Number(input.claimLimit) > 0
+        ? Math.round(Number(input.claimLimit))
+        : null,
+    perCustomerLimit: Math.max(1, Math.round(Number(input.perCustomerLimit ?? 1) || 1)),
+    scopeType: input.scopeType ?? 'ALL',
+    scopeId: input.scopeId ?? null,
+    startsAt: new Date(startsMs).toISOString(),
+    expiresAt: new Date(expiresMs).toISOString(),
+  };
+}
+
+export function createCoupon(
+  input: CreateCouponInput,
+  actor: { id: string; role: string }
+): CouponDbRow {
+  const clean = normalizeAndValidateCouponInput(input);
 
   const now = new Date().toISOString();
   const created = withTransaction((txDb) => {
@@ -129,19 +166,19 @@ export function createCoupon(
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, 'ACTIVE', ?, ?)`
       )
       .run(
-        code,
-        input.name.trim(),
-        input.description?.trim() || null,
-        input.discountType,
-        input.discountValue,
-        Math.max(0, Math.round(input.minPurchase ?? 0)),
-        input.maxDiscount ?? null,
-        input.claimLimit ?? null,
-        Math.max(1, Math.round(input.perCustomerLimit ?? 1)),
-        input.scopeType ?? 'ALL',
-        input.scopeId ?? null,
-        input.startsAt,
-        input.expiresAt,
+        clean.code,
+        clean.name,
+        clean.description ?? null,
+        clean.discountType,
+        clean.discountValue,
+        clean.minPurchase ?? 0,
+        clean.maxDiscount ?? null,
+        clean.claimLimit ?? null,
+        clean.perCustomerLimit ?? 1,
+        clean.scopeType ?? 'ALL',
+        clean.scopeId ?? null,
+        clean.startsAt,
+        clean.expiresAt,
         now,
         now
       );
@@ -158,6 +195,388 @@ export function createCoupon(
   });
 
   return created;
+}
+
+export interface CouponRequestRow {
+  id: number;
+  request_id: string;
+  coupon_code: string;
+  payload_json: string;
+  requested_by_actor: string;
+  requested_by_role: string;
+  requested_platform: 'DASHBOARD' | 'TELEGRAM' | 'WHATSAPP' | 'SYSTEM';
+  status: 'PENDING' | 'APPROVED' | 'REJECTED';
+  approved_by: string | null;
+  decision_note: string | null;
+  created_coupon_id: number | null;
+  created_at: string;
+  decided_at: string | null;
+}
+
+export interface CouponSubmitResult {
+  status: 'APPROVED' | 'PENDING';
+  autoApproved: boolean;
+  requestId: string;
+  couponCode: string;
+  coupon?: CouponDbRow;
+  ownerTargetsCount?: number;
+}
+
+export function submitCouponCreationRequest(
+  input: CreateCouponInput,
+  actor: {
+    id: string;
+    role: string;
+    platform: 'DASHBOARD' | 'TELEGRAM' | 'WHATSAPP';
+    telegramUserId?: string;
+  }
+): CouponSubmitResult {
+  const clean = normalizeAndValidateCouponInput(input);
+  const db = getDb();
+
+  const existing = db
+    .prepare('SELECT id, code FROM coupons WHERE UPPER(code) = UPPER(?)')
+    .get(clean.code) as { id: number; code: string } | undefined;
+  if (existing) {
+    throw new Error(`Kode kupon "${clean.code}" sudah terdaftar`);
+  }
+
+  const requestId = `CPN-${crypto.randomBytes(5).toString('hex').toUpperCase()}`;
+  const now = new Date().toISOString();
+  const payloadJson = JSON.stringify(clean);
+
+  // Direct auto-approval ONLY when submitted directly by OWNER via Telegram
+  if (actor.role === 'OWNER' && actor.platform === 'TELEGRAM') {
+    const created = createCoupon(clean, { id: actor.id, role: actor.role });
+    db.prepare(
+      `INSERT INTO coupon_requests
+       (request_id, coupon_code, payload_json, requested_by_actor, requested_by_role, requested_platform, status, approved_by, decision_note, created_coupon_id, created_at, decided_at)
+       VALUES (?, ?, ?, ?, ?, 'TELEGRAM', 'APPROVED', ?, ?, ?, ?, ?)`
+    ).run(
+      requestId,
+      clean.code,
+      payloadJson,
+      actor.id,
+      actor.role,
+      actor.id,
+      'Auto-disetujui langsung (Owner via Telegram)',
+      created.id,
+      now,
+      now
+    );
+
+    return {
+      status: 'APPROVED',
+      autoApproved: true,
+      requestId,
+      couponCode: created.code,
+      coupon: created,
+    };
+  }
+
+  // All Dashboard or non-Owner requests require explicit Owner ACC via Telegram
+  const pendingDup = db
+    .prepare("SELECT request_id FROM coupon_requests WHERE UPPER(coupon_code) = UPPER(?) AND status = 'PENDING'")
+    .get(clean.code) as { request_id: string } | undefined;
+  if (pendingDup) {
+    throw new Error(`Pengajuan kupon "${clean.code}" (${pendingDup.request_id}) sudah ada dan masih menunggu ACC Owner`);
+  }
+
+  const ownerTgIds = resolveOwnerTelegramTargets();
+  if (ownerTgIds.length === 0) {
+    throw new Error(
+      'ID Telegram Owner belum terdaftar (OWNER_TELEGRAM_ID / admin_identities), sehingga persetujuan Owner via Telegram tidak dapat dikirim.'
+    );
+  }
+
+  db.prepare(
+    `INSERT INTO coupon_requests
+     (request_id, coupon_code, payload_json, requested_by_actor, requested_by_role, requested_platform, status, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, 'PENDING', ?)`
+  ).run(
+    requestId,
+    clean.code,
+    payloadJson,
+    actor.id,
+    actor.role,
+    actor.platform,
+    now
+  );
+
+  const discountLabel =
+    clean.discountType === 'PERCENT'
+      ? `${clean.discountValue}%${clean.maxDiscount ? ` (maks. Rp${clean.maxDiscount.toLocaleString('id-ID')})` : ''}`
+      : `Rp${clean.discountValue.toLocaleString('id-ID')}`;
+
+  const approvalText =
+    `🔐 PERMINTAAN PERSETUJUAN KUPON BARU\n\n` +
+    `ID Request: ${requestId}\n` +
+    `Kode Kupon: ${clean.code}\n` +
+    `Nama Promo: ${clean.name}\n` +
+    `Diskon: ${discountLabel}\n` +
+    `Min. Pembelian: Rp${(clean.minPurchase ?? 0).toLocaleString('id-ID')}\n` +
+    `Batas Klaim: ${clean.claimLimit ?? 'Tanpa batas'}\n` +
+    `Berakhir Pada: ${new Date(clean.expiresAt).toLocaleString('id-ID')}\n` +
+    `Diajukan Oleh: ${actor.id} (${actor.role} · ${actor.platform})\n\n` +
+    `Silakan klik tombol di bawah untuk ACC atau Tolak pembuatan kupon ini:`;
+
+  for (const ownerTgId of ownerTgIds) {
+    enqueueNotification({
+      dedupeKey: `cpnreq-tg-${requestId}-${ownerTgId}`,
+      platform: 'TELEGRAM',
+      recipientId: ownerTgId,
+      messageType: 'OWNER_COUPON_APPROVAL_REQUEST',
+      payload: {
+        text: approvalText,
+        buttons: [
+          [
+            { text: '✅ Setujui (ACC)', callbackData: `CPN_ACC_${requestId}` },
+            { text: '❌ Tolak', callbackData: `CPN_REJ_${requestId}` },
+          ],
+        ],
+      },
+      urgent: true,
+    });
+  }
+
+  recordAuditLog({
+    actorId: actor.id,
+    actorRole: actor.role,
+    action: 'COUPON_CREATION_REQUESTED',
+    targetType: 'COUPON_REQUEST',
+    targetId: requestId,
+    details: {
+      couponCode: clean.code,
+      discountType: clean.discountType,
+      discountValue: clean.discountValue,
+      platform: actor.platform,
+    },
+  });
+
+  return {
+    status: 'PENDING',
+    autoApproved: false,
+    requestId,
+    couponCode: clean.code,
+    ownerTargetsCount: ownerTgIds.length,
+  };
+}
+
+export function decideCouponRequest(params: {
+  requestId: string;
+  decision: 'APPROVED' | 'REJECTED';
+  ownerActor: { id: string; role: string; telegramUserId: string };
+  note?: string;
+}): {
+  alreadyDecided: boolean;
+  status: 'APPROVED' | 'REJECTED' | 'PENDING';
+  request: CouponRequestRow;
+  coupon?: CouponDbRow;
+} {
+  if (params.ownerActor.role !== 'OWNER') {
+    throw new Error('Hanya Owner melalui akun Telegram yang dapat menyetujui atau menolak pembuatan kupon');
+  }
+
+  const now = new Date().toISOString();
+  const cleanNote = (params.note || '').trim();
+
+  const txOutcome = withTransaction((txDb) => {
+    const reqRow = txDb
+      .prepare('SELECT * FROM coupon_requests WHERE request_id = ?')
+      .get(params.requestId) as CouponRequestRow | undefined;
+
+    if (!reqRow) {
+      throw new Error(`Request pembuatan kupon ${params.requestId} tidak ditemukan`);
+    }
+
+    if (reqRow.status !== 'PENDING') {
+      const existingCoupon = reqRow.created_coupon_id
+        ? (txDb.prepare('SELECT * FROM coupons WHERE id = ?').get(reqRow.created_coupon_id) as CouponDbRow | undefined)
+        : undefined;
+      return {
+        alreadyDecided: true as const,
+        status: reqRow.status,
+        request: reqRow,
+        coupon: existingCoupon,
+      };
+    }
+
+    if (params.decision === 'REJECTED') {
+      const upd = txDb
+        .prepare(
+          `UPDATE coupon_requests
+           SET status = 'REJECTED', approved_by = ?, decision_note = ?, decided_at = ?
+           WHERE request_id = ? AND status = 'PENDING'`
+        )
+        .run(
+          params.ownerActor.id,
+          cleanNote || 'Ditolak oleh Owner via Telegram',
+          now,
+          params.requestId
+        );
+      if (upd.changes !== 1) {
+        const latest = txDb
+          .prepare('SELECT * FROM coupon_requests WHERE request_id = ?')
+          .get(params.requestId) as CouponRequestRow;
+        return { alreadyDecided: true as const, status: latest.status, request: latest };
+      }
+      const updated = txDb
+        .prepare('SELECT * FROM coupon_requests WHERE request_id = ?')
+        .get(params.requestId) as CouponRequestRow;
+      return {
+        alreadyDecided: false as const,
+        status: 'REJECTED' as const,
+        request: updated,
+      };
+    }
+
+    // APPROVED: parse payload, guard duplicate coupon code, insert coupon & approve atomically
+    const parsed = normalizeAndValidateCouponInput(JSON.parse(reqRow.payload_json) as CreateCouponInput);
+    const dup = txDb
+      .prepare('SELECT id FROM coupons WHERE UPPER(code) = UPPER(?)')
+      .get(parsed.code) as { id: number } | undefined;
+    if (dup) {
+      throw new Error(`Kode kupon "${parsed.code}" sudah ada di database`);
+    }
+
+    const insertRes = txDb
+      .prepare(
+        `INSERT INTO coupons (
+          code, name, description, discount_type, discount_value, min_purchase, max_discount,
+          claim_limit, claimed_count, per_customer_limit, scope_type, scope_id, starts_at, expires_at,
+          status, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, 'ACTIVE', ?, ?)`
+      )
+      .run(
+        parsed.code,
+        parsed.name,
+        parsed.description ?? null,
+        parsed.discountType,
+        parsed.discountValue,
+        parsed.minPurchase ?? 0,
+        parsed.maxDiscount ?? null,
+        parsed.claimLimit ?? null,
+        parsed.perCustomerLimit ?? 1,
+        parsed.scopeType ?? 'ALL',
+        parsed.scopeId ?? null,
+        parsed.startsAt,
+        parsed.expiresAt,
+        now,
+        now
+      );
+    const couponId = Number(insertRes.lastInsertRowid);
+    const createdCoupon = txDb.prepare('SELECT * FROM coupons WHERE id = ?').get(couponId) as CouponDbRow;
+
+    const upd = txDb
+      .prepare(
+        `UPDATE coupon_requests
+         SET status = 'APPROVED', approved_by = ?, decision_note = ?, created_coupon_id = ?, decided_at = ?
+         WHERE request_id = ? AND status = 'PENDING'`
+      )
+      .run(
+        params.ownerActor.id,
+        cleanNote || 'Disetujui (ACC) oleh Owner via Telegram',
+        couponId,
+        now,
+        params.requestId
+      );
+    if (upd.changes !== 1) {
+      throw new Error('Gagal mengupdate status request kupon secara atomik');
+    }
+
+    const updated = txDb
+      .prepare('SELECT * FROM coupon_requests WHERE request_id = ?')
+      .get(params.requestId) as CouponRequestRow;
+
+    return {
+      alreadyDecided: false as const,
+      status: 'APPROVED' as const,
+      request: updated,
+      coupon: createdCoupon,
+    };
+  });
+
+  if (!txOutcome.alreadyDecided) {
+    recordAuditLog({
+      actorId: params.ownerActor.id,
+      actorRole: params.ownerActor.role,
+      action: txOutcome.status === 'APPROVED' ? 'COUPON_REQUEST_APPROVED' : 'COUPON_REQUEST_REJECTED',
+      targetType: 'COUPON_REQUEST',
+      targetId: params.requestId,
+      details: {
+        couponCode: txOutcome.request.coupon_code,
+        createdCouponId: txOutcome.coupon?.id ?? null,
+        requestedBy: txOutcome.request.requested_by_actor,
+      },
+    });
+
+    emitServiceLogToGroups(
+      `cpnreq-${txOutcome.status.toLowerCase()}-${params.requestId}`,
+      txOutcome.status === 'APPROVED'
+        ? 'Pembuatan Kupon Disetujui (ACC Owner)'
+        : 'Pembuatan Kupon Ditolak Owner',
+      `Req ${params.requestId} | Kode: ${txOutcome.request.coupon_code} | Oleh: ${txOutcome.request.requested_by_actor}`
+    );
+
+    if (
+      txOutcome.request.requested_platform === 'TELEGRAM' &&
+      txOutcome.request.requested_by_actor.startsWith('TG:')
+    ) {
+      const requesterTgId = txOutcome.request.requested_by_actor.slice(3).trim();
+      if (requesterTgId && requesterTgId !== params.ownerActor.telegramUserId) {
+        enqueueNotification({
+          dedupeKey: `cpnreq-res-tg-${params.requestId}`,
+          platform: 'TELEGRAM',
+          recipientId: requesterTgId,
+          messageType: 'COUPON_REQUEST_DECISION',
+          payload: {
+            text:
+              txOutcome.status === 'APPROVED'
+                ? `✅ Pengajuan Kupon ${params.requestId} DISETUJUI (ACC) oleh Owner.\nKode Kupon: ${txOutcome.request.coupon_code}`
+                : `❌ Pengajuan Kupon ${params.requestId} DITOLAK oleh Owner.\nKode Kupon: ${txOutcome.request.coupon_code}`,
+          },
+          urgent: true,
+        });
+      }
+    }
+  }
+
+  return txOutcome;
+}
+
+export function listCouponRequests(page = 1, limit = 25) {
+  const db = getDb();
+  const safePage = Math.max(1, page);
+  const safeLimit = Math.min(100, Math.max(1, limit));
+  const offset = (safePage - 1) * safeLimit;
+
+  const total = (db.prepare('SELECT COUNT(*) as cnt FROM coupon_requests').get() as { cnt: number }).cnt;
+  const rows = db
+    .prepare('SELECT * FROM coupon_requests ORDER BY id DESC LIMIT ? OFFSET ?')
+    .all(safeLimit, offset) as CouponRequestRow[];
+
+  const items = rows.map((r) => {
+    let parsedPayload: Partial<CreateCouponInput> = {};
+    try {
+      parsedPayload = JSON.parse(r.payload_json) as Partial<CreateCouponInput>;
+    } catch {
+      parsedPayload = {};
+    }
+    return {
+      ...r,
+      payload: parsedPayload,
+    };
+  });
+
+  return {
+    items,
+    pagination: {
+      page: safePage,
+      limit: safeLimit,
+      total,
+      totalPages: Math.max(1, Math.ceil(total / safeLimit)),
+    },
+  };
 }
 
 export function updateCoupon(

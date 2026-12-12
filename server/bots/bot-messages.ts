@@ -145,3 +145,178 @@ export function formatVoucherSuccessMessage(
     `Voucher akan otomatis terpasang saat Kakak memilih produk di *Daftar Produk*.`
   );
 }
+
+/**
+ * Formats plain/markdown-like bot text into Telegram HTML while automatically
+ * wrapping important copyable values (IDs, transactions, destinations, SKUs,
+ * SNs, references, and coupon codes) in <code>...</code> so users and admins can
+ * copy them with a single tap or long-press on Telegram.
+ */
+export function toTelegramHtml(raw: string): string {
+  const escaped = raw.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const placeholders: string[] = [];
+  const hold = (htmlSnippet: string): string => {
+    const token = `\u0001PH_${placeholders.length}\u0002`;
+    placeholders.push(htmlSnippet);
+    return token;
+  };
+  const holdCode = (rawVal: string): string => {
+    const trimmed = rawVal.trim();
+    if (!trimmed) return rawVal;
+    if (trimmed.startsWith('*') && trimmed.endsWith('*') && trimmed.length >= 3) {
+      const inner = trimmed.slice(1, -1);
+      if (!inner.includes('*')) {
+        return hold(`<b><code>${inner}</code></b>`);
+      }
+    }
+    return hold(`<code>${trimmed}</code>`);
+  };
+  const canWrapValue = (val: string): boolean => {
+    const trimmed = val.trim();
+    if (!trimmed || trimmed === '-') return false;
+    if (trimmed.includes('\u0001')) return false;
+    if (/\*{2,}/.test(trimmed)) return false;
+    if (/^(?:https?:\/\/|tg:\/\/)/i.test(trimmed)) return false;
+    return true;
+  };
+
+  // 1. Protect boxed callouts
+  let stage = escaped.replace(
+    /┏━+\n([\s\S]*?)\n┗━+/g,
+    (_match, inner: string) => {
+      const body = inner
+        .split('\n')
+        .map((line) => line.replace(/^┃ ?/, ''))
+        .join('\n');
+      return hold(`<blockquote><b><i>${body}</i></b></blockquote>`);
+    }
+  );
+
+  // 2. Protect explicit inline backtick spans
+  stage = stage.replace(/`([^`\n]+)`/g, (_m, codeInner: string) => hold(`<code>${codeInner}</code>`));
+
+  // 3. Wrap structured copyable fields line by line
+  const lines = stage.split('\n');
+  let inSnBox = false;
+
+  const processedLines = lines.map((line) => {
+    if (/\u0001PH_\d+\u0002/.test(line) && /^╰/.test(line.trim())) {
+      inSnBox = false;
+      return line;
+    }
+
+    if (/^📋\s*KETERANGAN\s*\/\s*SN\s*PRODUK/i.test(line.trim())) {
+      inSnBox = true;
+      return line;
+    }
+    if (inSnBox && (/^╰─/.test(line.trim()) || line.trim() === '')) {
+      inSnBox = false;
+      return line;
+    }
+
+    let current = line;
+
+    // 3a. SN / Keterangan detail box values
+    if (inSnBox && !/^╭─/.test(current.trim())) {
+      const snKvMatch = current.match(/^([ \t]*(?:│[ \t]*)?•[ \t]*[^:\n]{1,40}:[ \t]*)(.+)$/);
+      if (snKvMatch && canWrapValue(snKvMatch[2])) {
+        const trailing = snKvMatch[2].match(/[ \t]+$/)?.[0] || '';
+        current = `${snKvMatch[1]}${holdCode(snKvMatch[2])}${trailing}`;
+      } else {
+        const snPlainMatch = current.match(/^([ \t]*(?:│[ \t]*)?•[ \t]*)(.+)$/);
+        if (snPlainMatch && !snPlainMatch[2].includes(':') && canWrapValue(snPlainMatch[2])) {
+          const trailing = snPlainMatch[2].match(/[ \t]+$/)?.[0] || '';
+          current = `${snPlainMatch[1]}${holdCode(snPlainMatch[2])}${trailing}`;
+        }
+      }
+    }
+
+    // 3b. Single-value labeled lines
+    const fullFieldMatch = current.match(
+      /^([ \t]*(?:[┣╰•][ \t]*)?(?:Order ID|ID Order|ID Transaksi|ID Request|ID Tiket|ID Ledger|ID User|User ID|Username|Tujuan|Nomor Tujuan|SN\/Token|SN \/ Token|Ref Supp|Ref Pay|Gateway Ref|Ref Transaksi|Kode Kupon|Kode Voucher|No\. Rekening|Nominal Transfer|Kode|SKU|ID)[ \t]*:[ \t]*)(.+)$/
+    );
+    if (fullFieldMatch && canWrapValue(fullFieldMatch[2])) {
+      const trailing = fullFieldMatch[2].match(/[ \t]+$/)?.[0] || '';
+      current = `${fullFieldMatch[1]}${holdCode(fullFieldMatch[2])}${trailing}`;
+    }
+
+    // 3c. Coupon confirmation line: Kupon: PROMO10 (-Rp1.000)
+    const kuponMatch = current.match(/^([ \t]*(?:[┣╰•][ \t]*)?Kupon[ \t]*:[ \t]*)([^\s(\n]+)(.*)$/);
+    if (kuponMatch && canWrapValue(kuponMatch[2])) {
+      current = `${kuponMatch[1]}${holdCode(kuponMatch[2])}${kuponMatch[3]}`;
+    }
+
+    // 3d. Pelanggan / Diajukan Oleh line: Pelanggan: <id> (PLATFORM)
+    const pelangganMatch = current.match(
+      /^([ \t]*(?:[┣╰•][ \t]*)?(?:Pelanggan|Diajukan Oleh)[ \t]*:[ \t]*)([^\s(|\n]+(?:\s+#\d+)?)(.*)$/
+    );
+    if (pelangganMatch && canWrapValue(pelangganMatch[2])) {
+      current = `${pelangganMatch[1]}${holdCode(pelangganMatch[2])}${pelangganMatch[3]}`;
+    }
+
+    // 3e. Pembeli line: 823482 | @budi | ID:823482 (skip masked testimonies)
+    const pembeliMatch = current.match(/^([ \t]*(?:[┣╰•][ \t]*)?Pembeli[ \t]*:[ \t]*)(.+)$/);
+    if (pembeliMatch && !/\*{2,}/.test(pembeliMatch[2]) && !pembeliMatch[2].includes('\u0001')) {
+      const formattedBuyer = pembeliMatch[2]
+        .replace(/(\bID:)([A-Za-z0-9_-]+)/g, (_m, lbl: string, idVal: string) => `${lbl}${holdCode(idVal)}`)
+        .replace(/(^|\s|\|)(@[A-Za-z0-9_]{3,})\b/g, (_m, pre: string, handle: string) => `${pre}${holdCode(handle)}`)
+        .replace(/^([^\s|(\u0001]+)/, (idToken) => (canWrapValue(idToken) ? holdCode(idToken) : idToken));
+      current = `${pembeliMatch[1]}${formattedBuyer}`;
+    }
+
+    // 3f. Produk line SKU suffix: Produk: XL 10.000 (XLD10)
+    const prodSkuMatch = current.match(
+      /^([ \t]*(?:[┣╰•][ \t]*)?Produk[ \t]*:[ \t]*.+?\()([A-Za-z0-9_-]{2,40})(\)[ \t]*)$/
+    );
+    if (
+      prodSkuMatch &&
+      /(?:[A-Z].*\d|\d.*[A-Z]|[A-Z]{2,})/.test(prodSkuMatch[2]) &&
+      !prodSkuMatch[2].includes('\u0001')
+    ) {
+      current = `${prodSkuMatch[1]}${holdCode(prodSkuMatch[2])}${prodSkuMatch[3]}`;
+    }
+
+    // 3g. Account linking command line: hubungkan CODE
+    const linkCmdMatch = current.match(/^([ \t]*)(hubungkan[ \t]+[A-Z0-9-]{4,})([ \t]*)$/);
+    if (linkCmdMatch) {
+      current = `${linkCmdMatch[1]}${holdCode(linkCmdMatch[2])}${linkCmdMatch[3]}`;
+    }
+
+    // 3h. Riwayat Transaksi (<userId>) header
+    const riwayatHdrMatch = current.match(/^(Riwayat Transaksi \()([^\)*\s\u0001]+)(\))$/);
+    if (riwayatHdrMatch && canWrapValue(riwayatHdrMatch[2])) {
+      current = `${riwayatHdrMatch[1]}${holdCode(riwayatHdrMatch[2])}${riwayatHdrMatch[3]}`;
+    }
+
+    // 3i. Detected phone number in catalog/prefix prompt
+    current = current.replace(
+      /\b(Nomor[ \t]+)(\*?(?:08\d{7,14}|628\d{7,14})\*?)(?=[ \t]|$)/g,
+      (_m, pre: string, phone: string) => `${pre}${holdCode(phone)}`
+    );
+
+    // 3j. Standalone reference/transaction/ticket IDs anywhere outside URLs & placeholders
+    const segments = current.split(/(https?:\/\/\S+|tg:\/\/\S+|\u0001PH_\d+\u0002)/g);
+    current = segments
+      .map((seg, idx) => {
+        if (idx % 2 === 1) return seg;
+        return seg.replace(
+          /\b((?:TRX|REQ|CPN|DEP|LDG|LINK)-[A-Z0-9]{4,}(?:-[A-Z0-9]+)*)\b/g,
+          (_m, refId: string) => holdCode(refId)
+        );
+      })
+      .join('');
+
+    return current;
+  });
+
+  // 4. Convert remaining *bold* spans outside placeholders to <b>...</b>
+  let result = processedLines.join('\n').replace(
+    /(\u0001PH_\d+\u0002)|\*([^\n*]+)\*/g,
+    (_m, token: string | undefined, bold: string | undefined) => (token ? token : `<b>${bold}</b>`)
+  );
+
+  // 5. Restore protected HTML snippets
+  result = result.replace(/\u0001PH_(\d+)\u0002/g, (_m, idxStr: string) => placeholders[Number(idxStr)] ?? '');
+  return result;
+}
+

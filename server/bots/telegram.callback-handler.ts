@@ -19,6 +19,7 @@ import {
   submitBalanceAdjustment,
   decideBalanceAdjustmentRequest,
 } from '../services/refund.service';
+import { decideCouponRequest } from '../services/coupon.service';
 import {
   resolveAdminByPlatform,
   checkAdminPermission,
@@ -191,6 +192,8 @@ export async function dispatchTelegramCallback(
     data.startsWith('STATUS_') ||
     data.startsWith('BAL_ADJ_ACC_') ||
     data.startsWith('BAL_ADJ_REJ_') ||
+    data.startsWith('CPN_ACC_') ||
+    data.startsWith('CPN_REJ_') ||
     data.startsWith('GRP_RETRY_') ||
     data.startsWith('GRP_ADJ_');
   if (!isGroupOrApprovalCallback && !transport.supportsInPlaceEdit && transport.deleteSourceMessage) {
@@ -967,6 +970,99 @@ export async function dispatchTelegramCallback(
     return;
   }
 
+  // Owner-only Telegram approval callbacks for coupon creation requests
+  if (data.startsWith('CPN_ACC_') || data.startsWith('CPN_REJ_')) {
+    const isApprove = data.startsWith('CPN_ACC_');
+    const requestId = data.slice(isApprove ? 'CPN_ACC_'.length : 'CPN_REJ_'.length).trim();
+    const resolveAdmin = (): ResolvedAdmin | null =>
+      dryRun
+        ? options?.demoAdmin
+          ? {
+              id: 0,
+              name: 'Demo Admin',
+              role: options.demoAdmin.role,
+              permissions: getEffectivePermissions(options.demoAdmin.role, []),
+              platformUserId: options.demoAdmin.platformUserId,
+            }
+          : null
+        : input.userId
+          ? resolveAdminByPlatform('TELEGRAM', input.userId)
+          : null;
+
+    const admin = resolveAdmin();
+    if (!admin || admin.role !== 'OWNER') {
+      const deniedMsg = 'Akses ditolak! Hanya akun Telegram OWNER yang dapat menyetujui (ACC) atau menolak pembuatan kupon.';
+      if (transport.answerCbQuery) {
+        await transport.answerCbQuery(deniedMsg, true);
+      } else {
+        await transport.reply(deniedMsg);
+      }
+      return;
+    }
+
+    try {
+      const outcome = decideCouponRequest({
+        requestId,
+        decision: isApprove ? 'APPROVED' : 'REJECTED',
+        ownerActor: {
+          id: `TG:${admin.platformUserId}`,
+          role: admin.role,
+          telegramUserId: admin.platformUserId,
+        },
+      });
+
+      if (outcome.alreadyDecided) {
+        const alreadyMsg = `Permintaan kupon ${requestId} sudah diproses sebelumnya (status: ${outcome.status}).`;
+        if (transport.answerCbQuery) {
+          await transport.answerCbQuery(alreadyMsg, true);
+        } else {
+          await transport.reply(alreadyMsg);
+        }
+        return;
+      }
+
+      if (outcome.status === 'APPROVED') {
+        const c = outcome.coupon;
+        const discountText = c
+          ? c.discount_type === 'PERCENT'
+            ? `${c.discount_value}%${c.max_discount ? ` (maks. Rp${c.max_discount.toLocaleString('id-ID')})` : ''}`
+            : `Rp${c.discount_value.toLocaleString('id-ID')}`
+          : '-';
+        if (transport.answerCbQuery) {
+          await transport.answerCbQuery(`✅ Kupon Disetujui (ACC): ${outcome.request.coupon_code}`, false);
+        }
+        await transport.reply(
+          `✅ *Pembuatan Kupon DISETUJUI (ACC)*\n\n` +
+            `• ID Request: *${requestId}*\n` +
+            `• Kode Kupon: *${outcome.request.coupon_code}*\n` +
+            `• Diskon: ${discountText}\n` +
+            `• Status: *ACTIVE*\n` +
+            `• Disetujui Oleh: ${admin.name} (OWNER)`,
+          TG_ADMIN_MENU_BUTTONS
+        );
+      } else {
+        if (transport.answerCbQuery) {
+          await transport.answerCbQuery(`❌ Kupon Ditolak: ${outcome.request.coupon_code}`, false);
+        }
+        await transport.reply(
+          `❌ *Pembuatan Kupon DITOLAK*\n\n` +
+            `• ID Request: *${requestId}*\n` +
+            `• Kode Kupon: *${outcome.request.coupon_code}*\n` +
+            `• Ditolak Oleh: ${admin.name} (OWNER)`,
+          TG_ADMIN_MENU_BUTTONS
+        );
+      }
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : 'Gagal memproses persetujuan kupon';
+      if (transport.answerCbQuery) {
+        await transport.answerCbQuery(formatTelegramStatusAlertText(errMsg), true);
+      } else {
+        await transport.reply(`❌ ${errMsg}`);
+      }
+    }
+    return;
+  }
+
   // Digiflazz Failed Group Action Buttons (Retry Supplier / Balance Adjustment)
   if (
     data.startsWith('GRP_RETRY_') ||
@@ -1191,6 +1287,8 @@ export function registerTelegramCallbacks(bot: Telegraf): void {
       data.startsWith('STATUS_') ||
       data.startsWith('BAL_ADJ_ACC_') ||
       data.startsWith('BAL_ADJ_REJ_') ||
+      data.startsWith('CPN_ACC_') ||
+      data.startsWith('CPN_REJ_') ||
       data.startsWith('GRP_RETRY_') ||
       data.startsWith('GRP_ADJ_');
 

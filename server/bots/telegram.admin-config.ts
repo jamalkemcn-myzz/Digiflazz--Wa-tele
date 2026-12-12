@@ -14,7 +14,7 @@ import {
 import { digiflazzService } from '../integrations/digiflazz.service';
 import { checkAdminPermission, type ResolvedAdmin } from '../services/admin.service';
 import { recordAuditLog } from '../services/audit.service';
-import { createCoupon } from '../services/coupon.service';
+import { submitCouponCreationRequest } from '../services/coupon.service';
 import { findCustomerByIdentifier, getCustomerRefundCreditTotal, resolveCustomerDisplayId } from '../services/customer.service';
 import { setGlobalMargin } from '../services/margin.service';
 import { getGlobalMarginRule, getProductBySkuOrId, updateProductDescription } from '../services/product.service';
@@ -1029,7 +1029,7 @@ async function applyVoucherInput(
   }
 
   try {
-    const created = createCoupon(
+    const outcome = submitCouponCreationRequest(
       {
         code,
         name,
@@ -1040,17 +1040,32 @@ async function applyVoucherInput(
         startsAt,
         expiresAt,
       },
-      adminActor(admin)
+      {
+        ...adminActor(admin),
+        platform: 'TELEGRAM',
+        telegramUserId: admin.platformUserId,
+      }
     );
-    await transport.reply(
-      `✅ *Voucher Berhasil Dibuat!*\n\n` +
-        `• Kode: *${created.code}*\n` +
-        `• Nama: ${created.name}\n` +
-        `• Potongan: ${created.discount_type === 'PERCENT' ? `${created.discount_value}%${created.max_discount ? ` (maks. Rp${created.max_discount.toLocaleString('id-ID')})` : ''}` : `Rp${created.discount_value.toLocaleString('id-ID')}`}\n` +
-        `• Min. Belanja: Rp${created.min_purchase.toLocaleString('id-ID')}\n` +
-        `• Aktif selama: ${Math.round(activeDays)} hari (${config.timezone})`,
-      TG_ADMIN_CONFIG_BUTTONS
-    );
+    if (outcome.status === 'APPROVED' && outcome.coupon) {
+      const created = outcome.coupon;
+      await transport.reply(
+        `✅ *Voucher Berhasil Dibuat! (Auto-ACC Owner)*\n\n` +
+          `• Kode: *${created.code}*\n` +
+          `• Nama: ${created.name}\n` +
+          `• Potongan: ${created.discount_type === 'PERCENT' ? `${created.discount_value}%${created.max_discount ? ` (maks. Rp${created.max_discount.toLocaleString('id-ID')})` : ''}` : `Rp${created.discount_value.toLocaleString('id-ID')}`}\n` +
+          `• Min. Belanja: Rp${created.min_purchase.toLocaleString('id-ID')}\n` +
+          `• Aktif selama: ${Math.round(activeDays)} hari (${config.timezone})`,
+        TG_ADMIN_CONFIG_BUTTONS
+      );
+    } else {
+      await transport.reply(
+        `⏳ *Permintaan Voucher Dikirim ke Owner*\n\n` +
+          `• ID Request: *${outcome.requestId}*\n` +
+          `• Kode: *${outcome.couponCode}*\n` +
+          `Menunggu persetujuan (ACC) Owner melalui akun Telegram Owner.`,
+        TG_ADMIN_CONFIG_BUTTONS
+      );
+    }
   } catch (err) {
     await transport.reply(
       `❌ Gagal membuat voucher: ${err instanceof Error ? err.message : 'kesalahan tidak diketahui'}`,
