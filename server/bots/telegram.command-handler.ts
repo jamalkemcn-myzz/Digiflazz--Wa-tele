@@ -44,20 +44,14 @@ import { digiflazzService } from '../integrations/digiflazz.service';
 import {
   resolveAdminByPlatform,
   checkAdminPermission,
-  getAdminBotTransactionReport,
   type ResolvedAdmin,
 } from '../services/admin.service';
 import {
   getConfirmationDescription,
-  isMaintenanceMode,
   setMaintenanceMode,
 } from '../services/settings.service';
-import { centralScheduler } from '../workers/scheduler';
 import {
-  formatAdminDailyTransactionReport,
-  formatAdminServiceStatusReport,
   formatAdminTransactionDetailReport,
-  formatAdminTransactionSummaryReport,
   formatSerialNumberLines,
 } from '../services/notification.service';
 import { sendTelegramQrisInvoice, deleteTelegramMessageSafely } from './telegram.notification.service';
@@ -88,8 +82,12 @@ import {
 export { toTelegramHtml };
 import {
   TG_ADMIN_MENU_BUTTONS,
+  buildAdminSubmenuNavButtons,
   handleTelegramAdminConfigSlashCommand,
   handleTelegramAdminPendingSessionInput,
+  sendMonitoringServiceStatus,
+  sendMonitoringTodayReport,
+  sendMonitoringTransactionsPage,
   sendTelegramAdminPanel,
 } from './telegram.admin-config';
 
@@ -1930,13 +1928,7 @@ export async function dispatchTelegramCommand(
       return;
     }
     const page = Number(args[0]) || 1;
-    const report = getAdminBotTransactionReport({
-      actorId: admin.platformUserId,
-      actorRole: admin.role,
-      page,
-      limit: 5,
-    });
-    await transport.reply(formatAdminTransactionSummaryReport(report), TG_ADMIN_MENU_BUTTONS);
+    await sendMonitoringTransactionsPage(transport, admin, input.userId, page, dryRun);
     return;
   }
 
@@ -1946,15 +1938,7 @@ export async function dispatchTelegramCommand(
       await transport.reply('Maaf, akses ditolak.');
       return;
     }
-    const today = new Date().toISOString().slice(0, 10);
-    const report = getAdminBotTransactionReport({
-      actorId: admin.platformUserId,
-      actorRole: admin.role,
-      date: today,
-      page: 1,
-      limit: 8,
-    });
-    await transport.reply(formatAdminDailyTransactionReport(today, report), TG_ADMIN_MENU_BUTTONS);
+    await sendMonitoringTodayReport(transport, admin, input.userId, dryRun);
     return;
   }
 
@@ -1966,16 +1950,25 @@ export async function dispatchTelegramCommand(
     }
     const txId = args[0]?.trim();
     if (!txId) {
-      await transport.reply('Silakan sertakan ID transaksi: /cari <TRANSACTION_ID>');
+      await transport.reply(
+        'Silakan sertakan ID transaksi: /cari <TRANSACTION_ID>',
+        buildAdminSubmenuNavButtons('ADMIN_MON_MENU', [[{ text: '🔍 Cari Interaktif', callbackData: 'ADMIN_MON_SEARCH' }]])
+      );
       return;
     }
     const detail = getTransactionDetail(txId);
     if (!detail) {
-      await transport.reply(`Transaksi ${txId} tidak ditemukan.`, TG_ADMIN_MENU_BUTTONS);
+      await transport.reply(
+        `Transaksi ${txId} tidak ditemukan.`,
+        buildAdminSubmenuNavButtons('ADMIN_MON_MENU', [[{ text: '🔍 Cari ID Lain', callbackData: 'ADMIN_MON_SEARCH' }]])
+      );
       return;
     }
     const t = detail.transaction;
-    await transport.reply(formatAdminTransactionDetailReport(t), TG_ADMIN_MENU_BUTTONS);
+    await transport.reply(
+      formatAdminTransactionDetailReport(t),
+      buildAdminSubmenuNavButtons('ADMIN_MON_MENU', [[{ text: '🔍 Cari ID Lain', callbackData: 'ADMIN_MON_SEARCH' }]])
+    );
     return;
   }
 
@@ -1985,16 +1978,7 @@ export async function dispatchTelegramCommand(
       await transport.reply('Maaf, akses ditolak.');
       return;
     }
-    const sched = centralScheduler.getStatus();
-    await transport.reply(
-      formatAdminServiceStatusReport({
-        maintenanceMode: isMaintenanceMode(),
-        running: sched.running,
-        lastPaymentPollAt: sched.lastPaymentPollAt,
-        lastSupplierPollAt: sched.lastSupplierPollAt,
-      }),
-      TG_ADMIN_MENU_BUTTONS
-    );
+    await sendMonitoringServiceStatus(transport, admin, input.userId, dryRun);
     return;
   }
 
@@ -2006,19 +1990,30 @@ export async function dispatchTelegramCommand(
     }
     const val = args[0]?.toLowerCase();
     if (val !== 'on' && val !== 'off') {
-      await transport.reply('Gunakan: /maintenance on atau /maintenance off', TG_ADMIN_MENU_BUTTONS);
+      await transport.reply(
+        'Gunakan: /maintenance on atau /maintenance off',
+        buildAdminSubmenuNavButtons('ADMIN_CONFIG_MENU', [
+          [
+            { text: '🟡 Aktifkan Maintenance', callbackData: 'ADMIN_CFG_MAINT_ON' },
+            { text: '🟢 Nonaktifkan Maintenance', callbackData: 'ADMIN_CFG_MAINT_OFF' },
+          ],
+        ])
+      );
       return;
     }
     const next = val === 'on';
     if (dryRun) {
       await transport.reply(
         `[Mode Demo] Maintenance mode akan diubah menjadi: ${next ? 'AKTIF' : 'NONAKTIF'} (tidak mengubah status server aktif).`,
-        TG_ADMIN_MENU_BUTTONS
+        buildAdminSubmenuNavButtons('ADMIN_CONFIG_MENU')
       );
       return;
     }
     setMaintenanceMode(next, { id: `TG:${admin.platformUserId}`, role: admin.role }, 'Perintah Telegram Admin');
-    await transport.reply(`Maintenance mode berhasil diubah: ${next ? 'AKTIF' : 'NONAKTIF'}.`, TG_ADMIN_MENU_BUTTONS);
+    await transport.reply(
+      `Maintenance mode berhasil diubah: ${next ? 'AKTIF' : 'NONAKTIF'}.`,
+      buildAdminSubmenuNavButtons('ADMIN_CONFIG_MENU')
+    );
     return;
   }
 

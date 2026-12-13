@@ -12,58 +12,190 @@ import {
   saveDepositOwnerName,
 } from '../integrations/digiflazz.deposit.service';
 import { digiflazzService } from '../integrations/digiflazz.service';
-import { checkAdminPermission, type ResolvedAdmin } from '../services/admin.service';
+import { checkAdminPermission, getAdminBotTransactionReport, type ResolvedAdmin } from '../services/admin.service';
 import { recordAuditLog } from '../services/audit.service';
-import { submitCouponCreationRequest } from '../services/coupon.service';
-import { findCustomerByIdentifier, getCustomerRefundCreditTotal, resolveCustomerDisplayId } from '../services/customer.service';
+import { listCoupons, submitCouponCreationRequest } from '../services/coupon.service';
+import {
+  findCustomerByIdentifier,
+  formatIdentitiesDisplayId,
+  getCustomerProfileSummary,
+  getCustomerRefundCreditTotal,
+  getTotalBotUsersCount,
+  listCustomersDetailed,
+  resolveCustomerDisplayId,
+} from '../services/customer.service';
 import { setGlobalMargin } from '../services/margin.service';
-import { getGlobalMarginRule, getProductBySkuOrId, updateProductDescription } from '../services/product.service';
+import {
+  formatAdminDailyTransactionReport,
+  formatAdminServiceStatusReport,
+  formatAdminTransactionDetailReport,
+  formatAdminTransactionSummaryReport,
+} from '../services/notification.service';
+import { getGlobalMarginRule, getProductBySkuOrId, listCategories, listProducts, updateProductDescription } from '../services/product.service';
 import { submitBalanceAdjustment } from '../services/refund.service';
-import { getConfirmationDescription, setConfirmationDescription } from '../services/settings.service';
+import { getConfirmationDescription, isMaintenanceMode, setConfirmationDescription, setMaintenanceMode } from '../services/settings.service';
+import { getTransactionDetail } from '../services/transaction.service';
+import { centralScheduler } from '../workers/scheduler';
 import {
   clearTelegramAdminSession,
-  getTelegramAdminSession,
   setTelegramAdminSession,
   type TelegramAdminSessionState,
 } from './bot-session';
 import type { TelegramInlineButton, TelegramReplyTransport } from './telegram.command-handler';
 import { whatsappService } from './whatsapp.service';
 
+// Main /admin panel: strictly structured around 5 categories without clutter
 export const TG_ADMIN_MENU_BUTTONS: TelegramInlineButton[][] = [
   [
-    { text: '📊 Transaksi Terbaru', callbackData: 'ADMIN_TX_1' },
-    { text: '📅 Hari Ini', callbackData: 'ADMIN_TODAY' },
+    { text: '📊 Monitoring', callbackData: 'ADMIN_MON_MENU' },
+    { text: '👥 Manajemen', callbackData: 'ADMIN_MGT_MENU' },
   ],
   [
-    { text: '💰 Saldo Digiflazz', callbackData: 'ADMIN_DIGI_BALANCE' },
-    { text: '🩺 Status Layanan', callbackData: 'ADMIN_STATUS' },
+    { text: '⚙️ Konfigurasi', callbackData: 'ADMIN_CONFIG_MENU' },
+    { text: '📦 Supplier', callbackData: 'ADMIN_SUP_MENU' },
   ],
-  [
-    { text: '➕ Top Up Digiflazz', callbackData: 'ADMIN_DIGI_TOPUP_MENU' },
-    { text: '⚙️ Konfigurasi Bot', callbackData: 'ADMIN_CONFIG_MENU' },
-  ],
-  [{ text: '🏠 Menu Pelanggan', callbackData: 'MAIN_MENU' }],
+  [{ text: '🧭 Navigasi', callbackData: 'ADMIN_NAV_MENU' }],
 ];
 
+// Category 1: Monitoring
+export const TG_ADMIN_MONITORING_BUTTONS: TelegramInlineButton[][] = [
+  [
+    { text: '📊 Transaksi Terbaru', callbackData: 'ADMIN_TX_1' },
+    { text: '📅 Transaksi Hari Ini', callbackData: 'ADMIN_TODAY' },
+  ],
+  [
+    { text: '📈 Statistik Transaksi', callbackData: 'ADMIN_MON_STATS' },
+    { text: '🩺 Status Layanan', callbackData: 'ADMIN_STATUS' },
+  ],
+  [{ text: '🔍 Cari Transaksi', callbackData: 'ADMIN_MON_SEARCH' }],
+  [
+    { text: '🔙 Kembali ke Admin', callbackData: 'ADMIN_PANEL' },
+    { text: '🏠 Menu Pelanggan', callbackData: 'MAIN_MENU' },
+  ],
+];
+
+// Category 2: Manajemen
+export const TG_ADMIN_MANAGEMENT_BUTTONS: TelegramInlineButton[][] = [
+  [
+    { text: '👥 Manajemen Pengguna', callbackData: 'ADMIN_MGT_USERS' },
+    { text: '💳 Pengaturan Saldo User', callbackData: 'ADMIN_CFG_BALANCE' },
+  ],
+  [
+    { text: '📦 Manajemen Produk', callbackData: 'ADMIN_MGT_PRODUCTS' },
+    { text: '🎟️ Voucher', callbackData: 'ADMIN_MGT_VOUCHERS' },
+  ],
+  [
+    { text: '🔙 Kembali ke Admin', callbackData: 'ADMIN_PANEL' },
+    { text: '🏠 Menu Pelanggan', callbackData: 'MAIN_MENU' },
+  ],
+];
+
+// Category 3: Konfigurasi
 export const TG_ADMIN_CONFIG_BUTTONS: TelegramInlineButton[][] = [
   [
     { text: '📝 Set Deskripsi', callbackData: 'ADMIN_CFG_DESC' },
-    { text: '🔄 Refresh Harga', callbackData: 'ADMIN_CFG_SYNC' },
-  ],
-  [
     { text: '💹 Set Margin', callbackData: 'ADMIN_CFG_MARGIN' },
-    { text: '💳 Set Saldo User', callbackData: 'ADMIN_CFG_BALANCE' },
   ],
   [
-    { text: '🎟️ Buat Voucher', callbackData: 'ADMIN_CFG_VOUCHER' },
-    { text: '🤖 Set Bot WA', callbackData: 'ADMIN_CFG_WABOT' },
+    { text: '🔄 Refresh Harga', callbackData: 'ADMIN_CFG_SYNC' },
+    { text: '🤖 Set Bot WhatsApp', callbackData: 'ADMIN_CFG_WABOT' },
   ],
-  [{ text: '🔙 Kembali ke Admin', callbackData: 'ADMIN_PANEL' }],
+  [{ text: '🛠️ Maintenance Mode', callbackData: 'ADMIN_CFG_MAINTENANCE' }],
+  [
+    { text: '🔙 Kembali ke Admin', callbackData: 'ADMIN_PANEL' },
+    { text: '🏠 Menu Pelanggan', callbackData: 'MAIN_MENU' },
+  ],
 ];
 
-const CANCEL_TO_CONFIG_BUTTONS: TelegramInlineButton[][] = [
-  [{ text: '❌ Batal / Menu Konfigurasi', callbackData: 'ADMIN_CONFIG_MENU' }],
+// Category 4: Navigasi
+export const TG_ADMIN_NAVIGATION_BUTTONS: TelegramInlineButton[][] = [
+  [{ text: '🔙 Kembali ke Menu Sebelumnya', callbackData: 'ADMIN_NAV_PREV' }],
+  [
+    { text: '🛠️ Kembali ke Admin', callbackData: 'ADMIN_PANEL' },
+    { text: '🏠 Menu Pelanggan', callbackData: 'MAIN_MENU' },
+  ],
 ];
+
+// Category 5: Supplier
+export const TG_ADMIN_SUPPLIER_BUTTONS: TelegramInlineButton[][] = [
+  [
+    { text: '💰 Cek Saldo Digiflazz', callbackData: 'ADMIN_DIGI_BALANCE' },
+    { text: '➕ Top Up Digiflazz', callbackData: 'ADMIN_DIGI_TOPUP_MENU' },
+  ],
+  [
+    { text: '✏️ Nama Pengirim Deposit', callbackData: 'ADMIN_DIGI_SET_OWNER' },
+    { text: '🔄 Sync Produk Digiflazz', callbackData: 'ADMIN_CFG_SYNC' },
+  ],
+  [
+    { text: '🔙 Kembali ke Admin', callbackData: 'ADMIN_PANEL' },
+    { text: '🏠 Menu Pelanggan', callbackData: 'MAIN_MENU' },
+  ],
+];
+
+const MAX_NAV_HISTORY_ENTRIES = 500;
+const adminNavHistory = new Map<string, { current: string; previous: string; updatedAt: number }>();
+
+function makeNavKey(userId: string, dryRun = false): string {
+  return `${dryRun ? 'DEMO' : 'LIVE'}:${userId}`;
+}
+
+function trackAdminNavigation(userId: string, targetCallback: string, dryRun = false): void {
+  const key = makeNavKey(userId, dryRun);
+  const now = Date.now();
+  if (adminNavHistory.size >= MAX_NAV_HISTORY_ENTRIES) {
+    const oldestKey = adminNavHistory.keys().next().value;
+    if (oldestKey) adminNavHistory.delete(oldestKey);
+  }
+  const existing = adminNavHistory.get(key);
+  if (!existing) {
+    adminNavHistory.set(key, {
+      current: targetCallback,
+      previous: 'ADMIN_PANEL',
+      updatedAt: now,
+    });
+    return;
+  }
+  if (existing.current === targetCallback) {
+    existing.updatedAt = now;
+    return;
+  }
+  adminNavHistory.delete(key);
+  adminNavHistory.set(key, {
+    current: targetCallback,
+    previous: existing.current || 'ADMIN_PANEL',
+    updatedAt: now,
+  });
+}
+
+function getPreviousAdminMenuCallback(userId: string, dryRun = false): string {
+  const entry = adminNavHistory.get(makeNavKey(userId, dryRun));
+  if (!entry) return 'ADMIN_PANEL';
+  return entry.current || entry.previous || 'ADMIN_PANEL';
+}
+
+export function buildAdminSubmenuNavButtons(
+  previousCallback: string,
+  extraRows: TelegramInlineButton[][] = []
+): TelegramInlineButton[][] {
+  return [
+    ...extraRows,
+    [{ text: '🔙 Kembali ke Menu Sebelumnya', callbackData: previousCallback }],
+    [
+      { text: '🛠️ Kembali ke Admin', callbackData: 'ADMIN_PANEL' },
+      { text: '🏠 Menu Pelanggan', callbackData: 'MAIN_MENU' },
+    ],
+  ];
+}
+
+function buildCancelPromptButtons(previousCallback: string): TelegramInlineButton[][] {
+  return [
+    [{ text: '❌ Batal / Kembali ke Menu Sebelumnya', callbackData: previousCallback }],
+    [
+      { text: '🛠️ Kembali ke Admin', callbackData: 'ADMIN_PANEL' },
+      { text: '🏠 Menu Pelanggan', callbackData: 'MAIN_MENU' },
+    ],
+  ];
+}
 
 function adminActor(admin: ResolvedAdmin): { id: string; role: string } {
   return {
@@ -84,6 +216,28 @@ function formatCurrentMarginLabel(): string {
   return `Rp${gm.value.toLocaleString('id-ID')}`;
 }
 
+function getTodayIsoDate(): string {
+  try {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: config.timezone || 'Asia/Jakarta',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).formatToParts(new Date());
+    const y = parts.find((p) => p.type === 'year')?.value;
+    const m = parts.find((p) => p.type === 'month')?.value;
+    const d = parts.find((p) => p.type === 'day')?.value;
+    if (y && m && d) return `${y}-${m}-${d}`;
+  } catch {
+    // Fallback below
+  }
+  return new Date().toISOString().slice(0, 10);
+}
+
+// ============================================================================
+// MAIN PANEL & 5 CATEGORY SUBMENUS
+// ============================================================================
+
 export async function sendTelegramAdminPanel(
   transport: TelegramReplyTransport,
   admin: ResolvedAdmin,
@@ -91,83 +245,73 @@ export async function sendTelegramAdminPanel(
   dryRun = false
 ): Promise<void> {
   clearTelegramAdminSession(userId, dryRun);
+  trackAdminNavigation(userId, 'ADMIN_PANEL', dryRun);
+  const maintenance = isMaintenanceMode();
+  const waStatus = whatsappService.getStatus();
+
   await transport.reply(
-    `🛠️ *Panel Admin Telegram (${admin.role})*\n` +
-      `Halo Admin, pilih menu cepat di bawah atau gunakan perintah:\n\n` +
-      `• /topup_digiflazz — Top up saldo H2H Digiflazz (tiket deposit)\n` +
-      `• /saldo_digiflazz — Cek saldo akun Digiflazz\n` +
-      `• /konfigurasi — Menu pengaturan toko & bot\n` +
-      `• /set_saldo — Penyesuaian saldo (+/-) user\n` +
-      `• /transaksi [hal] — Ringkasan transaksi\n` +
-      `• /riwayat_hari_ini — Transaksi hari ini\n` +
-      `• /cari <TRX_ID> — Detail transaksi\n` +
-      `• /status_bot — Status layanan & scheduler\n` +
-      `• /maintenance on|off — Ubah maintenance mode`,
+    `🛠️ *Panel Admin Pulsa Sync (${admin.role})*\n\n` +
+      `• Status Layanan: ${maintenance ? '🟡 Maintenance Aktif' : '🟢 Normal'}\n` +
+      `• Bot WhatsApp: *${waStatus.state}*\n\n` +
+      `Pilih salah satu kategori menu di bawah ini:\n` +
+      `1. 📊 *Monitoring* — Transaksi, statistik & status layanan\n` +
+      `2. 👥 *Manajemen* — Pengguna, saldo, produk & voucher\n` +
+      `3. ⚙️ *Konfigurasi* — Deskripsi, margin, harga & Bot WA\n` +
+      `4. 📦 *Supplier* — Saldo & deposit H2H Digiflazz\n` +
+      `5. 🧭 *Navigasi* — Perpindahan antar-menu & pelanggan`,
     TG_ADMIN_MENU_BUTTONS
   );
 }
 
-export async function sendDigiflazzBalancePanel(
+export async function sendTelegramAdminMonitoringMenu(
   transport: TelegramReplyTransport,
   admin: ResolvedAdmin,
+  userId: string,
   dryRun = false
 ): Promise<void> {
-  if (!checkAdminPermission(admin, 'overview:read')) {
-    await transport.reply('Maaf, izin overview:read diperlukan untuk melihat saldo Digiflazz.', TG_ADMIN_MENU_BUTTONS);
-    return;
-  }
-  if (dryRun) {
-    await transport.reply(
-      `💰 *[Mode Demo] Cek Saldo Digiflazz*\n\n` +
-        `• Status API: Siap (Demo)\n` +
-        `• Estimasi Saldo: *Rp 1.250.000*\n\n` +
-        `_[Mode Demo: tidak menghubungi server Digiflazz live]_`,
-      [
-        [{ text: '🔄 Cek Saldo Lagi', callbackData: 'ADMIN_DIGI_BALANCE' }],
-        [{ text: '➕ Top Up Digiflazz', callbackData: 'ADMIN_DIGI_TOPUP_MENU' }],
-        [{ text: '🔙 Kembali ke Admin', callbackData: 'ADMIN_PANEL' }],
-      ]
-    );
-    return;
-  }
-  if (!digiflazzService.isConfigured()) {
-    await transport.reply(
-      '⚠️ Kredensial Digiflazz belum dikonfigurasi pada server (.env).',
-      TG_ADMIN_MENU_BUTTONS
-    );
-    return;
-  }
-
-  const res = await digiflazzService.checkBalance();
-  recordAuditLog({
-    actorId: adminActor(admin).id,
+  clearTelegramAdminSession(userId, dryRun);
+  trackAdminNavigation(userId, 'ADMIN_MON_MENU', dryRun);
+  const today = getTodayIsoDate();
+  const todayReport = getAdminBotTransactionReport({
+    actorId: admin.platformUserId,
     actorRole: admin.role,
-    action: 'TG_ADMIN_DIGIFLAZZ_BALANCE',
-    targetType: 'DIGIFLAZZ',
-    details: { ok: res.ok },
+    date: today,
+    page: 1,
+    limit: 1,
   });
-
-  if (!res.ok) {
-    await transport.reply(
-      `❌ Gagal mengecek saldo Digiflazz:\n${res.errorMessage || 'Kesalahan saat menghubungi Digiflazz.'}`,
-      [
-        [{ text: '🔄 Coba Cek Ulang', callbackData: 'ADMIN_DIGI_BALANCE' }],
-        [{ text: '🔙 Kembali ke Admin', callbackData: 'ADMIN_PANEL' }],
-      ]
-    );
-    return;
-  }
+  const sched = centralScheduler.getStatus();
+  const maintenance = isMaintenanceMode();
 
   await transport.reply(
-    `💰 *Saldo Akun Digiflazz*\n\n` +
-      `• Saldo Tersedia: *Rp ${(res.balance ?? 0).toLocaleString('id-ID')}*\n` +
-      `• Dicek Oleh: ${admin.name} (${admin.role})\n` +
-      `• Waktu: ${new Date().toLocaleString('id-ID', { timeZone: config.timezone || 'Asia/Jakarta' })}`,
-    [
-      [{ text: '🔄 Refresh Saldo Digiflazz', callbackData: 'ADMIN_DIGI_BALANCE' }],
-      [{ text: '➕ Top Up Digiflazz', callbackData: 'ADMIN_DIGI_TOPUP_MENU' }],
-      [{ text: '🔙 Kembali ke Admin', callbackData: 'ADMIN_PANEL' }],
-    ]
+    `📊 *Kategori Monitoring (${admin.role})*\n\n` +
+      `• Transaksi Hari Ini: *${todayReport.summary.totalCount} trx* (${todayReport.summary.successCount} sukses)\n` +
+      `• Omzet Hari Ini: *Rp${todayReport.summary.totalAmount.toLocaleString('id-ID')}*\n` +
+      `• Layanan: ${maintenance ? '🟡 Maintenance' : '🟢 Normal'} · Scheduler: ${sched.running ? '🟢 Aktif' : '🔴 Berhenti'}\n\n` +
+      `Pilih menu monitoring di bawah ini:`,
+    TG_ADMIN_MONITORING_BUTTONS
+  );
+}
+
+export async function sendTelegramAdminManagementMenu(
+  transport: TelegramReplyTransport,
+  admin: ResolvedAdmin,
+  userId: string,
+  dryRun = false
+): Promise<void> {
+  clearTelegramAdminSession(userId, dryRun);
+  trackAdminNavigation(userId, 'ADMIN_MGT_MENU', dryRun);
+  const totalUsers = getTotalBotUsersCount();
+  const allProducts = listProducts({ page: 1, limit: 1 }).pagination.total;
+  const activeProducts = listProducts({ onlyActive: true, page: 1, limit: 1 }).pagination.total;
+  const activeCoupons = listCoupons().filter((c) => c.status === 'ACTIVE').length;
+
+  await transport.reply(
+    `👥 *Kategori Manajemen (${admin.role})*\n\n` +
+      `• Pelanggan Terdaftar: *${totalUsers} user*\n` +
+      `• Produk Aktif: *${activeProducts}/${allProducts} produk*\n` +
+      `• Voucher Aktif: *${activeCoupons} voucher*\n\n` +
+      `Pilih modul manajemen di bawah ini:`,
+    TG_ADMIN_MANAGEMENT_BUTTONS
   );
 }
 
@@ -178,17 +322,587 @@ export async function sendTelegramAdminConfigMenu(
   dryRun = false
 ): Promise<void> {
   clearTelegramAdminSession(userId, dryRun);
+  trackAdminNavigation(userId, 'ADMIN_CONFIG_MENU', dryRun);
   const globalDesc = getConfirmationDescription();
   const waStatus = whatsappService.getStatus();
+  const maintenance = isMaintenanceMode();
+
   await transport.reply(
-    `⚙️ *Menu Konfigurasi Admin (${admin.role})*\n\n` +
-      `• Keterangan Konfirmasi: ${globalDesc ? `"${globalDesc}"` : '_Tidak diatur (lewati)_'}\n` +
-      `• Margin Global Aktif: *${formatCurrentMarginLabel()}*\n` +
-      `• Bot WhatsApp: *${waStatus.state}*${waStatus.enabled ? '' : ' (Nonaktif di .env)'}\n\n` +
-      `Pilih menu konfigurasi di bawah ini:`,
+    `⚙️ *Kategori Konfigurasi (${admin.role})*\n\n` +
+      `• Deskripsi Global: ${globalDesc ? `"${globalDesc}"` : '_Tidak diatur_'}\n` +
+      `• Margin Global: *${formatCurrentMarginLabel()}*\n` +
+      `• Bot WhatsApp: *${waStatus.state}*${waStatus.enabled ? '' : ' (Nonaktif)'}\n` +
+      `• Maintenance Mode: ${maintenance ? '🟡 AKTIF' : '🟢 NONAKTIF'}\n\n` +
+      `Pilih pengaturan sistem di bawah ini:`,
     TG_ADMIN_CONFIG_BUTTONS
   );
 }
+
+export async function sendTelegramAdminNavigationMenu(
+  transport: TelegramReplyTransport,
+  admin: ResolvedAdmin,
+  userId: string,
+  dryRun = false
+): Promise<void> {
+  clearTelegramAdminSession(userId, dryRun);
+  const prevMenu = getPreviousAdminMenuCallback(userId, dryRun);
+  const prevLabelMap: Record<string, string> = {
+    ADMIN_PANEL: 'Panel Utama Admin',
+    ADMIN_MON_MENU: 'Monitoring',
+    ADMIN_MGT_MENU: 'Manajemen',
+    ADMIN_CONFIG_MENU: 'Konfigurasi',
+    ADMIN_SUP_MENU: 'Supplier',
+  };
+  const prevLabel = prevLabelMap[prevMenu] || 'Menu Sebelumnya';
+
+  await transport.reply(
+    `🧭 *Kategori Navigasi (${admin.role})*\n\n` +
+      `• Menu Sebelumnya: *${prevLabel}*\n\n` +
+      `Pintasan perintah cepat:\n` +
+      `• /admin · /transaksi · /riwayat_hari_ini · /cari <TRX>\n` +
+      `• /status_bot · /maintenance on|off · /konfigurasi\n` +
+      `• /set_saldo · /buat_voucher · /saldo_digiflazz · /topup_digiflazz\n\n` +
+      `Pilih tujuan perpindahan di bawah ini:`,
+    TG_ADMIN_NAVIGATION_BUTTONS
+  );
+}
+
+export async function sendTelegramAdminSupplierMenu(
+  transport: TelegramReplyTransport,
+  admin: ResolvedAdmin,
+  userId: string,
+  dryRun = false
+): Promise<void> {
+  clearTelegramAdminSession(userId, dryRun);
+  trackAdminNavigation(userId, 'ADMIN_SUP_MENU', dryRun);
+  const configured = digiflazzService.isConfigured();
+  const ownerName = resolveEffectiveDepositOwnerName();
+
+  await transport.reply(
+    `📦 *Kategori Supplier Digiflazz (${admin.role})*\n\n` +
+      `• Status Koneksi API: ${configured ? '🟢 Terkonfigurasi' : '⚠️ Belum dikonfigurasi (.env)'}\n` +
+      `• Nama Pengirim Deposit: *${ownerName}*\n\n` +
+      `Pilih layanan supplier di bawah ini:`,
+    TG_ADMIN_SUPPLIER_BUTTONS
+  );
+}
+
+// ============================================================================
+// CATEGORY 1 HANDLERS: MONITORING
+// ============================================================================
+
+export async function sendMonitoringTransactionsPage(
+  transport: TelegramReplyTransport,
+  admin: ResolvedAdmin,
+  userId: string,
+  page = 1,
+  dryRun = false
+): Promise<void> {
+  if (!checkAdminPermission(admin, 'transactions:read')) {
+    await transport.reply('Maaf, izin transactions:read diperlukan untuk melihat transaksi.', TG_ADMIN_MONITORING_BUTTONS);
+    return;
+  }
+  clearTelegramAdminSession(userId, dryRun);
+  trackAdminNavigation(userId, 'ADMIN_MON_MENU', dryRun);
+  const safePage = Math.max(1, page);
+  const report = getAdminBotTransactionReport({
+    actorId: admin.platformUserId,
+    actorRole: admin.role,
+    page: safePage,
+    limit: 5,
+  });
+
+  const actionRows: TelegramInlineButton[][] = [];
+  const paginationRow: TelegramInlineButton[] = [];
+  if (report.page > 1) {
+    paginationRow.push({ text: '⬅️ Sebelumnya', callbackData: `ADMIN_TX_${report.page - 1}` });
+  }
+  paginationRow.push({ text: '🔄 Refresh', callbackData: `ADMIN_TX_${report.page}` });
+  if (report.page < report.totalPages) {
+    paginationRow.push({ text: '➡️ Berikutnya', callbackData: `ADMIN_TX_${report.page + 1}` });
+  }
+  actionRows.push(paginationRow);
+  actionRows.push([{ text: '🔍 Cari ID Transaksi', callbackData: 'ADMIN_MON_SEARCH' }]);
+
+  await transport.reply(
+    formatAdminTransactionSummaryReport(report),
+    buildAdminSubmenuNavButtons('ADMIN_MON_MENU', actionRows)
+  );
+}
+
+export async function sendMonitoringTodayReport(
+  transport: TelegramReplyTransport,
+  admin: ResolvedAdmin,
+  userId: string,
+  dryRun = false
+): Promise<void> {
+  if (!checkAdminPermission(admin, 'transactions:read')) {
+    await transport.reply('Maaf, izin transactions:read diperlukan untuk melihat transaksi hari ini.', TG_ADMIN_MONITORING_BUTTONS);
+    return;
+  }
+  clearTelegramAdminSession(userId, dryRun);
+  trackAdminNavigation(userId, 'ADMIN_MON_MENU', dryRun);
+  const today = getTodayIsoDate();
+  const report = getAdminBotTransactionReport({
+    actorId: admin.platformUserId,
+    actorRole: admin.role,
+    date: today,
+    page: 1,
+    limit: 8,
+  });
+
+  await transport.reply(
+    formatAdminDailyTransactionReport(today, report),
+    buildAdminSubmenuNavButtons('ADMIN_MON_MENU', [
+      [
+        { text: '🔄 Refresh Hari Ini', callbackData: 'ADMIN_TODAY' },
+        { text: '📈 Statistik', callbackData: 'ADMIN_MON_STATS' },
+      ],
+    ])
+  );
+}
+
+export async function sendMonitoringStatistics(
+  transport: TelegramReplyTransport,
+  admin: ResolvedAdmin,
+  userId: string,
+  dryRun = false
+): Promise<void> {
+  if (!checkAdminPermission(admin, 'transactions:read')) {
+    await transport.reply('Maaf, izin transactions:read diperlukan untuk melihat statistik transaksi.', TG_ADMIN_MONITORING_BUTTONS);
+    return;
+  }
+  clearTelegramAdminSession(userId, dryRun);
+  trackAdminNavigation(userId, 'ADMIN_MON_MENU', dryRun);
+  const today = getTodayIsoDate();
+  const globalReport = getAdminBotTransactionReport({
+    actorId: admin.platformUserId,
+    actorRole: admin.role,
+    page: 1,
+    limit: 1,
+  });
+  const todayReport = getAdminBotTransactionReport({
+    actorId: admin.platformUserId,
+    actorRole: admin.role,
+    date: today,
+    page: 1,
+    limit: 1,
+  });
+  const totalUsers = getTotalBotUsersCount();
+
+  const g = globalReport.summary;
+  const d = todayReport.summary;
+  const gRate = g.totalCount > 0 ? Math.round((g.successCount / g.totalCount) * 100) : 0;
+  const dRate = d.totalCount > 0 ? Math.round((d.successCount / d.totalCount) * 100) : 0;
+
+  await transport.reply(
+    `📈 *Statistik Transaksi Pulsa Sync*\n\n` +
+      `*Ringkasan Hari Ini (${today})*\n` +
+      `• Total: *${d.totalCount} trx* · Sukses: *${d.successCount}* (${dRate}%)\n` +
+      `• Pending: ${d.pendingCount} · Gagal/Refund: ${d.failedCount} · Expired: ${d.expiredCount}\n` +
+      `• Omzet Hari Ini: *Rp${d.totalAmount.toLocaleString('id-ID')}*\n\n` +
+      `*Ringkasan Global*\n` +
+      `• Total: *${g.totalCount} trx* · Sukses: *${g.successCount}* (${gRate}%)\n` +
+      `• Pending: ${g.pendingCount} · Gagal/Refund: ${g.failedCount} · Expired: ${g.expiredCount}\n` +
+      `• Omzet Global: *Rp${g.totalAmount.toLocaleString('id-ID')}*\n` +
+      `• Total Pelanggan Bot: *${totalUsers} user*`,
+    buildAdminSubmenuNavButtons('ADMIN_MON_MENU', [
+      [
+        { text: '🔄 Refresh Statistik', callbackData: 'ADMIN_MON_STATS' },
+        { text: '📊 Transaksi Terbaru', callbackData: 'ADMIN_TX_1' },
+      ],
+    ])
+  );
+}
+
+export async function sendMonitoringServiceStatus(
+  transport: TelegramReplyTransport,
+  admin: ResolvedAdmin,
+  userId: string,
+  dryRun = false
+): Promise<void> {
+  if (!checkAdminPermission(admin, 'bots:read')) {
+    await transport.reply('Maaf, izin bots:read diperlukan untuk melihat status layanan.', TG_ADMIN_MONITORING_BUTTONS);
+    return;
+  }
+  clearTelegramAdminSession(userId, dryRun);
+  trackAdminNavigation(userId, 'ADMIN_MON_MENU', dryRun);
+  const sched = centralScheduler.getStatus();
+  const waStatus = whatsappService.getStatus();
+  const reportText =
+    formatAdminServiceStatusReport({
+      maintenanceMode: isMaintenanceMode(),
+      running: sched.running,
+      lastPaymentPollAt: sched.lastPaymentPollAt,
+      lastSupplierPollAt: sched.lastSupplierPollAt,
+    }) +
+    `\n🤖 Bot WhatsApp : *${waStatus.state}*` +
+    `\n📦 Digiflazz API: ${digiflazzService.isConfigured() ? '🟢 Terkonfigurasi' : '⚠️ Belum dikonfigurasi'}`;
+
+  await transport.reply(
+    reportText,
+    buildAdminSubmenuNavButtons('ADMIN_MON_MENU', [
+      [
+        { text: '🔄 Refresh Status', callbackData: 'ADMIN_STATUS' },
+        { text: '🛠️ Maintenance Mode', callbackData: 'ADMIN_CFG_MAINTENANCE' },
+      ],
+    ])
+  );
+}
+
+async function promptTransactionSearch(
+  transport: TelegramReplyTransport,
+  admin: ResolvedAdmin,
+  userId: string,
+  dryRun: boolean
+): Promise<void> {
+  if (!checkAdminPermission(admin, 'transactions:read')) {
+    await transport.reply('Maaf, izin transactions:read diperlukan untuk mencari transaksi.', TG_ADMIN_MONITORING_BUTTONS);
+    return;
+  }
+  setTelegramAdminSession(userId, { mode: 'AWAITING_TRX_SEARCH', updatedAt: Date.now() }, dryRun);
+  await transport.reply(
+    `🔍 *Cari Detail Transaksi*\n\n` +
+      `Kirim *ID Transaksi* yang ingin diperiksa (contoh: \`TRX-20261213-ABCD1234\`):`,
+    buildCancelPromptButtons('ADMIN_MON_MENU')
+  );
+}
+
+async function applyTransactionSearchInput(
+  transport: TelegramReplyTransport,
+  admin: ResolvedAdmin,
+  rawTxId: string,
+  userId: string,
+  dryRun: boolean
+): Promise<void> {
+  if (!checkAdminPermission(admin, 'transactions:read')) {
+    await transport.reply('Maaf, izin transactions:read diperlukan.', TG_ADMIN_MONITORING_BUTTONS);
+    return;
+  }
+  clearTelegramAdminSession(userId, dryRun);
+  const txId = rawTxId.trim();
+  const detail = txId ? getTransactionDetail(txId) : null;
+  if (!detail) {
+    await transport.reply(
+      `❌ Transaksi \`${txId || '-'}\` tidak ditemukan.`,
+      buildAdminSubmenuNavButtons('ADMIN_MON_MENU', [
+        [{ text: '🔍 Cari ID Lain', callbackData: 'ADMIN_MON_SEARCH' }],
+      ])
+    );
+    return;
+  }
+  await transport.reply(
+    formatAdminTransactionDetailReport(detail.transaction),
+    buildAdminSubmenuNavButtons('ADMIN_MON_MENU', [
+      [{ text: '🔍 Cari Transaksi Lain', callbackData: 'ADMIN_MON_SEARCH' }],
+    ])
+  );
+}
+
+// ============================================================================
+// CATEGORY 2 HANDLERS: MANAJEMEN
+// ============================================================================
+
+async function sendUserManagementMenu(
+  transport: TelegramReplyTransport,
+  admin: ResolvedAdmin,
+  userId: string,
+  dryRun: boolean
+): Promise<void> {
+  if (!checkAdminPermission(admin, 'overview:read') && !checkAdminPermission(admin, 'refunds:read')) {
+    await transport.reply('Maaf, izin overview:read diperlukan untuk melihat manajemen pengguna.', TG_ADMIN_MANAGEMENT_BUTTONS);
+    return;
+  }
+  clearTelegramAdminSession(userId, dryRun);
+  trackAdminNavigation(userId, 'ADMIN_MGT_MENU', dryRun);
+  const totalUsers = getTotalBotUsersCount();
+  const recent = listCustomersDetailed({ page: 1, limit: 5 });
+
+  const lines: string[] = [
+    `👥 *Manajemen Pengguna (${admin.role})*`,
+    `• Total User Terdaftar: *${totalUsers} akun*`,
+    '',
+    '*5 Pengguna Terbaru:*',
+  ];
+
+  if (recent.items.length === 0) {
+    lines.push('• Belum ada pelanggan terdaftar.');
+  } else {
+    for (const u of recent.items) {
+      lines.push(
+        `• \`${u.display_user_id}\` — ${u.total_transactions} trx · Saldo Rp${u.refund_balance.toLocaleString('id-ID')}`
+      );
+    }
+  }
+
+  await transport.reply(
+    lines.join('\n'),
+    buildAdminSubmenuNavButtons('ADMIN_MGT_MENU', [
+      [
+        { text: '🔍 Cari Detail User', callbackData: 'ADMIN_MGT_USER_SEARCH' },
+        { text: '💳 Pengaturan Saldo User', callbackData: 'ADMIN_CFG_BALANCE' },
+      ],
+    ])
+  );
+}
+
+async function promptUserSearch(
+  transport: TelegramReplyTransport,
+  admin: ResolvedAdmin,
+  userId: string,
+  dryRun: boolean
+): Promise<void> {
+  if (!checkAdminPermission(admin, 'overview:read') && !checkAdminPermission(admin, 'refunds:read')) {
+    await transport.reply('Maaf, izin overview:read diperlukan.', TG_ADMIN_MANAGEMENT_BUTTONS);
+    return;
+  }
+  setTelegramAdminSession(userId, { mode: 'AWAITING_USER_SEARCH', updatedAt: Date.now() }, dryRun);
+  await transport.reply(
+    `🔍 *Cari Detail Pengguna*\n\n` +
+      `Kirim *Nomor WhatsApp* (contoh: \`6281234567890\`), *ID Telegram*, atau *username* user:`,
+    buildCancelPromptButtons('ADMIN_MGT_USERS')
+  );
+}
+
+async function applyUserSearchInput(
+  transport: TelegramReplyTransport,
+  admin: ResolvedAdmin,
+  rawQuery: string,
+  userId: string,
+  dryRun: boolean
+): Promise<void> {
+  if (!checkAdminPermission(admin, 'overview:read') && !checkAdminPermission(admin, 'refunds:read')) {
+    await transport.reply('Maaf, izin overview:read diperlukan.', TG_ADMIN_MANAGEMENT_BUTTONS);
+    return;
+  }
+  clearTelegramAdminSession(userId, dryRun);
+  const query = rawQuery.trim();
+  const direct = query ? findCustomerByIdentifier(query) : null;
+
+  if (direct) {
+    const displayId = formatIdentitiesDisplayId(direct.identities, null, direct.customer.id);
+    const bal = getCustomerRefundCreditTotal(direct.customer.id);
+    const tgId = direct.identities.find((i) => i.platform === 'TELEGRAM');
+    const waId = direct.identities.find((i) => i.platform === 'WHATSAPP');
+    const profile = tgId
+      ? getCustomerProfileSummary({ platform: 'TELEGRAM', platformUserId: tgId.platform_user_id, dryRun: true })
+      : waId
+        ? getCustomerProfileSummary({ platform: 'WHATSAPP', platformUserId: waId.platform_user_id, dryRun: true })
+        : null;
+
+    await transport.reply(
+      `👤 *Detail Pengguna*\n\n` +
+        `• ID Pengguna: \`${displayId}\`\n` +
+        `• Status Akun: *${direct.customer.status}*\n` +
+        `• Terhubung: ${direct.identities.map((i) => `${i.platform} (\`${i.platform_user_id}\`)`).join(', ') || '-'}\n` +
+        `• Kredit Refund Internal: *Rp${bal.toLocaleString('id-ID')}*\n` +
+        (profile
+          ? `• Transaksi Sukses: *${profile.successCount}* (Total: Rp${profile.totalSpent.toLocaleString('id-ID')})\n` +
+            `• Tier: *${profile.tier}* (${profile.loyaltyPoints.toLocaleString('id-ID')} poin)\n`
+          : ''),
+      buildAdminSubmenuNavButtons('ADMIN_MGT_USERS', [
+        [
+          { text: '💳 Atur Saldo User Ini', callbackData: 'ADMIN_CFG_BALANCE' },
+          { text: '🔍 Cari User Lain', callbackData: 'ADMIN_MGT_USER_SEARCH' },
+        ],
+      ])
+    );
+    return;
+  }
+
+  const listMatch = query ? listCustomersDetailed({ search: query, page: 1, limit: 5 }) : null;
+  if (!listMatch || listMatch.items.length === 0) {
+    await transport.reply(
+      `❌ Pengguna "${query || '-'}" tidak ditemukan.`,
+      buildAdminSubmenuNavButtons('ADMIN_MGT_USERS', [
+        [{ text: '🔍 Coba Cari Lagi', callbackData: 'ADMIN_MGT_USER_SEARCH' }],
+      ])
+    );
+    return;
+  }
+
+  const lines = [
+    `🔍 *Hasil Pencarian User "${query}"* (${listMatch.pagination.total} ditemukan):`,
+    '',
+    ...listMatch.items.map(
+      (u) =>
+        `• \`${u.display_user_id}\` — ${u.total_transactions} trx (Sukses ${u.success_transactions}) · Saldo Rp${u.refund_balance.toLocaleString('id-ID')}`
+    ),
+  ];
+  await transport.reply(
+    lines.join('\n'),
+    buildAdminSubmenuNavButtons('ADMIN_MGT_USERS', [
+      [
+        { text: '💳 Pengaturan Saldo User', callbackData: 'ADMIN_CFG_BALANCE' },
+        { text: '🔍 Cari Lagi', callbackData: 'ADMIN_MGT_USER_SEARCH' },
+      ],
+    ])
+  );
+}
+
+async function sendProductManagementMenu(
+  transport: TelegramReplyTransport,
+  admin: ResolvedAdmin,
+  userId: string,
+  dryRun: boolean
+): Promise<void> {
+  if (!checkAdminPermission(admin, 'products:read')) {
+    await transport.reply('Maaf, izin products:read diperlukan untuk melihat manajemen produk.', TG_ADMIN_MANAGEMENT_BUTTONS);
+    return;
+  }
+  clearTelegramAdminSession(userId, dryRun);
+  trackAdminNavigation(userId, 'ADMIN_MGT_MENU', dryRun);
+  const categories = listCategories(true).length;
+  const totalProducts = listProducts({ page: 1, limit: 1 }).pagination.total;
+  const activeProducts = listProducts({ onlyActive: true, page: 1, limit: 1 }).pagination.total;
+
+  await transport.reply(
+    `📦 *Manajemen Produk (${admin.role})*\n\n` +
+      `• Kategori Aktif: *${categories}*\n` +
+      `• Produk Aktif & Tersedia: *${activeProducts}/${totalProducts}*\n` +
+      `• Margin Global Aktif: *${formatCurrentMarginLabel()}*\n\n` +
+      `Pilih aksi manajemen produk di bawah ini:`,
+    buildAdminSubmenuNavButtons('ADMIN_MGT_MENU', [
+      [
+        { text: '🔍 Cek Produk (SKU)', callbackData: 'ADMIN_MGT_PROD_CHECK' },
+        { text: '📦 Set Deskripsi SKU', callbackData: 'ADMIN_CFG_DESC_PRODUCT' },
+      ],
+      [
+        { text: '🔄 Refresh Produk', callbackData: 'ADMIN_CFG_SYNC' },
+        { text: '💹 Set Margin Global', callbackData: 'ADMIN_CFG_MARGIN' },
+      ],
+    ])
+  );
+}
+
+async function promptProductLookup(
+  transport: TelegramReplyTransport,
+  admin: ResolvedAdmin,
+  userId: string,
+  dryRun: boolean
+): Promise<void> {
+  if (!checkAdminPermission(admin, 'products:read')) {
+    await transport.reply('Maaf, izin products:read diperlukan.', TG_ADMIN_MANAGEMENT_BUTTONS);
+    return;
+  }
+  setTelegramAdminSession(userId, { mode: 'AWAITING_PRODUCT_LOOKUP', updatedAt: Date.now() }, dryRun);
+  await transport.reply(
+    `🔍 *Cek Detail Produk (SKU / Nama)*\n\n` +
+      `Kirimkan *SKU* atau *kata kunci nama produk* (contoh: \`TSEL10\` atau \`dana\`):`,
+    buildCancelPromptButtons('ADMIN_MGT_PRODUCTS')
+  );
+}
+
+async function applyProductLookupInput(
+  transport: TelegramReplyTransport,
+  admin: ResolvedAdmin,
+  rawQuery: string,
+  userId: string,
+  dryRun: boolean
+): Promise<void> {
+  if (!checkAdminPermission(admin, 'products:read')) {
+    await transport.reply('Maaf, izin products:read diperlukan.', TG_ADMIN_MANAGEMENT_BUTTONS);
+    return;
+  }
+  clearTelegramAdminSession(userId, dryRun);
+  const query = rawQuery.trim();
+  const exact = query ? getProductBySkuOrId(query) : null;
+  if (exact) {
+    await transport.reply(
+      `📦 *Detail Produk*\n\n` +
+        `• SKU: \`${exact.sku}\`\n` +
+        `• Nama: *${exact.name}*\n` +
+        `• Brand: ${exact.brand || '-'} · Kategori: ${exact.category_name || '-'}\n` +
+        `• Harga Modal: Rp${exact.supplier_price.toLocaleString('id-ID')}\n` +
+        `• Harga Jual: *Rp${exact.selling_price.toLocaleString('id-ID')}*\n` +
+        `• Status: ${exact.status === 'ACTIVE' && exact.is_available === 1 ? '🟢 Aktif & Tersedia' : '🔴 Nonaktif / Gangguan'}\n` +
+        `• Deskripsi: ${exact.description || '_Tidak ada_'}`,
+      buildAdminSubmenuNavButtons('ADMIN_MGT_PRODUCTS', [
+        [
+          { text: '📦 Ubah Deskripsi SKU', callbackData: 'ADMIN_CFG_DESC_PRODUCT' },
+          { text: '🔍 Cek SKU Lain', callbackData: 'ADMIN_MGT_PROD_CHECK' },
+        ],
+      ])
+    );
+    return;
+  }
+
+  const found = query ? listProducts({ search: query, page: 1, limit: 6 }) : null;
+  if (!found || found.items.length === 0) {
+    await transport.reply(
+      `❌ Produk "${query || '-'}" tidak ditemukan.`,
+      buildAdminSubmenuNavButtons('ADMIN_MGT_PRODUCTS', [
+        [{ text: '🔍 Cari Produk Lain', callbackData: 'ADMIN_MGT_PROD_CHECK' }],
+      ])
+    );
+    return;
+  }
+
+  const lines = [
+    `🔍 *Hasil Pencarian Produk "${query}"* (${found.pagination.total} cocok):`,
+    '',
+    ...found.items.map(
+      (p) =>
+        `• \`${p.sku}\` — ${p.name} · *Rp${p.selling_price.toLocaleString('id-ID')}* (${p.status === 'ACTIVE' && p.is_available === 1 ? 'Aktif' : 'Nonaktif'})`
+    ),
+  ];
+  await transport.reply(
+    lines.join('\n'),
+    buildAdminSubmenuNavButtons('ADMIN_MGT_PRODUCTS', [
+      [
+        { text: '📦 Ubah Deskripsi SKU', callbackData: 'ADMIN_CFG_DESC_PRODUCT' },
+        { text: '🔍 Cari Lagi', callbackData: 'ADMIN_MGT_PROD_CHECK' },
+      ],
+    ])
+  );
+}
+
+async function sendVoucherManagementMenu(
+  transport: TelegramReplyTransport,
+  admin: ResolvedAdmin,
+  userId: string,
+  dryRun: boolean
+): Promise<void> {
+  if (!checkAdminPermission(admin, 'coupons:read')) {
+    await transport.reply('Maaf, izin coupons:read diperlukan untuk melihat daftar voucher.', TG_ADMIN_MANAGEMENT_BUTTONS);
+    return;
+  }
+  clearTelegramAdminSession(userId, dryRun);
+  trackAdminNavigation(userId, 'ADMIN_MGT_MENU', dryRun);
+  const allCoupons = listCoupons();
+  const activeCoupons = allCoupons.filter((c) => c.status === 'ACTIVE');
+
+  const lines: string[] = [
+    `🎟️ *Manajemen Voucher (${admin.role})*`,
+    `• Voucher Aktif: *${activeCoupons.length}* · Total Terdaftar: *${allCoupons.length}*`,
+    '',
+    '*Daftar Voucher Terbaru:*',
+  ];
+
+  if (allCoupons.length === 0) {
+    lines.push('• Belum ada voucher promo.');
+  } else {
+    for (const c of allCoupons.slice(0, 6)) {
+      const discLabel =
+        c.discount_type === 'PERCENT'
+          ? `${c.discount_value}%${c.max_discount ? ` (maks Rp${c.max_discount.toLocaleString('id-ID')})` : ''}`
+          : `Rp${c.discount_value.toLocaleString('id-ID')}`;
+      const quota = c.claim_limit ? `${c.claimed_count}/${c.claim_limit}` : `${c.claimed_count}/∞`;
+      lines.push(`• \`${c.code}\` — ${discLabel} · Terpakai ${quota} [${c.status}]`);
+    }
+  }
+
+  await transport.reply(
+    lines.join('\n'),
+    buildAdminSubmenuNavButtons('ADMIN_MGT_MENU', [
+      [{ text: '➕ Buat Voucher Baru', callbackData: 'ADMIN_CFG_VOUCHER' }],
+    ])
+  );
+}
+
+// ============================================================================
+// CATEGORY 3 HANDLERS: KONFIGURASI
+// ============================================================================
 
 async function sendDescriptionMenu(
   transport: TelegramReplyTransport,
@@ -201,20 +915,20 @@ async function sendDescriptionMenu(
     return;
   }
   clearTelegramAdminSession(userId, dryRun);
+  trackAdminNavigation(userId, 'ADMIN_CONFIG_MENU', dryRun);
   const globalDesc = getConfirmationDescription();
   await transport.reply(
     `📝 *Set Deskripsi Konfirmasi Pembayaran*\n\n` +
       `Keterangan ini opsional: jika diisi akan tampil di menu *Konfirmasi Pesanan* pelanggan, jika kosong tidak ditampilkan.\n\n` +
       `• Keterangan Global Saat Ini:\n${globalDesc ? `"${globalDesc}"` : '_(Kosong / tidak aktif)_'}\n\n` +
       `Pilih jenis deskripsi yang ingin diubah:`,
-    [
+    buildAdminSubmenuNavButtons('ADMIN_CONFIG_MENU', [
       [
         { text: '🌐 Deskripsi Global', callbackData: 'ADMIN_CFG_DESC_GLOBAL' },
         { text: '📦 Deskripsi Produk (SKU)', callbackData: 'ADMIN_CFG_DESC_PRODUCT' },
       ],
       ...(globalDesc ? [[{ text: '🗑️ Hapus Deskripsi Global', callbackData: 'ADMIN_CFG_DESC_CLEAR' }]] : []),
-      [{ text: '🔙 Menu Konfigurasi', callbackData: 'ADMIN_CONFIG_MENU' }],
-    ]
+    ])
   );
 }
 
@@ -232,14 +946,14 @@ async function executeRefreshPrices(
       `🔄 *[Mode Demo] Refresh Harga Digiflazz*\n` +
         `Simulasi sinkronisasi harga produk Digiflazz berhasil dijalankan (tidak mengubah produk nyata).\n` +
         `Pada mode live, harga jual dihitung ulang otomatis mengikuti aturan margin aktif.`,
-      TG_ADMIN_CONFIG_BUTTONS
+      buildAdminSubmenuNavButtons('ADMIN_CONFIG_MENU')
     );
     return;
   }
   if (!digiflazzService.isConfigured()) {
     await transport.reply(
       '⚠️ Kredensial Digiflazz belum dikonfigurasi pada server (.env).',
-      TG_ADMIN_CONFIG_BUTTONS
+      buildAdminSubmenuNavButtons('ADMIN_CONFIG_MENU')
     );
     return;
   }
@@ -257,7 +971,7 @@ async function executeRefreshPrices(
   if (!result.ok) {
     await transport.reply(
       `❌ Refresh harga gagal: ${result.errorMessage || 'Terjadi kesalahan saat menghubungi Digiflazz.'}`,
-      TG_ADMIN_CONFIG_BUTTONS
+      buildAdminSubmenuNavButtons('ADMIN_CONFIG_MENU')
     );
     return;
   }
@@ -267,7 +981,7 @@ async function executeRefreshPrices(
       `• Produk diperbarui: *${result.successCount}*\n` +
       `• Produk tidak tersedia dihapus: *${result.deletedCount}*\n` +
       `• Gagal diproses: *${result.failureCount}*`,
-    TG_ADMIN_CONFIG_BUTTONS
+    buildAdminSubmenuNavButtons('ADMIN_CONFIG_MENU')
   );
 }
 
@@ -282,18 +996,79 @@ async function sendMarginMenu(
     return;
   }
   clearTelegramAdminSession(userId, dryRun);
+  trackAdminNavigation(userId, 'ADMIN_CONFIG_MENU', dryRun);
   await transport.reply(
     `💹 *Set Margin Global*\n\n` +
       `Margin global saat ini: *${formatCurrentMarginLabel()}*\n` +
       `Perubahan margin akan menghitung ulang harga jual produk untuk transaksi baru.\n\n` +
       `Pilih tipe margin yang ingin digunakan:`,
-    [
+    buildAdminSubmenuNavButtons('ADMIN_CONFIG_MENU', [
       [
         { text: '💵 Nominal Tetap (Rp)', callbackData: 'ADMIN_CFG_MARGIN_FIXED' },
         { text: '📈 Persentase (%)', callbackData: 'ADMIN_CFG_MARGIN_PERCENT' },
       ],
-      [{ text: '🔙 Menu Konfigurasi', callbackData: 'ADMIN_CONFIG_MENU' }],
-    ]
+    ])
+  );
+}
+
+async function sendMaintenanceMenu(
+  transport: TelegramReplyTransport,
+  admin: ResolvedAdmin,
+  userId: string,
+  dryRun: boolean
+): Promise<void> {
+  if (!checkAdminPermission(admin, 'maintenance:toggle') && !checkAdminPermission(admin, 'bots:read')) {
+    await transport.reply('Maaf, izin bots:read / maintenance:toggle diperlukan.', TG_ADMIN_CONFIG_BUTTONS);
+    return;
+  }
+  clearTelegramAdminSession(userId, dryRun);
+  trackAdminNavigation(userId, 'ADMIN_CONFIG_MENU', dryRun);
+  const current = isMaintenanceMode();
+
+  await transport.reply(
+    `🛠️ *Pengaturan Maintenance Mode (${admin.role})*\n\n` +
+      `• Status Saat Ini: ${current ? '🟡 AKTIF (Order pelanggan dijeda)' : '🟢 NONAKTIF (Layanan normal)'}\n\n` +
+      `Pilih aksi di bawah ini (atau gunakan \`/maintenance on|off\`):`,
+    buildAdminSubmenuNavButtons('ADMIN_CONFIG_MENU', [
+      [
+        { text: '🟡 Aktifkan Maintenance', callbackData: 'ADMIN_CFG_MAINT_ON' },
+        { text: '🟢 Nonaktifkan Maintenance', callbackData: 'ADMIN_CFG_MAINT_OFF' },
+      ],
+    ])
+  );
+}
+
+async function executeMaintenanceToggle(
+  transport: TelegramReplyTransport,
+  admin: ResolvedAdmin,
+  nextValue: boolean,
+  dryRun: boolean
+): Promise<void> {
+  if (!checkAdminPermission(admin, 'maintenance:toggle')) {
+    await transport.reply(
+      'Maaf, izin maintenance:toggle diperlukan untuk mengubah Maintenance Mode.',
+      buildAdminSubmenuNavButtons('ADMIN_CONFIG_MENU')
+    );
+    return;
+  }
+  if (dryRun) {
+    await transport.reply(
+      `🛠️ *[Mode Demo] Maintenance Mode*\nStatus maintenance akan diubah menjadi *${nextValue ? 'AKTIF' : 'NONAKTIF'}* (mode demo tidak mengubah status live).`,
+      buildAdminSubmenuNavButtons('ADMIN_CONFIG_MENU')
+    );
+    return;
+  }
+  setMaintenanceMode(nextValue, adminActor(admin), 'Menu Konfigurasi Telegram Admin');
+  await transport.reply(
+    `✅ Maintenance Mode berhasil diubah menjadi: ${nextValue ? '🟡 *AKTIF*' : '🟢 *NONAKTIF*'}.`,
+    buildAdminSubmenuNavButtons('ADMIN_CONFIG_MENU', [
+      [
+        {
+          text: nextValue ? '🟢 Nonaktifkan Sekarang' : '🟡 Aktifkan Sekarang',
+          callbackData: nextValue ? 'ADMIN_CFG_MAINT_OFF' : 'ADMIN_CFG_MAINT_ON',
+        },
+      ],
+    ])
   );
 }
 
@@ -308,7 +1083,7 @@ async function sendBalancePrompt(
   if (!canBalance) {
     await transport.reply(
       'Maaf, izin refunds:request / refunds:adjust diperlukan untuk mengatur Kredit Refund Internal user.',
-      TG_ADMIN_CONFIG_BUTTONS
+      TG_ADMIN_MANAGEMENT_BUTTONS
     );
     return;
   }
@@ -318,14 +1093,83 @@ async function sendBalancePrompt(
       ? 'Anda login sebagai *OWNER* di Telegram — penyesuaian akan langsung disetujui otomatis.'
       : 'Permintaan Anda akan otomatis dikirim ke *Telegram Owner* untuk persetujuan (ACC) terlebih dahulu.';
   await transport.reply(
-    `💳 *Set Saldo User (Kredit Refund Internal)*\n\n` +
+    `💳 *Pengaturan Saldo User (Kredit Refund Internal)*\n\n` +
       `${approvalNote}\n\n` +
       `Kirim pesan dengan format:\n` +
       `<NO_WA / TG_ID / USERNAME> <+NOMINAL|-NOMINAL> <alasan min 5 huruf>\n\n` +
       `Contoh:\n` +
       `• 6281234567890 +25000 Kompensasi gangguan produk\n` +
       `• 8686345389 -10000 Koreksi saldo manual`,
-    CANCEL_TO_CONFIG_BUTTONS
+    buildCancelPromptButtons('ADMIN_MGT_MENU')
+  );
+}
+
+// ============================================================================
+// CATEGORY 5 HANDLERS: SUPPLIER (DIGIFLAZZ)
+// ============================================================================
+
+export async function sendDigiflazzBalancePanel(
+  transport: TelegramReplyTransport,
+  admin: ResolvedAdmin,
+  dryRun = false
+): Promise<void> {
+  if (!checkAdminPermission(admin, 'overview:read')) {
+    await transport.reply('Maaf, izin overview:read diperlukan untuk melihat saldo Digiflazz.', TG_ADMIN_SUPPLIER_BUTTONS);
+    return;
+  }
+  if (dryRun) {
+    await transport.reply(
+      `💰 *[Mode Demo] Cek Saldo Digiflazz*\n\n` +
+        `• Status API: Siap (Demo)\n` +
+        `• Estimasi Saldo: *Rp 1.250.000*\n\n` +
+        `_[Mode Demo: tidak menghubungi server Digiflazz live]_`,
+      buildAdminSubmenuNavButtons('ADMIN_SUP_MENU', [
+        [
+          { text: '🔄 Cek Saldo Lagi', callbackData: 'ADMIN_DIGI_BALANCE' },
+          { text: '➕ Top Up Digiflazz', callbackData: 'ADMIN_DIGI_TOPUP_MENU' },
+        ],
+      ])
+    );
+    return;
+  }
+  if (!digiflazzService.isConfigured()) {
+    await transport.reply(
+      '⚠️ Kredensial Digiflazz belum dikonfigurasi pada server (.env).',
+      buildAdminSubmenuNavButtons('ADMIN_SUP_MENU')
+    );
+    return;
+  }
+
+  const res = await digiflazzService.checkBalance();
+  recordAuditLog({
+    actorId: adminActor(admin).id,
+    actorRole: admin.role,
+    action: 'TG_ADMIN_DIGIFLAZZ_BALANCE',
+    targetType: 'DIGIFLAZZ',
+    details: { ok: res.ok },
+  });
+
+  if (!res.ok) {
+    await transport.reply(
+      `❌ Gagal mengecek saldo Digiflazz:\n${res.errorMessage || 'Kesalahan saat menghubungi Digiflazz.'}`,
+      buildAdminSubmenuNavButtons('ADMIN_SUP_MENU', [
+        [{ text: '🔄 Coba Cek Ulang', callbackData: 'ADMIN_DIGI_BALANCE' }],
+      ])
+    );
+    return;
+  }
+
+  await transport.reply(
+    `💰 *Saldo Akun Digiflazz*\n\n` +
+      `• Saldo Tersedia: *Rp ${(res.balance ?? 0).toLocaleString('id-ID')}*\n` +
+      `• Dicek Oleh: ${admin.name} (${admin.role})\n` +
+      `• Waktu: ${new Date().toLocaleString('id-ID', { timeZone: config.timezone || 'Asia/Jakarta' })}`,
+    buildAdminSubmenuNavButtons('ADMIN_SUP_MENU', [
+      [
+        { text: '🔄 Refresh Saldo Digiflazz', callbackData: 'ADMIN_DIGI_BALANCE' },
+        { text: '➕ Top Up Digiflazz', callbackData: 'ADMIN_DIGI_TOPUP_MENU' },
+      ],
+    ])
   );
 }
 
@@ -350,16 +1194,17 @@ async function sendDigiflazzTopUpMenu(
   if (!checkAdminPermission(admin, 'digiflazz:deposit')) {
     await transport.reply(
       'Maaf, izin digiflazz:deposit (OWNER/ADMIN) diperlukan untuk top up saldo H2H Digiflazz.',
-      TG_ADMIN_MENU_BUTTONS
+      TG_ADMIN_SUPPLIER_BUTTONS
     );
     return;
   }
   clearTelegramAdminSession(userId, dryRun);
+  trackAdminNavigation(userId, 'ADMIN_SUP_MENU', dryRun);
 
   if (!dryRun && !digiflazzService.isConfigured()) {
     await transport.reply(
       '⚠️ Kredensial Digiflazz belum dikonfigurasi pada server (.env), sehingga tiket deposit H2H belum dapat dibuat.',
-      TG_ADMIN_MENU_BUTTONS
+      buildAdminSubmenuNavButtons('ADMIN_SUP_MENU')
     );
     return;
   }
@@ -388,7 +1233,6 @@ async function sendDigiflazzTopUpMenu(
     { text: '💰 Cek Saldo Digiflazz', callbackData: 'ADMIN_DIGI_BALANCE' },
     { text: '✏️ Ubah Nama Pengirim', callbackData: 'ADMIN_DIGI_SET_OWNER' },
   ]);
-  bankRows.push([{ text: '🔙 Kembali ke Admin', callbackData: 'ADMIN_PANEL' }]);
 
   await transport.reply(
     `➕ *Top Up Saldo H2H Digiflazz*\n\n` +
@@ -397,7 +1241,7 @@ async function sendDigiflazzTopUpMenu(
       `Pilih Bank tujuan sesuai API Digiflazz (Perusahaan: BCA/MANDIRI/BRI/BNI · Perorangan: Flip/ShopeePay), atau kirim perintah cepat:\n` +
       `\`/topup_digiflazz <BANK> <NOMINAL>\`\n` +
       `Contoh: \`/topup_digiflazz Flip 250000\` atau \`/topup_digiflazz BCA 500000\``,
-    bankRows
+    buildAdminSubmenuNavButtons('ADMIN_SUP_MENU', bankRows)
   );
 }
 
@@ -409,14 +1253,14 @@ async function promptDigiflazzDepositAmount(
   dryRun: boolean
 ): Promise<void> {
   if (!checkAdminPermission(admin, 'digiflazz:deposit')) {
-    await transport.reply('Maaf, izin digiflazz:deposit diperlukan.', TG_ADMIN_MENU_BUTTONS);
+    await transport.reply('Maaf, izin digiflazz:deposit diperlukan.', TG_ADMIN_SUPPLIER_BUTTONS);
     return;
   }
   const normalizedBank = normalizeDigiflazzDepositBank(bank);
   if (!normalizedBank) {
     await transport.reply(
       `⚠️ Metode tidak dikenali. Pilih dari: ${DIGIFLAZZ_DEPOSIT_BANKS.join(', ')}.`,
-      TG_ADMIN_MENU_BUTTONS
+      TG_ADMIN_SUPPLIER_BUTTONS
     );
     return;
   }
@@ -438,14 +1282,13 @@ async function promptDigiflazzDepositAmount(
     );
   }
   presetRows.push([{ text: '🔄 Ganti Metode', callbackData: 'ADMIN_DIGI_TOPUP_MENU' }]);
-  presetRows.push([{ text: '❌ Batal / Panel Admin', callbackData: 'ADMIN_PANEL' }]);
 
   await transport.reply(
     `🏦 *Pilih Nominal Deposit Digiflazz*\n\n` +
       `• Bank Tujuan: *${meta.fullLabel}*\n` +
       `• Pengirim (owner_name): *${resolveEffectiveDepositOwnerName()}*\n\n` +
       `Tap tombol nominal di bawah untuk langsung membuat tiket, atau ketik nominal manual (contoh: \`250000\`):`,
-    presetRows
+    buildAdminSubmenuNavButtons('ADMIN_DIGI_TOPUP_MENU', presetRows)
   );
 }
 
@@ -456,7 +1299,7 @@ async function promptDigiflazzDefaultOwnerEdit(
   dryRun: boolean
 ): Promise<void> {
   if (!checkAdminPermission(admin, 'digiflazz:deposit')) {
-    await transport.reply('Maaf, izin digiflazz:deposit diperlukan.', TG_ADMIN_MENU_BUTTONS);
+    await transport.reply('Maaf, izin digiflazz:deposit diperlukan.', TG_ADMIN_SUPPLIER_BUTTONS);
     return;
   }
   const current = getSavedDepositOwnerName() || resolveEffectiveDepositOwnerName();
@@ -465,7 +1308,7 @@ async function promptDigiflazzDefaultOwnerEdit(
     `✏️ *Ubah Nama Pengirim Default (Opsional)*\n\n` +
       `• Saat ini: *${current}*\n\n` +
       `Kirim nama pemilik rekening baru (dipakai otomatis untuk API Digiflazz tanpa perlu ketik ulang setiap top up):`,
-    [[{ text: '🔙 Kembali ke Top Up Digiflazz', callbackData: 'ADMIN_DIGI_TOPUP_MENU' }]]
+    buildCancelPromptButtons('ADMIN_SUP_MENU')
   );
 }
 
@@ -482,7 +1325,7 @@ async function executeDigiflazzDeposit(
 ): Promise<void> {
   if (!checkAdminPermission(admin, 'digiflazz:deposit')) {
     clearTelegramAdminSession(userId, dryRun);
-    await transport.reply('Maaf, izin digiflazz:deposit diperlukan untuk membuat tiket top up Digiflazz.', TG_ADMIN_MENU_BUTTONS);
+    await transport.reply('Maaf, izin digiflazz:deposit diperlukan untuk membuat tiket top up Digiflazz.', TG_ADMIN_SUPPLIER_BUTTONS);
     return;
   }
 
@@ -491,7 +1334,7 @@ async function executeDigiflazzDeposit(
   if (!normalizedBank) {
     await transport.reply(
       `⚠️ Metode tidak didukung. Pilihan: ${DIGIFLAZZ_DEPOSIT_BANKS.join(', ')}.`,
-      TG_ADMIN_MENU_BUTTONS
+      TG_ADMIN_SUPPLIER_BUTTONS
     );
     return;
   }
@@ -503,10 +1346,9 @@ async function executeDigiflazzDeposit(
   ) {
     await transport.reply(
       `⚠️ Nominal top up Digiflazz harus antara Rp${DIGIFLAZZ_MIN_DEPOSIT_AMOUNT.toLocaleString('id-ID')} hingga Rp${DIGIFLAZZ_MAX_DEPOSIT_AMOUNT.toLocaleString('id-ID')}.`,
-      [
+      buildAdminSubmenuNavButtons('ADMIN_DIGI_TOPUP_MENU', [
         [{ text: '🔄 Ulangi Nominal', callbackData: `ADMIN_DIGI_BANK_${normalizedBank}` }],
-        [{ text: '🔙 Kembali ke Admin', callbackData: 'ADMIN_PANEL' }],
-      ]
+      ])
     );
     return;
   }
@@ -526,11 +1368,12 @@ async function executeDigiflazzDeposit(
         `• Nama Pengirim Default: *${effectiveOwner}*\n\n` +
         `⚠️ _Transfer WAJIB sesuai nominal tepat sampai digit terakhir agar saldo H2H masuk otomatis._\n\n` +
         `_[Mode Demo: tidak memanggil API live /v1/deposit Digiflazz]_`,
-      [
-        [{ text: '💰 Cek Saldo Digiflazz', callbackData: 'ADMIN_DIGI_BALANCE' }],
-        [{ text: '➕ Top Up Lagi', callbackData: 'ADMIN_DIGI_TOPUP_MENU' }],
-        [{ text: '🔙 Kembali ke Admin', callbackData: 'ADMIN_PANEL' }],
-      ]
+      buildAdminSubmenuNavButtons('ADMIN_SUP_MENU', [
+        [
+          { text: '💰 Cek Saldo Digiflazz', callbackData: 'ADMIN_DIGI_BALANCE' },
+          { text: '➕ Top Up Lagi', callbackData: 'ADMIN_DIGI_TOPUP_MENU' },
+        ],
+      ])
     );
     return;
   }
@@ -551,10 +1394,9 @@ async function executeDigiflazzDeposit(
   if (!outcome.ok) {
     await transport.reply(
       `❌ *Gagal Membuat Tiket Deposit Digiflazz*\n${outcome.errorMessage}`,
-      [
+      buildAdminSubmenuNavButtons('ADMIN_SUP_MENU', [
         [{ text: '🔄 Coba Metode Lain', callbackData: 'ADMIN_DIGI_TOPUP_MENU' }],
-        [{ text: '🔙 Kembali ke Admin', callbackData: 'ADMIN_PANEL' }],
-      ]
+      ])
     );
     return;
   }
@@ -571,11 +1413,12 @@ async function executeDigiflazzDeposit(
       `⚠️ *Penting:* Transfer persis sebesar *Rp${t.transfer_amount.toLocaleString('id-ID')}*` +
       (t.notes ? ` dengan berita \`${t.notes}\`` : '') +
       ` agar saldo H2H otomatis masuk.`,
-    [
-      [{ text: '💰 Cek Saldo Digiflazz', callbackData: 'ADMIN_DIGI_BALANCE' }],
-      [{ text: '➕ Top Up Lagi', callbackData: 'ADMIN_DIGI_TOPUP_MENU' }],
-      [{ text: '🔙 Kembali ke Admin', callbackData: 'ADMIN_PANEL' }],
-    ]
+    buildAdminSubmenuNavButtons('ADMIN_SUP_MENU', [
+      [
+        { text: '💰 Cek Saldo Digiflazz', callbackData: 'ADMIN_DIGI_BALANCE' },
+        { text: '➕ Top Up Lagi', callbackData: 'ADMIN_DIGI_TOPUP_MENU' },
+      ],
+    ])
   );
 }
 
@@ -589,7 +1432,7 @@ async function applyDigiflazzDepositSlashArgs(
   if (!checkAdminPermission(admin, 'digiflazz:deposit')) {
     await transport.reply(
       'Maaf, izin digiflazz:deposit (OWNER/ADMIN) diperlukan untuk top up saldo H2H Digiflazz.',
-      TG_ADMIN_MENU_BUTTONS
+      TG_ADMIN_SUPPLIER_BUTTONS
     );
     return;
   }
@@ -603,7 +1446,7 @@ async function applyDigiflazzDepositSlashArgs(
   if (!bank) {
     await transport.reply(
       `⚠️ Metode "${args[0]}" tidak valid.\nFormat: \`/topup_digiflazz <METODE> <NOMINAL> [NAMA_OPSIONAL]\`\nPilihan: ${DIGIFLAZZ_DEPOSIT_BANKS.join(', ')}`,
-      TG_ADMIN_MENU_BUTTONS
+      TG_ADMIN_SUPPLIER_BUTTONS
     );
     return;
   }
@@ -621,7 +1464,7 @@ async function applyDigiflazzDepositSlashArgs(
   ) {
     await transport.reply(
       `⚠️ Nominal top up Digiflazz harus antara Rp${DIGIFLAZZ_MIN_DEPOSIT_AMOUNT.toLocaleString('id-ID')} hingga Rp${DIGIFLAZZ_MAX_DEPOSIT_AMOUNT.toLocaleString('id-ID')}.`,
-      TG_ADMIN_MENU_BUTTONS
+      TG_ADMIN_SUPPLIER_BUTTONS
     );
     return;
   }
@@ -643,7 +1486,7 @@ async function sendVoucherPrompt(
   dryRun: boolean
 ): Promise<void> {
   if (!checkAdminPermission(admin, 'coupons:write')) {
-    await transport.reply('Maaf, izin coupons:write diperlukan untuk membuat voucher.', TG_ADMIN_CONFIG_BUTTONS);
+    await transport.reply('Maaf, izin coupons:write diperlukan untuk membuat voucher.', TG_ADMIN_MANAGEMENT_BUTTONS);
     return;
   }
   setTelegramAdminSession(userId, { mode: 'AWAITING_VOUCHER_CREATE', updatedAt: Date.now() }, dryRun);
@@ -654,7 +1497,7 @@ async function sendVoucherPrompt(
       `Contoh:\n` +
       `• HEMAT5K FIXED 5000 30\n` +
       `• DISKON10 PERCENT 10 7 25000 5000 Promo Akhir Pekan`,
-    CANCEL_TO_CONFIG_BUTTONS
+    buildCancelPromptButtons('ADMIN_MGT_VOUCHERS')
   );
 }
 
@@ -669,6 +1512,7 @@ async function sendWaBotMenu(
     return;
   }
   clearTelegramAdminSession(userId, dryRun);
+  trackAdminNavigation(userId, 'ADMIN_CONFIG_MENU', dryRun);
   const status = whatsappService.getStatus();
   await transport.reply(
     `🤖 *Pengaturan Bot WhatsApp*\n\n` +
@@ -678,16 +1522,19 @@ async function sendWaBotMenu(
       `• Percobaan Reconnect: ${status.reconnectAttempts}\n` +
       (status.lastError ? `• Error Terakhir: ${status.lastError}\n` : '') +
       `\nPilih aksi Bot WhatsApp:`,
-    [
+    buildAdminSubmenuNavButtons('ADMIN_CONFIG_MENU', [
       [
         { text: '🔄 Reconnect WA', callbackData: 'ADMIN_WA_RECONNECT' },
         { text: '🧹 Reset Sesi WA', callbackData: 'ADMIN_WA_RESET' },
       ],
       [{ text: '🔑 Minta Pairing Code', callbackData: 'ADMIN_WA_PAIRING' }],
-      [{ text: '🔙 Menu Konfigurasi', callbackData: 'ADMIN_CONFIG_MENU' }],
-    ]
+    ])
   );
 }
+
+// ============================================================================
+// INPUT APPLY HANDLERS
+// ============================================================================
 
 async function applyGlobalDescriptionInput(
   transport: TelegramReplyTransport,
@@ -709,7 +1556,7 @@ async function applyGlobalDescriptionInput(
         (isClear
           ? 'Deskripsi global akan dikosongkan (mode demo tidak mengubah database).'
           : `Deskripsi global akan diatur menjadi: "${clean}" (mode demo tidak mengubah database).`),
-      TG_ADMIN_CONFIG_BUTTONS
+      buildAdminSubmenuNavButtons('ADMIN_CONFIG_MENU')
     );
     return;
   }
@@ -719,12 +1566,12 @@ async function applyGlobalDescriptionInput(
       saved
         ? `✅ Deskripsi konfirmasi global berhasil disimpan:\n"${saved}"`
         : '✅ Deskripsi konfirmasi global berhasil dikosongkan.',
-      TG_ADMIN_CONFIG_BUTTONS
+      buildAdminSubmenuNavButtons('ADMIN_CONFIG_MENU')
     );
   } catch (err) {
     await transport.reply(
       `❌ Gagal menyimpan deskripsi global: ${err instanceof Error ? err.message : 'kesalahan tidak diketahui'}`,
-      TG_ADMIN_CONFIG_BUTTONS
+      buildAdminSubmenuNavButtons('ADMIN_CONFIG_MENU')
     );
   }
 }
@@ -756,14 +1603,17 @@ async function applyProductDescriptionInput(
   if (!sku || !desc) {
     await transport.reply(
       '⚠️ Format salah. Gunakan: `<SKU> | <deskripsi baru>` (contoh: `TSEL10 | Proses 1-5 menit`) atau `<SKU> | -` untuk menghapus.',
-      TG_ADMIN_CONFIG_BUTTONS
+      buildAdminSubmenuNavButtons('ADMIN_CONFIG_MENU')
     );
     return;
   }
 
   const product = getProductBySkuOrId(sku);
   if (!product) {
-    await transport.reply(`❌ Produk dengan SKU "${sku}" tidak ditemukan.`, TG_ADMIN_CONFIG_BUTTONS);
+    await transport.reply(
+      `❌ Produk dengan SKU "${sku}" tidak ditemukan.`,
+      buildAdminSubmenuNavButtons('ADMIN_CONFIG_MENU')
+    );
     return;
   }
 
@@ -774,7 +1624,7 @@ async function applyProductDescriptionInput(
         (isClear
           ? `Deskripsi produk *${product.name}* akan dihapus (mode demo tidak mengubah database).`
           : `Deskripsi produk *${product.name}* akan diatur menjadi: "${desc}" (mode demo tidak mengubah database).`),
-      TG_ADMIN_CONFIG_BUTTONS
+      buildAdminSubmenuNavButtons('ADMIN_CONFIG_MENU')
     );
     return;
   }
@@ -785,12 +1635,12 @@ async function applyProductDescriptionInput(
       updated.description
         ? `✅ Deskripsi produk *${updated.name}* (${updated.sku}) disimpan:\n"${updated.description}"`
         : `✅ Deskripsi produk *${updated.name}* (${updated.sku}) berhasil dihapus.`,
-      TG_ADMIN_CONFIG_BUTTONS
+      buildAdminSubmenuNavButtons('ADMIN_CONFIG_MENU')
     );
   } catch (err) {
     await transport.reply(
       `❌ Gagal mengubah deskripsi produk: ${err instanceof Error ? err.message : 'kesalahan tidak diketahui'}`,
-      TG_ADMIN_CONFIG_BUTTONS
+      buildAdminSubmenuNavButtons('ADMIN_CONFIG_MENU')
     );
   }
 }
@@ -814,12 +1664,12 @@ async function applyMarginInput(
   if (!Number.isFinite(val) || val < 0) {
     await transport.reply(
       `⚠️ Nilai margin tidak valid. Contoh: ${marginType === 'FIXED' ? '1500' : '5 atau 5 3000'}`,
-      TG_ADMIN_CONFIG_BUTTONS
+      buildAdminSubmenuNavButtons('ADMIN_CONFIG_MENU')
     );
     return;
   }
   if (maxVal !== null && (!Number.isFinite(maxVal) || maxVal < 0)) {
-    await transport.reply('⚠️ Nilai maksimal margin (Rp) tidak valid.', TG_ADMIN_CONFIG_BUTTONS);
+    await transport.reply('⚠️ Nilai maksimal margin (Rp) tidak valid.', buildAdminSubmenuNavButtons('ADMIN_CONFIG_MENU'));
     return;
   }
   const appliedMax = marginType === 'PERCENT' ? maxVal : null;
@@ -830,7 +1680,7 @@ async function applyMarginInput(
         : `Rp${Math.round(val).toLocaleString('id-ID')}`;
     await transport.reply(
       `💹 *[Mode Demo] Set Margin Global*\nMargin global akan diubah ke *${label}* (mode demo tidak mengubah database).`,
-      TG_ADMIN_CONFIG_BUTTONS
+      buildAdminSubmenuNavButtons('ADMIN_CONFIG_MENU')
     );
     return;
   }
@@ -841,12 +1691,12 @@ async function applyMarginInput(
       `✅ *Margin Global Berhasil Diperbarui!*\n\n` +
         `• Margin Baru: *${formatCurrentMarginLabel()}*\n` +
         `• Produk Dihitung Ulang: *${res.updatedProducts}* produk`,
-      TG_ADMIN_CONFIG_BUTTONS
+      buildAdminSubmenuNavButtons('ADMIN_CONFIG_MENU')
     );
   } catch (err) {
     await transport.reply(
       `❌ Gagal menyimpan margin: ${err instanceof Error ? err.message : 'kesalahan tidak diketahui'}`,
-      TG_ADMIN_CONFIG_BUTTONS
+      buildAdminSubmenuNavButtons('ADMIN_CONFIG_MENU')
     );
   }
 }
@@ -861,7 +1711,7 @@ async function applyBalanceInput(
   const canBalance =
     checkAdminPermission(admin, 'refunds:adjust') || checkAdminPermission(admin, 'refunds:request');
   if (!canBalance) {
-    await transport.reply('Maaf, izin refunds:request / refunds:adjust diperlukan.', TG_ADMIN_CONFIG_BUTTONS);
+    await transport.reply('Maaf, izin refunds:request / refunds:adjust diperlukan.', TG_ADMIN_MANAGEMENT_BUTTONS);
     return;
   }
   clearTelegramAdminSession(userId, dryRun);
@@ -869,7 +1719,7 @@ async function applyBalanceInput(
   if (tokens.length < 3) {
     await transport.reply(
       '⚠️ Format salah. Gunakan: `<NO_WA/TG_ID/USERNAME> <+NOMINAL|-NOMINAL> <alasan min 5 huruf>`',
-      TG_ADMIN_CONFIG_BUTTONS
+      buildAdminSubmenuNavButtons('ADMIN_MGT_MENU')
     );
     return;
   }
@@ -879,11 +1729,17 @@ async function applyBalanceInput(
   const reason = reasonParts.join(' ').trim();
 
   if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
-    await transport.reply('⚠️ Nominal harus angka positif (diawali + atau -, misal +25000 / -10000).', TG_ADMIN_CONFIG_BUTTONS);
+    await transport.reply(
+      '⚠️ Nominal harus angka positif (diawali + atau -, misal +25000 / -10000).',
+      buildAdminSubmenuNavButtons('ADMIN_MGT_MENU')
+    );
     return;
   }
   if (reason.length < 5) {
-    await transport.reply('⚠️ Alasan penyesuaian wajib diisi minimal 5 karakter.', TG_ADMIN_CONFIG_BUTTONS);
+    await transport.reply(
+      '⚠️ Alasan penyesuaian wajib diisi minimal 5 karakter.',
+      buildAdminSubmenuNavButtons('ADMIN_MGT_MENU')
+    );
     return;
   }
 
@@ -891,7 +1747,7 @@ async function applyBalanceInput(
   if (!found) {
     await transport.reply(
       `❌ User "${identifier}" tidak ditemukan. Masukkan Nomor WA (628...) atau ID Telegram user.`,
-      TG_ADMIN_CONFIG_BUTTONS
+      buildAdminSubmenuNavButtons('ADMIN_MGT_MENU')
     );
     return;
   }
@@ -904,7 +1760,7 @@ async function applyBalanceInput(
   if (nextBal < 0) {
     await transport.reply(
       `⚠️ Penyesuaian ditolak: saldo user ${displayId} saat ini Rp${currentBal.toLocaleString('id-ID')} dan tidak boleh menjadi negatif.`,
-      TG_ADMIN_CONFIG_BUTTONS
+      buildAdminSubmenuNavButtons('ADMIN_MGT_MENU')
     );
     return;
   }
@@ -917,7 +1773,7 @@ async function applyBalanceInput(
         `• Estimasi Saldo: Rp${currentBal.toLocaleString('id-ID')} -> Rp${nextBal.toLocaleString('id-ID')}\n` +
         `• Alasan: ${reason}\n` +
         `• Status Demo: ${admin.role === 'OWNER' ? 'Auto-ACC Owner Telegram' : 'Menunggu ACC Owner via Telegram'}\n\n_[Mode Demo: tidak menulis ke refund_ledger]_`,
-      TG_ADMIN_CONFIG_BUTTONS
+      buildAdminSubmenuNavButtons('ADMIN_MGT_MENU')
     );
     return;
   }
@@ -947,7 +1803,7 @@ async function applyBalanceInput(
           `• Saldo Sebelumnya: Rp${(res.balanceBefore ?? 0).toLocaleString('id-ID')}\n` +
           `• Saldo Terbaru: *Rp${(res.balanceAfter ?? 0).toLocaleString('id-ID')}*\n` +
           `• Alasan: ${reason}`,
-        TG_ADMIN_CONFIG_BUTTONS
+        buildAdminSubmenuNavButtons('ADMIN_MGT_MENU')
       );
       return;
     }
@@ -959,12 +1815,12 @@ async function applyBalanceInput(
         `• Nominal: ${isDebit ? `-Rp${amount.toLocaleString('id-ID')}` : `+Rp${amount.toLocaleString('id-ID')}`}\n` +
         `• Alasan: ${reason}\n\n` +
         `Menunggu persetujuan (ACC) Owner melalui akun Telegram Owner.`,
-      TG_ADMIN_CONFIG_BUTTONS
+      buildAdminSubmenuNavButtons('ADMIN_MGT_MENU')
     );
   } catch (err) {
     await transport.reply(
       `❌ Gagal memproses penyesuaian saldo user: ${err instanceof Error ? err.message : 'kesalahan tidak diketahui'}`,
-      TG_ADMIN_CONFIG_BUTTONS
+      buildAdminSubmenuNavButtons('ADMIN_MGT_MENU')
     );
   }
 }
@@ -977,7 +1833,7 @@ async function applyVoucherInput(
   dryRun: boolean
 ): Promise<void> {
   if (!checkAdminPermission(admin, 'coupons:write')) {
-    await transport.reply('Maaf, izin coupons:write diperlukan.', TG_ADMIN_CONFIG_BUTTONS);
+    await transport.reply('Maaf, izin coupons:write diperlukan.', TG_ADMIN_MANAGEMENT_BUTTONS);
     return;
   }
   clearTelegramAdminSession(userId, dryRun);
@@ -985,7 +1841,7 @@ async function applyVoucherInput(
   if (tokens.length < 4) {
     await transport.reply(
       '⚠️ Format salah. Gunakan: `<KODE> <FIXED|PERCENT> <NILAI> <HARI_AKTIF> [MIN_BELANJA] [MAKS_DISKON] [NAMA_VOUCHER]`',
-      TG_ADMIN_CONFIG_BUTTONS
+      buildAdminSubmenuNavButtons('ADMIN_MGT_VOUCHERS')
     );
     return;
   }
@@ -993,7 +1849,7 @@ async function applyVoucherInput(
   const code = tokens[0].toUpperCase();
   const typeRaw = tokens[1].toUpperCase();
   if (typeRaw !== 'FIXED' && typeRaw !== 'PERCENT') {
-    await transport.reply('⚠️ Jenis diskon wajib FIXED atau PERCENT.', TG_ADMIN_CONFIG_BUTTONS);
+    await transport.reply('⚠️ Jenis diskon wajib FIXED atau PERCENT.', buildAdminSubmenuNavButtons('ADMIN_MGT_VOUCHERS'));
     return;
   }
   const discountType = typeRaw;
@@ -1004,11 +1860,11 @@ async function applyVoucherInput(
   const name = tokens.slice(6).join(' ').trim() || `Promo ${code}`;
 
   if (!Number.isFinite(discountValue) || discountValue <= 0) {
-    await transport.reply('⚠️ Nilai diskon harus angka lebih dari 0.', TG_ADMIN_CONFIG_BUTTONS);
+    await transport.reply('⚠️ Nilai diskon harus angka lebih dari 0.', buildAdminSubmenuNavButtons('ADMIN_MGT_VOUCHERS'));
     return;
   }
   if (!Number.isFinite(activeDays) || activeDays < 1 || activeDays > 3650) {
-    await transport.reply('⚠️ Durasi hari aktif wajib antara 1 hingga 3650 hari.', TG_ADMIN_CONFIG_BUTTONS);
+    await transport.reply('⚠️ Durasi hari aktif wajib antara 1 hingga 3650 hari.', buildAdminSubmenuNavButtons('ADMIN_MGT_VOUCHERS'));
     return;
   }
 
@@ -1023,7 +1879,7 @@ async function applyVoucherInput(
         `• Nama: ${name}\n` +
         `• Diskon: ${discountType === 'PERCENT' ? `${discountValue}%` : `Rp${discountValue.toLocaleString('id-ID')}`}\n` +
         `• Masa Berlaku: ${Math.round(activeDays)} hari\n\n_[Mode Demo: tidak disimpan ke database]_`,
-      TG_ADMIN_CONFIG_BUTTONS
+      buildAdminSubmenuNavButtons('ADMIN_MGT_VOUCHERS')
     );
     return;
   }
@@ -1055,7 +1911,7 @@ async function applyVoucherInput(
           `• Potongan: ${created.discount_type === 'PERCENT' ? `${created.discount_value}%${created.max_discount ? ` (maks. Rp${created.max_discount.toLocaleString('id-ID')})` : ''}` : `Rp${created.discount_value.toLocaleString('id-ID')}`}\n` +
           `• Min. Belanja: Rp${created.min_purchase.toLocaleString('id-ID')}\n` +
           `• Aktif selama: ${Math.round(activeDays)} hari (${config.timezone})`,
-        TG_ADMIN_CONFIG_BUTTONS
+        buildAdminSubmenuNavButtons('ADMIN_MGT_VOUCHERS')
       );
     } else {
       await transport.reply(
@@ -1063,13 +1919,13 @@ async function applyVoucherInput(
           `• ID Request: *${outcome.requestId}*\n` +
           `• Kode: *${outcome.couponCode}*\n` +
           `Menunggu persetujuan (ACC) Owner melalui akun Telegram Owner.`,
-        TG_ADMIN_CONFIG_BUTTONS
+        buildAdminSubmenuNavButtons('ADMIN_MGT_VOUCHERS')
       );
     }
   } catch (err) {
     await transport.reply(
       `❌ Gagal membuat voucher: ${err instanceof Error ? err.message : 'kesalahan tidak diketahui'}`,
-      TG_ADMIN_CONFIG_BUTTONS
+      buildAdminSubmenuNavButtons('ADMIN_MGT_VOUCHERS')
     );
   }
 }
@@ -1088,13 +1944,16 @@ async function applyWaPairingInput(
   clearTelegramAdminSession(userId, dryRun);
   const digits = rawPhone.replace(/\D/g, '');
   if (digits.length < 10 || digits.length > 16) {
-    await transport.reply('⚠️ Nomor WhatsApp tidak valid. Gunakan format internasional, contoh: 6281234567890.', TG_ADMIN_CONFIG_BUTTONS);
+    await transport.reply(
+      '⚠️ Nomor WhatsApp tidak valid. Gunakan format internasional, contoh: 6281234567890.',
+      buildAdminSubmenuNavButtons('ADMIN_CFG_WABOT')
+    );
     return;
   }
   if (dryRun) {
     await transport.reply(
       `🔑 *[Mode Demo] Pairing Code WhatsApp*\nTarget: ${digits}\nKode Demo: *DEMO-PAIR*\n\n_[Mode Demo: tidak memanggil koneksi WhatsApp live]_`,
-      TG_ADMIN_CONFIG_BUTTONS
+      buildAdminSubmenuNavButtons('ADMIN_CFG_WABOT')
     );
     return;
   }
@@ -1112,15 +1971,19 @@ async function applyWaPairingInput(
         `Nomor: ${digits}\n` +
         `Kode Pairing: *${code}*\n\n` +
         `Masukkan kode di WhatsApp → Perangkat Tertaut → Tautkan dengan Nomor Telepon.`,
-      TG_ADMIN_CONFIG_BUTTONS
+      buildAdminSubmenuNavButtons('ADMIN_CFG_WABOT')
     );
   } catch (err) {
     await transport.reply(
       `❌ Gagal meminta Pairing Code WhatsApp: ${err instanceof Error ? err.message : 'pastikan bot WA dalam kondisi waiting/connecting'}`,
-      TG_ADMIN_CONFIG_BUTTONS
+      buildAdminSubmenuNavButtons('ADMIN_CFG_WABOT')
     );
   }
 }
+
+// ============================================================================
+// CALLBACK ROUTER
+// ============================================================================
 
 export async function handleTelegramAdminConfigCallback(params: {
   data: string;
@@ -1131,10 +1994,229 @@ export async function handleTelegramAdminConfigCallback(params: {
 }): Promise<boolean> {
   const { data, transport, admin, userId, dryRun } = params;
 
+  // Main Panel & Category Submenus
   if (data === 'ADMIN_PANEL') {
     await sendTelegramAdminPanel(transport, admin, userId, dryRun);
     return true;
   }
+  if (data === 'ADMIN_MON_MENU') {
+    await sendTelegramAdminMonitoringMenu(transport, admin, userId, dryRun);
+    return true;
+  }
+  if (data === 'ADMIN_MGT_MENU') {
+    await sendTelegramAdminManagementMenu(transport, admin, userId, dryRun);
+    return true;
+  }
+  if (data === 'ADMIN_CONFIG_MENU') {
+    await sendTelegramAdminConfigMenu(transport, admin, userId, dryRun);
+    return true;
+  }
+  if (data === 'ADMIN_NAV_MENU') {
+    await sendTelegramAdminNavigationMenu(transport, admin, userId, dryRun);
+    return true;
+  }
+  if (data === 'ADMIN_NAV_PREV') {
+    const prev = getPreviousAdminMenuCallback(userId, dryRun);
+    if (prev === 'ADMIN_MON_MENU') {
+      await sendTelegramAdminMonitoringMenu(transport, admin, userId, dryRun);
+    } else if (prev === 'ADMIN_MGT_MENU') {
+      await sendTelegramAdminManagementMenu(transport, admin, userId, dryRun);
+    } else if (prev === 'ADMIN_CONFIG_MENU') {
+      await sendTelegramAdminConfigMenu(transport, admin, userId, dryRun);
+    } else if (prev === 'ADMIN_SUP_MENU') {
+      await sendTelegramAdminSupplierMenu(transport, admin, userId, dryRun);
+    } else {
+      await sendTelegramAdminPanel(transport, admin, userId, dryRun);
+    }
+    return true;
+  }
+  if (data === 'ADMIN_SUP_MENU') {
+    await sendTelegramAdminSupplierMenu(transport, admin, userId, dryRun);
+    return true;
+  }
+
+  // Monitoring Actions
+  if (data.startsWith('ADMIN_TX_')) {
+    const page = Number(data.replace('ADMIN_TX_', '')) || 1;
+    await sendMonitoringTransactionsPage(transport, admin, userId, page, dryRun);
+    return true;
+  }
+  if (data === 'ADMIN_TODAY') {
+    await sendMonitoringTodayReport(transport, admin, userId, dryRun);
+    return true;
+  }
+  if (data === 'ADMIN_MON_STATS') {
+    await sendMonitoringStatistics(transport, admin, userId, dryRun);
+    return true;
+  }
+  if (data === 'ADMIN_STATUS') {
+    await sendMonitoringServiceStatus(transport, admin, userId, dryRun);
+    return true;
+  }
+  if (data === 'ADMIN_MON_SEARCH') {
+    await promptTransactionSearch(transport, admin, userId, dryRun);
+    return true;
+  }
+
+  // Manajemen Actions
+  if (data === 'ADMIN_MGT_USERS') {
+    await sendUserManagementMenu(transport, admin, userId, dryRun);
+    return true;
+  }
+  if (data === 'ADMIN_MGT_USER_SEARCH') {
+    await promptUserSearch(transport, admin, userId, dryRun);
+    return true;
+  }
+  if (data === 'ADMIN_CFG_BALANCE') {
+    await sendBalancePrompt(transport, admin, userId, dryRun);
+    return true;
+  }
+  if (data === 'ADMIN_MGT_PRODUCTS') {
+    await sendProductManagementMenu(transport, admin, userId, dryRun);
+    return true;
+  }
+  if (data === 'ADMIN_MGT_PROD_CHECK') {
+    await promptProductLookup(transport, admin, userId, dryRun);
+    return true;
+  }
+  if (data === 'ADMIN_MGT_VOUCHERS') {
+    await sendVoucherManagementMenu(transport, admin, userId, dryRun);
+    return true;
+  }
+  if (data === 'ADMIN_CFG_VOUCHER') {
+    await sendVoucherPrompt(transport, admin, userId, dryRun);
+    return true;
+  }
+
+  // Konfigurasi Actions
+  if (data === 'ADMIN_CFG_DESC') {
+    await sendDescriptionMenu(transport, admin, userId, dryRun);
+    return true;
+  }
+  if (data === 'ADMIN_CFG_DESC_GLOBAL') {
+    if (!checkAdminPermission(admin, 'settings:write')) {
+      await transport.reply('Maaf, izin settings:write diperlukan.', TG_ADMIN_CONFIG_BUTTONS);
+      return true;
+    }
+    setTelegramAdminSession(userId, { mode: 'AWAITING_GLOBAL_DESC', updatedAt: Date.now() }, dryRun);
+    await transport.reply(
+      `🌐 *Ubah Deskripsi Global Konfirmasi*\n\n` +
+        `Kirimkan teks keterangan yang ingin ditampilkan pada menu *Konfirmasi Pesanan* semua produk.\n` +
+        `Atau kirim *-* untuk mengosongkan.`,
+      buildCancelPromptButtons('ADMIN_CFG_DESC')
+    );
+    return true;
+  }
+  if (data === 'ADMIN_CFG_DESC_CLEAR') {
+    await applyGlobalDescriptionInput(transport, admin, '-', userId, dryRun);
+    return true;
+  }
+  if (data === 'ADMIN_CFG_DESC_PRODUCT') {
+    if (!checkAdminPermission(admin, 'products:write')) {
+      await transport.reply('Maaf, izin products:write diperlukan.', TG_ADMIN_CONFIG_BUTTONS);
+      return true;
+    }
+    setTelegramAdminSession(userId, { mode: 'AWAITING_PRODUCT_DESC', updatedAt: Date.now() }, dryRun);
+    await transport.reply(
+      `📦 *Ubah Deskripsi Produk per SKU*\n\n` +
+        `Kirimkan dengan format:\n` +
+        `<SKU> | <deskripsi baru>\n\n` +
+        `Contoh:\n` +
+        `• TSEL10 | Proses otomatis 1-3 menit\n` +
+        `• TSEL10 | -  (untuk menghapus deskripsi produk ini)`,
+      buildCancelPromptButtons('ADMIN_CFG_DESC')
+    );
+    return true;
+  }
+  if (data === 'ADMIN_CFG_SYNC') {
+    await executeRefreshPrices(transport, admin, dryRun);
+    return true;
+  }
+  if (data === 'ADMIN_CFG_MARGIN') {
+    await sendMarginMenu(transport, admin, userId, dryRun);
+    return true;
+  }
+  if (data === 'ADMIN_CFG_MARGIN_FIXED' || data === 'ADMIN_CFG_MARGIN_PERCENT') {
+    if (!checkAdminPermission(admin, 'margins:write')) {
+      await transport.reply('Maaf, izin margins:write diperlukan.', TG_ADMIN_CONFIG_BUTTONS);
+      return true;
+    }
+    const marginType = data === 'ADMIN_CFG_MARGIN_PERCENT' ? 'PERCENT' : 'FIXED';
+    setTelegramAdminSession(userId, { mode: 'AWAITING_MARGIN_INPUT', marginType, updatedAt: Date.now() }, dryRun);
+    await transport.reply(
+      marginType === 'PERCENT'
+        ? `📈 *Input Margin Persentase (%)*\n\nKirimkan angka persentase (dan opsional batas maksimal Rp dipisah spasi).\nContoh: *5* atau *5 3000*`
+        : `💵 *Input Margin Nominal Tetap (Rp)*\n\nKirimkan angka nominal rupiah.\nContoh: *1500*`,
+      buildCancelPromptButtons('ADMIN_CFG_MARGIN')
+    );
+    return true;
+  }
+  if (data === 'ADMIN_CFG_MAINTENANCE') {
+    await sendMaintenanceMenu(transport, admin, userId, dryRun);
+    return true;
+  }
+  if (data === 'ADMIN_CFG_MAINT_ON') {
+    await executeMaintenanceToggle(transport, admin, true, dryRun);
+    return true;
+  }
+  if (data === 'ADMIN_CFG_MAINT_OFF') {
+    await executeMaintenanceToggle(transport, admin, false, dryRun);
+    return true;
+  }
+  if (data === 'ADMIN_CFG_WABOT') {
+    await sendWaBotMenu(transport, admin, userId, dryRun);
+    return true;
+  }
+  if (data === 'ADMIN_WA_RECONNECT' || data === 'ADMIN_WA_RESET') {
+    if (!checkAdminPermission(admin, 'bots:manage')) {
+      await transport.reply('Maaf, izin bots:manage diperlukan.', TG_ADMIN_CONFIG_BUTTONS);
+      return true;
+    }
+    const resetSession = data === 'ADMIN_WA_RESET';
+    if (dryRun) {
+      await transport.reply(
+        `🤖 *[Mode Demo] ${resetSession ? 'Reset Sesi & Reconnect' : 'Reconnect'} Bot WhatsApp*\n` +
+          `Simulasi berhasil (mode demo tidak memutus sesi WhatsApp live).`,
+        buildAdminSubmenuNavButtons('ADMIN_CFG_WABOT')
+      );
+      return true;
+    }
+    try {
+      await whatsappService.reconnect(resetSession);
+      recordAuditLog({
+        actorId: adminActor(admin).id,
+        actorRole: admin.role,
+        action: resetSession ? 'TG_ADMIN_WA_RESET_SESSION' : 'TG_ADMIN_WA_RECONNECT',
+        targetType: 'BOT_WHATSAPP',
+        details: { resetSession },
+      });
+      const st = whatsappService.getStatus();
+      await transport.reply(
+        `✅ ${resetSession ? 'Sesi WhatsApp direset & ' : ''}Bot WhatsApp mulai menyambung ulang.\nStatus saat ini: *${st.state}*`,
+        buildAdminSubmenuNavButtons('ADMIN_CFG_WABOT')
+      );
+    } catch (err) {
+      await transport.reply(
+        `❌ Gagal reconnect Bot WhatsApp: ${err instanceof Error ? err.message : 'kesalahan tidak diketahui'}`,
+        buildAdminSubmenuNavButtons('ADMIN_CFG_WABOT')
+      );
+    }
+    return true;
+  }
+  if (data === 'ADMIN_WA_PAIRING') {
+    if (!checkAdminPermission(admin, 'bots:pairing')) {
+      await transport.reply('Maaf, izin bots:pairing diperlukan.', TG_ADMIN_CONFIG_BUTTONS);
+      return true;
+    }
+    setTelegramAdminSession(userId, { mode: 'AWAITING_WA_PAIRING_PHONE', updatedAt: Date.now() }, dryRun);
+    await transport.reply(
+      `🔑 *Minta Pairing Code WhatsApp*\n\nKirim nomor WhatsApp bot (awalan 62, contoh: *6281234567890*):`,
+      buildCancelPromptButtons('ADMIN_CFG_WABOT')
+    );
+    return true;
+  }
+
+  // Supplier (Digiflazz) Actions
   if (data === 'ADMIN_DIGI_TOPUP_MENU') {
     await sendDigiflazzTopUpMenu(transport, admin, userId, dryRun);
     return true;
@@ -1160,135 +2242,13 @@ export async function handleTelegramAdminConfigCallback(params: {
     await sendDigiflazzBalancePanel(transport, admin, dryRun);
     return true;
   }
-  if (data === 'ADMIN_CONFIG_MENU') {
-    await sendTelegramAdminConfigMenu(transport, admin, userId, dryRun);
-    return true;
-  }
-  if (data === 'ADMIN_CFG_DESC') {
-    await sendDescriptionMenu(transport, admin, userId, dryRun);
-    return true;
-  }
-  if (data === 'ADMIN_CFG_DESC_GLOBAL') {
-    if (!checkAdminPermission(admin, 'settings:write')) {
-      await transport.reply('Maaf, izin settings:write diperlukan.', TG_ADMIN_CONFIG_BUTTONS);
-      return true;
-    }
-    setTelegramAdminSession(userId, { mode: 'AWAITING_GLOBAL_DESC', updatedAt: Date.now() }, dryRun);
-    await transport.reply(
-      `🌐 *Ubah Deskripsi Global Konfirmasi*\n\n` +
-        `Kirimkan teks keterangan yang ingin ditampilkan pada menu *Konfirmasi Pesanan* semua produk.\n` +
-        `Atau kirim *-* untuk mengosongkan.`,
-      CANCEL_TO_CONFIG_BUTTONS
-    );
-    return true;
-  }
-  if (data === 'ADMIN_CFG_DESC_CLEAR') {
-    await applyGlobalDescriptionInput(transport, admin, '-', userId, dryRun);
-    return true;
-  }
-  if (data === 'ADMIN_CFG_DESC_PRODUCT') {
-    if (!checkAdminPermission(admin, 'products:write')) {
-      await transport.reply('Maaf, izin products:write diperlukan.', TG_ADMIN_CONFIG_BUTTONS);
-      return true;
-    }
-    setTelegramAdminSession(userId, { mode: 'AWAITING_PRODUCT_DESC', updatedAt: Date.now() }, dryRun);
-    await transport.reply(
-      `📦 *Ubah Deskripsi Produk per SKU*\n\n` +
-        `Kirimkan dengan format:\n` +
-        `<SKU> | <deskripsi baru>\n\n` +
-        `Contoh:\n` +
-        `• TSEL10 | Proses otomatis 1-3 menit\n` +
-        `• TSEL10 | -  (untuk menghapus deskripsi produk ini)`,
-      CANCEL_TO_CONFIG_BUTTONS
-    );
-    return true;
-  }
-  if (data === 'ADMIN_CFG_SYNC') {
-    await executeRefreshPrices(transport, admin, dryRun);
-    return true;
-  }
-  if (data === 'ADMIN_CFG_MARGIN') {
-    await sendMarginMenu(transport, admin, userId, dryRun);
-    return true;
-  }
-  if (data === 'ADMIN_CFG_MARGIN_FIXED' || data === 'ADMIN_CFG_MARGIN_PERCENT') {
-    if (!checkAdminPermission(admin, 'margins:write')) {
-      await transport.reply('Maaf, izin margins:write diperlukan.', TG_ADMIN_CONFIG_BUTTONS);
-      return true;
-    }
-    const marginType = data === 'ADMIN_CFG_MARGIN_PERCENT' ? 'PERCENT' : 'FIXED';
-    setTelegramAdminSession(userId, { mode: 'AWAITING_MARGIN_INPUT', marginType, updatedAt: Date.now() }, dryRun);
-    await transport.reply(
-      marginType === 'PERCENT'
-        ? `📈 *Input Margin Persentase (%)*\n\nKirimkan angka persentase (dan opsional batas maksimal Rp dipisah spasi).\nContoh: *5* atau *5 3000*`
-        : `💵 *Input Margin Nominal Tetap (Rp)*\n\nKirimkan angka nominal rupiah.\nContoh: *1500*`,
-      CANCEL_TO_CONFIG_BUTTONS
-    );
-    return true;
-  }
-  if (data === 'ADMIN_CFG_BALANCE') {
-    await sendBalancePrompt(transport, admin, userId, dryRun);
-    return true;
-  }
-  if (data === 'ADMIN_CFG_VOUCHER') {
-    await sendVoucherPrompt(transport, admin, userId, dryRun);
-    return true;
-  }
-  if (data === 'ADMIN_CFG_WABOT') {
-    await sendWaBotMenu(transport, admin, userId, dryRun);
-    return true;
-  }
-  if (data === 'ADMIN_WA_RECONNECT' || data === 'ADMIN_WA_RESET') {
-    if (!checkAdminPermission(admin, 'bots:manage')) {
-      await transport.reply('Maaf, izin bots:manage diperlukan.', TG_ADMIN_CONFIG_BUTTONS);
-      return true;
-    }
-    const resetSession = data === 'ADMIN_WA_RESET';
-    if (dryRun) {
-      await transport.reply(
-        `🤖 *[Mode Demo] ${resetSession ? 'Reset Sesi & Reconnect' : 'Reconnect'} Bot WhatsApp*\n` +
-          `Simulasi berhasil (mode demo tidak memutus sesi WhatsApp live).`,
-        TG_ADMIN_CONFIG_BUTTONS
-      );
-      return true;
-    }
-    try {
-      await whatsappService.reconnect(resetSession);
-      recordAuditLog({
-        actorId: adminActor(admin).id,
-        actorRole: admin.role,
-        action: resetSession ? 'TG_ADMIN_WA_RESET_SESSION' : 'TG_ADMIN_WA_RECONNECT',
-        targetType: 'BOT_WHATSAPP',
-        details: { resetSession },
-      });
-      const st = whatsappService.getStatus();
-      await transport.reply(
-        `✅ ${resetSession ? 'Sesi WhatsApp direset & ' : ''}Bot WhatsApp mulai menyambung ulang.\nStatus saat ini: *${st.state}*`,
-        TG_ADMIN_CONFIG_BUTTONS
-      );
-    } catch (err) {
-      await transport.reply(
-        `❌ Gagal reconnect Bot WhatsApp: ${err instanceof Error ? err.message : 'kesalahan tidak diketahui'}`,
-        TG_ADMIN_CONFIG_BUTTONS
-      );
-    }
-    return true;
-  }
-  if (data === 'ADMIN_WA_PAIRING') {
-    if (!checkAdminPermission(admin, 'bots:pairing')) {
-      await transport.reply('Maaf, izin bots:pairing diperlukan.', TG_ADMIN_CONFIG_BUTTONS);
-      return true;
-    }
-    setTelegramAdminSession(userId, { mode: 'AWAITING_WA_PAIRING_PHONE', updatedAt: Date.now() }, dryRun);
-    await transport.reply(
-      `🔑 *Minta Pairing Code WhatsApp*\n\nKirim nomor WhatsApp bot (awalan 62, contoh: *6281234567890*):`,
-      CANCEL_TO_CONFIG_BUTTONS
-    );
-    return true;
-  }
 
   return false;
 }
+
+// ============================================================================
+// PENDING SESSION TEXT INPUT HANDLER
+// ============================================================================
 
 export async function handleTelegramAdminPendingSessionInput(params: {
   session: TelegramAdminSessionState;
@@ -1307,7 +2267,16 @@ export async function handleTelegramAdminPendingSessionInput(params: {
   const lower = text.trim().toLowerCase();
   if (lower === 'batal' || lower === 'cancel') {
     if (session.mode === 'AWAITING_DIGI_TOPUP_AMOUNT' || session.mode === 'AWAITING_DIGI_TOPUP_OWNER_DEFAULT') {
-      await sendTelegramAdminPanel(transport, admin, userId, dryRun);
+      await sendTelegramAdminSupplierMenu(transport, admin, userId, dryRun);
+    } else if (session.mode === 'AWAITING_TRX_SEARCH') {
+      await sendTelegramAdminMonitoringMenu(transport, admin, userId, dryRun);
+    } else if (
+      session.mode === 'AWAITING_BALANCE_ADJUSTMENT' ||
+      session.mode === 'AWAITING_VOUCHER_CREATE' ||
+      session.mode === 'AWAITING_USER_SEARCH' ||
+      session.mode === 'AWAITING_PRODUCT_LOOKUP'
+    ) {
+      await sendTelegramAdminManagementMenu(transport, admin, userId, dryRun);
     } else {
       await sendTelegramAdminConfigMenu(transport, admin, userId, dryRun);
     }
@@ -1338,14 +2307,16 @@ export async function handleTelegramAdminPendingSessionInput(params: {
   if (session.mode === 'AWAITING_DIGI_TOPUP_OWNER_DEFAULT') {
     if (!checkAdminPermission(admin, 'digiflazz:deposit')) {
       clearTelegramAdminSession(userId, dryRun);
-      await transport.reply('Maaf, izin digiflazz:deposit diperlukan.', TG_ADMIN_MENU_BUTTONS);
+      await transport.reply('Maaf, izin digiflazz:deposit diperlukan.', TG_ADMIN_SUPPLIER_BUTTONS);
       return true;
     }
     clearTelegramAdminSession(userId, dryRun);
     if (dryRun) {
       await transport.reply(
         `✅ *[Mode Demo]* Nama pengirim default akan disimpan sebagai: *${text.trim()}*`,
-        [[{ text: '🔙 Kembali ke Top Up Digiflazz', callbackData: 'ADMIN_DIGI_TOPUP_MENU' }]]
+        buildAdminSubmenuNavButtons('ADMIN_SUP_MENU', [
+          [{ text: '➕ Top Up Digiflazz', callbackData: 'ADMIN_DIGI_TOPUP_MENU' }],
+        ])
       );
       return true;
     }
@@ -1353,12 +2324,16 @@ export async function handleTelegramAdminPendingSessionInput(params: {
       const saved = saveDepositOwnerName(text);
       await transport.reply(
         `✅ Nama pengirim default berhasil disimpan: *${saved}*`,
-        [[{ text: '➕ Lanjut Top Up Digiflazz', callbackData: 'ADMIN_DIGI_TOPUP_MENU' }]]
+        buildAdminSubmenuNavButtons('ADMIN_SUP_MENU', [
+          [{ text: '➕ Lanjut Top Up Digiflazz', callbackData: 'ADMIN_DIGI_TOPUP_MENU' }],
+        ])
       );
     } catch (err) {
       await transport.reply(
         `⚠️ ${err instanceof Error ? err.message : 'Gagal menyimpan nama pengirim default.'}`,
-        [[{ text: '🔙 Kembali ke Top Up Digiflazz', callbackData: 'ADMIN_DIGI_TOPUP_MENU' }]]
+        buildAdminSubmenuNavButtons('ADMIN_SUP_MENU', [
+          [{ text: '🔄 Ulangi', callbackData: 'ADMIN_DIGI_SET_OWNER' }],
+        ])
       );
     }
     return true;
@@ -1371,8 +2346,24 @@ export async function handleTelegramAdminPendingSessionInput(params: {
     await applyWaPairingInput(transport, admin, text, userId, dryRun);
     return true;
   }
+  if (session.mode === 'AWAITING_TRX_SEARCH') {
+    await applyTransactionSearchInput(transport, admin, text, userId, dryRun);
+    return true;
+  }
+  if (session.mode === 'AWAITING_USER_SEARCH') {
+    await applyUserSearchInput(transport, admin, text, userId, dryRun);
+    return true;
+  }
+  if (session.mode === 'AWAITING_PRODUCT_LOOKUP') {
+    await applyProductLookupInput(transport, admin, text, userId, dryRun);
+    return true;
+  }
   return false;
 }
+
+// ============================================================================
+// SLASH COMMAND HANDLERS (ALL EXISTING COMMANDS PRESERVED)
+// ============================================================================
 
 export async function handleTelegramAdminConfigSlashCommand(params: {
   cmd: string;

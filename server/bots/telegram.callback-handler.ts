@@ -23,19 +23,13 @@ import { decideCouponRequest } from '../services/coupon.service';
 import {
   resolveAdminByPlatform,
   checkAdminPermission,
-  getAdminBotTransactionReport,
   type ResolvedAdmin,
 } from '../services/admin.service';
-import { isMaintenanceMode } from '../services/settings.service';
-import { centralScheduler } from '../workers/scheduler';
 import { reconcileSingleTransactionManual } from '../services/reconciliation.service';
 import { defaultPaymentGateway } from '../integrations/myzzstore.gateway';
 import { digiflazzService } from '../integrations/digiflazz.service';
 import {
   flushPendingNotificationsForTransaction,
-  formatAdminDailyTransactionReport,
-  formatAdminServiceStatusReport,
-  formatAdminTransactionSummaryReport,
   formatCustomerTransactionSuccessMessage,
   formatSerialNumberLines,
   hasSentCustomerNotification,
@@ -837,45 +831,6 @@ export async function dispatchTelegramCallback(
       dryRun,
     });
     if (handledConfig) {
-      return;
-    }
-
-    if (data.startsWith('ADMIN_TX_') && checkAdminPermission(admin, 'transactions:read')) {
-      const page = Number(data.replace('ADMIN_TX_', '')) || 1;
-      const report = getAdminBotTransactionReport({
-        actorId: admin.platformUserId,
-        actorRole: admin.role,
-        page,
-        limit: 5,
-      });
-      await transport.reply(formatAdminTransactionSummaryReport(report), TG_ADMIN_MENU_BUTTONS);
-      return;
-    }
-
-    if (data === 'ADMIN_TODAY' && checkAdminPermission(admin, 'transactions:read')) {
-      const today = new Date().toISOString().slice(0, 10);
-      const report = getAdminBotTransactionReport({
-        actorId: admin.platformUserId,
-        actorRole: admin.role,
-        date: today,
-        page: 1,
-        limit: 8,
-      });
-      await transport.reply(formatAdminDailyTransactionReport(today, report), TG_ADMIN_MENU_BUTTONS);
-      return;
-    }
-
-    if (data === 'ADMIN_STATUS' && checkAdminPermission(admin, 'bots:read')) {
-      const sched = centralScheduler.getStatus();
-      await transport.reply(
-        formatAdminServiceStatusReport({
-          maintenanceMode: isMaintenanceMode(),
-          running: sched.running,
-          lastPaymentPollAt: sched.lastPaymentPollAt,
-          lastSupplierPollAt: sched.lastSupplierPollAt,
-        }),
-        TG_ADMIN_MENU_BUTTONS
-      );
       return;
     }
 

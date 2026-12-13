@@ -2610,7 +2610,14 @@ test('Optional Payment Confirmation Description (Global & Per-SKU) via Admin API
 test('Telegram-Only Admin Config Menus (Deskripsi, Refresh Harga, Margin, Kredit Saldo, Voucher, Bot WA) & RBAC', async () => {
   const { dispatchTelegramCommand, TG_NAV_BACK_BUTTONS } = await import('../bots/telegram.command-handler');
   const { dispatchTelegramCallback } = await import('../bots/telegram.callback-handler');
-  const { TG_ADMIN_MENU_BUTTONS, TG_ADMIN_CONFIG_BUTTONS } = await import('../bots/telegram.admin-config');
+  const {
+    TG_ADMIN_MENU_BUTTONS,
+    TG_ADMIN_MONITORING_BUTTONS,
+    TG_ADMIN_MANAGEMENT_BUTTONS,
+    TG_ADMIN_CONFIG_BUTTONS,
+    TG_ADMIN_NAVIGATION_BUTTONS,
+    TG_ADMIN_SUPPLIER_BUTTONS,
+  } = await import('../bots/telegram.admin-config');
   const { createAdmin } = await import('./admin.service');
   const { resolveOrCreateCustomer, getCustomerRefundCreditTotal } = await import('./customer.service');
   const { getConfirmationDescription } = await import('./settings.service');
@@ -2620,8 +2627,16 @@ test('Telegram-Only Admin Config Menus (Deskripsi, Refresh Harga, Margin, Kredit
 
   clearWhatsappCooldown();
 
-  // Verify every button across TG Admin / Config / Nav menus starts with an emoji symbol
-  for (const btn of [...TG_ADMIN_MENU_BUTTONS.flat(), ...TG_ADMIN_CONFIG_BUTTONS.flat(), ...TG_NAV_BACK_BUTTONS.flat()]) {
+  // Verify every button across all 5 TG Admin category menus & Nav menus starts with an emoji symbol
+  for (const btn of [
+    ...TG_ADMIN_MENU_BUTTONS.flat(),
+    ...TG_ADMIN_MONITORING_BUTTONS.flat(),
+    ...TG_ADMIN_MANAGEMENT_BUTTONS.flat(),
+    ...TG_ADMIN_CONFIG_BUTTONS.flat(),
+    ...TG_ADMIN_NAVIGATION_BUTTONS.flat(),
+    ...TG_ADMIN_SUPPLIER_BUTTONS.flat(),
+    ...TG_NAV_BACK_BUTTONS.flat(),
+  ]) {
     assert.match(btn.text, /^[^\w\s]/, `Menu button "${btn.text}" should start with an emoji`);
   }
 
@@ -2652,7 +2667,7 @@ test('Telegram-Only Admin Config Menus (Deskripsi, Refresh Harga, Margin, Kredit
   );
   assert.match(unauthCbReplies[0], /akses.*ditolak/i);
 
-  // 2. Admin /admin & ADMIN_CONFIG_MENU exposes all 6 required config menus
+  // 2. Admin /admin exposes the 5 main categories cleanly, and ADMIN_CONFIG_MENU opens Konfigurasi submenu
   const adminPanelReplies: Array<{ text: string; buttons?: Array<Array<{ text: string; callbackData?: string }>> }> = [];
   await dispatchTelegramCommand(
     {
@@ -2663,7 +2678,13 @@ test('Telegram-Only Admin Config Menus (Deskripsi, Refresh Harga, Margin, Kredit
     { userId: adminTgId, username: '@owner_tg', text: '/admin' }
   );
   const panelBtnTexts = (adminPanelReplies[0].buttons || []).flat().map((b) => b.text);
-  assert.ok(panelBtnTexts.includes('⚙️ Konfigurasi Bot'));
+  assert.deepEqual(panelBtnTexts, [
+    '📊 Monitoring',
+    '👥 Manajemen',
+    '⚙️ Konfigurasi',
+    '📦 Supplier',
+    '🧭 Navigasi',
+  ]);
 
   const cfgReplies: Array<{ text: string; buttons?: Array<Array<{ text: string; callbackData?: string }>> }> = [];
   const sendCmd = async (text: string) => {
@@ -2692,12 +2713,12 @@ test('Telegram-Only Admin Config Menus (Deskripsi, Refresh Harga, Margin, Kredit
   const cfgBtnTexts = (cfgReplies.at(-1)?.buttons || []).flat().map((b) => b.text);
   assert.deepEqual(cfgBtnTexts, [
     '📝 Set Deskripsi',
-    '🔄 Refresh Harga',
     '💹 Set Margin',
-    '💳 Set Saldo User',
-    '🎟️ Buat Voucher',
-    '🤖 Set Bot WA',
+    '🔄 Refresh Harga',
+    '🤖 Set Bot WhatsApp',
+    '🛠️ Maintenance Mode',
     '🔙 Kembali ke Admin',
+    '🏠 Menu Pelanggan',
   ]);
 
   // 3. Interactive Set Deskripsi Global + Per-SKU
@@ -4794,12 +4815,18 @@ test('Admin Top Up Saldo H2H Digiflazz on Web Dashboard & Telegram Bot (Digiflaz
   assert.equal(normalizeDigiflazzDepositBank('CIMB'), null);
   assert.equal(normalizeDigiflazzDepositBank('GoPay'), null);
 
-  // Customer menu must remain free of deposit/top-up buttons; Admin menu exposes Top Up Digiflazz
+  const { TG_ADMIN_SUPPLIER_BUTTONS } = await import('../bots/telegram.admin-config');
+  // Customer menu must remain free of deposit/top-up buttons; Admin menu routes to Supplier submenu with Top Up Digiflazz
   for (const btn of TG_MAIN_MENU_BUTTONS.flat()) {
     assert.doesNotMatch(btn.text, /deposit|top\s*up/i);
   }
   assert.ok(
     TG_ADMIN_MENU_BUTTONS.flat().some(
+      (b) => b.callbackData === 'ADMIN_SUP_MENU' && b.text.includes('Supplier')
+    )
+  );
+  assert.ok(
+    TG_ADMIN_SUPPLIER_BUTTONS.flat().some(
       (b) => b.callbackData === 'ADMIN_DIGI_TOPUP_MENU' && b.text.includes('Top Up Digiflazz')
     )
   );
@@ -6150,6 +6177,159 @@ test('48. Telegram HTML formatter wraps copyable data in <code> while keeping UR
   assert.equal(sentPayloads[0].extra?.parse_mode, 'HTML');
   assert.ok(sentPayloads[0].text.includes('<code>CPN-ABCD1234</code>'));
   assert.ok(sentPayloads[0].text.includes('<code>PROMO99</code>'));
+});
+
+test('Telegram /admin 5-Category UI/UX Overhaul (Monitoring, Manajemen, Konfigurasi, Navigasi, Supplier) & Submenu Navigation', async () => {
+  const { dispatchTelegramCommand } = await import('../bots/telegram.command-handler');
+  const { dispatchTelegramCallback } = await import('../bots/telegram.callback-handler');
+  const { createAdmin } = await import('./admin.service');
+  const { isMaintenanceMode, setMaintenanceMode } = await import('./settings.service');
+
+  const ownerTgId = '99441122';
+  const opTgId = '99441123';
+  createAdmin(
+    { name: 'Admin Nav Owner', role: 'OWNER', platform: 'TELEGRAM', platformUserId: ownerTgId },
+    { id: 'testowner', role: 'OWNER' }
+  );
+  createAdmin(
+    { name: 'Admin Nav Operator', role: 'OPERATOR', platform: 'TELEGRAM', platformUserId: opTgId },
+    { id: 'testowner', role: 'OWNER' }
+  );
+
+  const replies: Array<{ text: string; buttons?: Array<Array<{ text: string; callbackData?: string }>> }> = [];
+  const cb = async (data: string, userId = ownerTgId) => {
+    await dispatchTelegramCallback(
+      {
+        async reply(text, buttons) {
+          replies.push({ text, buttons });
+        },
+        async answerCbQuery() {},
+      },
+      { data, userId, username: '@admin_nav' }
+    );
+    return replies.at(-1)!;
+  };
+  const cmd = async (text: string, userId = ownerTgId) => {
+    await dispatchTelegramCommand(
+      {
+        async reply(replyText, buttons) {
+          replies.push({ text: replyText, buttons });
+        },
+      },
+      { userId, username: '@admin_nav', text }
+    );
+    return replies.at(-1)!;
+  };
+
+  // 1. /admin shows ONLY the 5 top-level categories (no sub-feature clutter on home page)
+  const home = await cmd('/admin');
+  const homeCbs = (home.buttons || []).flat().map((b) => b.callbackData);
+  assert.deepEqual(homeCbs, [
+    'ADMIN_MON_MENU',
+    'ADMIN_MGT_MENU',
+    'ADMIN_CONFIG_MENU',
+    'ADMIN_SUP_MENU',
+    'ADMIN_NAV_MENU',
+  ]);
+  assert.ok(!homeCbs.includes('ADMIN_CFG_DESC'));
+  assert.ok(!homeCbs.includes('ADMIN_DIGI_TOPUP_MENU'));
+
+  // 2. Category 1: Monitoring -> Transaksi Terbaru, Transaksi Hari Ini, Statistik Transaksi, Status Layanan, Cari Transaksi
+  const monMenu = await cb('ADMIN_MON_MENU');
+  const monCbs = (monMenu.buttons || []).flat().map((b) => b.callbackData);
+  assert.deepEqual(monCbs, [
+    'ADMIN_TX_1',
+    'ADMIN_TODAY',
+    'ADMIN_MON_STATS',
+    'ADMIN_STATUS',
+    'ADMIN_MON_SEARCH',
+    'ADMIN_PANEL',
+    'MAIN_MENU',
+  ]);
+
+  const txPage = await cb('ADMIN_TX_1');
+  assert.match(txPage.text, /RINGKASAN TRANSAKSI/);
+  const txNavCbs = (txPage.buttons || []).flat().map((b) => b.callbackData);
+  assert.ok(txNavCbs.includes('ADMIN_MON_MENU'));
+  assert.ok(txNavCbs.includes('ADMIN_PANEL'));
+  assert.ok(txNavCbs.includes('MAIN_MENU'));
+
+  const statsRes = await cb('ADMIN_MON_STATS');
+  assert.match(statsRes.text, /Statistik Transaksi/i);
+  assert.ok((statsRes.buttons || []).flat().some((b) => b.callbackData === 'ADMIN_MON_MENU'));
+
+  const statusRes = await cb('ADMIN_STATUS');
+  assert.match(statusRes.text, /STATUS LAYANAN PPOB/);
+  assert.ok((statusRes.buttons || []).flat().some((b) => b.callbackData === 'ADMIN_MON_MENU'));
+
+  // 3. Category 2: Manajemen -> Pengguna, Saldo User, Produk, Voucher (never exposing CUS- internal code)
+  const mgtMenu = await cb('ADMIN_MGT_MENU');
+  const mgtCbs = (mgtMenu.buttons || []).flat().map((b) => b.callbackData);
+  assert.deepEqual(mgtCbs, [
+    'ADMIN_MGT_USERS',
+    'ADMIN_CFG_BALANCE',
+    'ADMIN_MGT_PRODUCTS',
+    'ADMIN_MGT_VOUCHERS',
+    'ADMIN_PANEL',
+    'MAIN_MENU',
+  ]);
+
+  const usersMenu = await cb('ADMIN_MGT_USERS');
+  assert.match(usersMenu.text, /Manajemen Pengguna/);
+  assert.doesNotMatch(usersMenu.text, /CUS-[A-Z0-9]+/);
+  assert.ok((usersMenu.buttons || []).flat().some((b) => b.callbackData === 'ADMIN_CFG_BALANCE'));
+  assert.ok((usersMenu.buttons || []).flat().some((b) => b.callbackData === 'ADMIN_MGT_MENU'));
+
+  const prodsMenu = await cb('ADMIN_MGT_PRODUCTS');
+  assert.match(prodsMenu.text, /Manajemen Produk/);
+  assert.ok((prodsMenu.buttons || []).flat().some((b) => b.callbackData === 'ADMIN_MGT_PROD_CHECK'));
+  await cb('ADMIN_MGT_PROD_CHECK');
+  const prodLookupRes = await cmd('TSEL10');
+  assert.match(prodLookupRes.text, /TSEL10/);
+
+  const vouchersMenu = await cb('ADMIN_MGT_VOUCHERS');
+  assert.match(vouchersMenu.text, /Manajemen Voucher/);
+  assert.ok((vouchersMenu.buttons || []).flat().some((b) => b.callbackData === 'ADMIN_CFG_VOUCHER'));
+
+  // 4. Category 3: Konfigurasi -> Maintenance Mode & RBAC enforcement
+  const prevMaint = isMaintenanceMode();
+  const maintMenu = await cb('ADMIN_CFG_MAINTENANCE');
+  assert.match(maintMenu.text, /Maintenance Mode/);
+
+  // OPERATOR cannot toggle maintenance
+  const opDeny = await cb('ADMIN_CFG_MAINT_ON', opTgId);
+  assert.match(opDeny.text, /maintenance:toggle/i);
+  assert.equal(isMaintenanceMode(), prevMaint);
+
+  await cb('ADMIN_CFG_MAINT_ON', ownerTgId);
+  assert.equal(isMaintenanceMode(), true);
+  await cb('ADMIN_CFG_MAINT_OFF', ownerTgId);
+  assert.equal(isMaintenanceMode(), false);
+  setMaintenanceMode(prevMaint, { id: 'testowner', role: 'OWNER' }, 'Restore');
+
+  // 5. Category 5: Supplier -> Cek Saldo, Top Up Digiflazz, Nama Pengirim, Sync
+  const supMenu = await cb('ADMIN_SUP_MENU');
+  const supCbs = (supMenu.buttons || []).flat().map((b) => b.callbackData);
+  assert.deepEqual(supCbs, [
+    'ADMIN_DIGI_BALANCE',
+    'ADMIN_DIGI_TOPUP_MENU',
+    'ADMIN_DIGI_SET_OWNER',
+    'ADMIN_CFG_SYNC',
+    'ADMIN_PANEL',
+    'MAIN_MENU',
+  ]);
+
+  // 6. Category 4: Navigasi -> Remembers previous menu (Supplier) & routes back cleanly
+  const navMenu = await cb('ADMIN_NAV_MENU');
+  const navCbs = (navMenu.buttons || []).flat().map((b) => b.callbackData);
+  assert.deepEqual(navCbs, ['ADMIN_NAV_PREV', 'ADMIN_PANEL', 'MAIN_MENU']);
+
+  const backToPrev = await cb('ADMIN_NAV_PREV');
+  assert.match(backToPrev.text, /Kategori Supplier Digiflazz/);
+
+  // 7. Existing slash commands remain intact
+  const todaySlash = await cmd('/riwayat_hari_ini');
+  assert.match(todaySlash.text, /TRANSAKSI HARI INI/);
 });
 
 test.after(() => {
