@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { config } from '../config/env';
 import { logger } from '../logging/logger';
+import { reportDigiflazzIpRejection } from '../services/outbound-ip-monitor.service';
 
 export interface DigiflazzPriceItem {
   buyer_sku_code: string;
@@ -164,6 +165,7 @@ export class DigiflazzClient implements DigiflazzPort {
       if (!res.httpOk || !res.body || !Array.isArray(res.body.data)) {
         const dataObj =
           res.body?.data && !Array.isArray(res.body.data) ? res.body.data : undefined;
+        reportDigiflazzIpRejection(dataObj?.rc, dataObj?.message || res.body?.message || res.rawText);
         const msg = formatDigiflazzErrorMessage({
           httpStatus: res.httpStatus,
           rc: dataObj?.rc,
@@ -265,6 +267,7 @@ export class DigiflazzClient implements DigiflazzPort {
       });
 
       if (!res.httpOk || mappedStatus !== 'SUCCESS') {
+        reportDigiflazzIpRejection(rc, rawMessage);
         logger.warn('Digiflazz transaction/inquiry response', {
           service: 'digiflazz',
           transactionId: params.refId,
@@ -341,6 +344,10 @@ export class DigiflazzClient implements DigiflazzPort {
       if (res.httpOk && typeof res.body?.data?.deposit === 'number') {
         return { ok: true, balance: res.body.data.deposit };
       }
+      reportDigiflazzIpRejection(
+        res.body?.data?.rc,
+        res.body?.data?.message || res.body?.message || res.rawText
+      );
       return {
         ok: false,
         errorMessage: formatDigiflazzErrorMessage({
@@ -400,6 +407,10 @@ export class DigiflazzClient implements DigiflazzPort {
         };
       }
 
+      reportDigiflazzIpRejection(
+        rc,
+        d?.message || res.body?.message || res.rawText
+      );
       const errorMessage = formatDigiflazzErrorMessage({
         httpStatus: res.httpStatus,
         rc,

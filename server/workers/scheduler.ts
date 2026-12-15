@@ -8,6 +8,7 @@ import { processPendingNotifications, emitServiceLogToGroups } from '../services
 import { digiflazzService } from '../integrations/digiflazz.service';
 import { runDatabaseBackup } from '../services/backup.service';
 import { runAutomaticMemoryCleanup } from '../services/memory-cleanup.service';
+import { checkOutboundIpChange } from '../services/outbound-ip-monitor.service';
 import {
   formatProductAutoRefreshSummary,
   getProductAutoRefreshConfig,
@@ -24,6 +25,7 @@ export interface SchedulerStatus {
   lastNotificationRunAt: string | null;
   lastMemoryCleanupAt: string | null;
   lastProductSyncAt: string | null;
+  lastOutboundIpCheckAt: string | null;
   productAutoRefreshSummary: string;
 }
 
@@ -31,6 +33,7 @@ class CentralScheduler {
   private running = false;
   private startedAt: string | null = null;
   private intervals: NodeJS.Timeout[] = [];
+  private startupTimeouts: NodeJS.Timeout[] = [];
   private cronTasks: ScheduledTask[] = [];
   private priceSyncInterval: NodeJS.Timeout | null = null;
   private priceSyncCronTask: ScheduledTask | null = null;
@@ -42,6 +45,7 @@ class CentralScheduler {
     cleanup: false,
     memoryCleanup: false,
     productSync: false,
+    outboundIp: false,
   };
 
   private status: SchedulerStatus = {
@@ -53,6 +57,7 @@ class CentralScheduler {
     lastNotificationRunAt: null,
     lastMemoryCleanupAt: null,
     lastProductSyncAt: null,
+    lastOutboundIpCheckAt: null,
     productAutoRefreshSummary: `Cron: ${config.digiflazz.priceSyncCron} (${config.timezone})`,
   };
 
@@ -120,10 +125,26 @@ class CentralScheduler {
     }, 5 * 60 * 1000);
     this.intervals.push(memoryCleanupTimer);
 
-    // 7. Dynamic Digiflazz Product Auto-Refresh (Interval / Daily Time / Cron / Disabled)
+    // 7. Outbound IP Monitor (detects dynamic outbound IP changes & notifies Telegram Admins)
+    if (config.scheduler.outboundIpMonitorEnabled && config.nodeEnv !== 'test') {
+      const runIpCheck = () => {
+        void this.runGuarded('outboundIp', async () => {
+          const res = await checkOutboundIpChange({ source: 'POLL', notifyBaseline: true });
+          this.status.lastOutboundIpCheckAt = res.state.lastCheckedAt || new Date().toISOString();
+        });
+      };
+
+      const startupTimer = setTimeout(runIpCheck, 5000);
+      this.startupTimeouts.push(startupTimer);
+
+      const ipTimer = setInterval(runIpCheck, config.scheduler.outboundIpCheckIntervalSeconds * 1000);
+      this.intervals.push(ipTimer);
+    }
+
+    // 8. Dynamic Digiflazz Product Auto-Refresh (Interval / Daily Time / Cron / Disabled)
     this.rescheduleProductRefresh();
 
-    // 8. SQLite Auto Backup Cron
+    // 9. SQLite Auto Backup Cron
     if (config.backup.enabled && cron.validate(config.backup.cron)) {
       const backupTask = cron.schedule(
         config.backup.cron,
@@ -245,6 +266,11 @@ class CentralScheduler {
     this.status.running = false;
 
     this.clearProductRefreshTimers();
+
+    for (const timer of this.startupTimeouts) {
+      clearTimeout(timer);
+    }
+    this.startupTimeouts = [];
 
     for (const timer of this.intervals) {
       clearInterval(timer);

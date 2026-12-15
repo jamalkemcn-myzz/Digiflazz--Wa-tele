@@ -54,6 +54,11 @@ import {
   formatAdminTransactionDetailReport,
   formatSerialNumberLines,
 } from '../services/notification.service';
+import {
+  checkOutboundIpChange,
+  formatOutboundIpStatusReport,
+  getOutboundIpMonitorState,
+} from '../services/outbound-ip-monitor.service';
 import { sendTelegramQrisInvoice, deleteTelegramMessageSafely } from './telegram.notification.service';
 import {
   acquireOrderExecutionLock,
@@ -1982,6 +1987,34 @@ export async function dispatchTelegramCommand(
     return;
   }
 
+  if (cmd === 'cekip') {
+    const admin = resolveAdmin();
+    if (!admin || (!checkAdminPermission(admin, 'bots:read') && !checkAdminPermission(admin, 'settings:read'))) {
+      await transport.reply('Maaf, akses ditolak.');
+      return;
+    }
+    if (dryRun) {
+      const state = getOutboundIpMonitorState();
+      await transport.reply(
+        `[Mode Demo]\n${formatOutboundIpStatusReport(state)}`,
+        buildAdminSubmenuNavButtons('ADMIN_MON_MENU')
+      );
+      return;
+    }
+    const check = await checkOutboundIpChange({
+      source: 'MANUAL_DIAGNOSTIC',
+      notifyBaseline: false,
+    });
+    const report = formatOutboundIpStatusReport(check.state);
+    const note = !check.ok
+      ? `\n\n⚠️ Gagal cek live ke server echo IP (${check.error || 'timeout'}). Menampilkan data tersimpan terakhir.`
+      : check.changed
+        ? '\n\n🚨 *IP baru terdeteksi berubah pada pengecekan ini dan alert sudah dikirim ke semua Admin.*'
+        : '';
+    await transport.reply(`${report}${note}`, buildAdminSubmenuNavButtons('ADMIN_MON_MENU'));
+    return;
+  }
+
   if (cmd === 'maintenance') {
     const admin = resolveAdmin();
     if (!admin || !checkAdminPermission(admin, 'maintenance:toggle')) {
@@ -2097,6 +2130,7 @@ export function registerTelegramCommands(bot: Telegraf): void {
       'riwayat_hari_ini',
       'cari',
       'status_bot',
+      'cekip',
       'maintenance',
     ],
     handleWithCtx

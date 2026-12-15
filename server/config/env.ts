@@ -86,6 +86,8 @@ export interface AppConfig {
     supplierPollIntervalSeconds: number;
     reconciliationIntervalSeconds: number;
     notificationRetryIntervalSeconds: number;
+    outboundIpMonitorEnabled: boolean;
+    outboundIpCheckIntervalSeconds: number;
   };
   backup: {
     enabled: boolean;
@@ -191,6 +193,8 @@ export function validateAndLoadConfig(env: NodeJS.ProcessEnv = process.env): App
   let supplierPollSeconds = 30;
   let reconciliationSeconds = 60;
   let notificationRetrySeconds = 30;
+  let outboundIpMonitorEnabled = true;
+  let outboundIpCheckIntervalSeconds = 60;
   let backupRetentionDays = 14;
   let rateLimitWindowMs = 60000;
   let rateLimitMaxRequests = 60;
@@ -246,6 +250,14 @@ export function validateAndLoadConfig(env: NodeJS.ProcessEnv = process.env): App
     supplierPollSeconds = parseIntBounded('SUPPLIER_POLL_INTERVAL_SECONDS', env.SUPPLIER_POLL_INTERVAL_SECONDS, 30, 5, 3600);
     reconciliationSeconds = parseIntBounded('RECONCILIATION_INTERVAL_SECONDS', env.RECONCILIATION_INTERVAL_SECONDS, 60, 10, 3600);
     notificationRetrySeconds = parseIntBounded('NOTIFICATION_RETRY_INTERVAL_SECONDS', env.NOTIFICATION_RETRY_INTERVAL_SECONDS, 30, 5, 3600);
+    outboundIpMonitorEnabled = parseBool(env.OUTBOUND_IP_MONITOR_ENABLED, true);
+    outboundIpCheckIntervalSeconds = parseIntBounded(
+      'OUTBOUND_IP_CHECK_INTERVAL_SECONDS',
+      env.OUTBOUND_IP_CHECK_INTERVAL_SECONDS,
+      60,
+      15,
+      3600
+    );
     backupRetentionDays = parseIntBounded('BACKUP_RETENTION_DAYS', env.BACKUP_RETENTION_DAYS, 14, 1, 365);
     rateLimitWindowMs = parseIntBounded('RATE_LIMIT_WINDOW_MS', env.RATE_LIMIT_WINDOW_MS, 60000, 1000, 3600000);
     rateLimitMaxRequests = parseIntBounded('RATE_LIMIT_MAX_REQUESTS', env.RATE_LIMIT_MAX_REQUESTS, 60, 5, 5000);
@@ -446,6 +458,8 @@ export function validateAndLoadConfig(env: NodeJS.ProcessEnv = process.env): App
       supplierPollIntervalSeconds: supplierPollSeconds,
       reconciliationIntervalSeconds: reconciliationSeconds,
       notificationRetryIntervalSeconds: notificationRetrySeconds,
+      outboundIpMonitorEnabled,
+      outboundIpCheckIntervalSeconds,
     },
     backup: {
       enabled: backupEnabled,

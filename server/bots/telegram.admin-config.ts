@@ -35,6 +35,7 @@ import { getGlobalMarginRule, getProductBySkuOrId, listCategories, listProducts,
 import { submitBalanceAdjustment } from '../services/refund.service';
 import { getConfirmationDescription, isMaintenanceMode, setConfirmationDescription, setMaintenanceMode } from '../services/settings.service';
 import { getTransactionDetail } from '../services/transaction.service';
+import { getOutboundIpMonitorState } from '../services/outbound-ip-monitor.service';
 import { centralScheduler } from '../workers/scheduler';
 import {
   clearTelegramAdminSession,
@@ -360,7 +361,7 @@ export async function sendTelegramAdminNavigationMenu(
       `• Menu Sebelumnya: *${prevLabel}*\n\n` +
       `Pintasan perintah cepat:\n` +
       `• /admin · /transaksi · /riwayat_hari_ini · /cari <TRX>\n` +
-      `• /status_bot · /maintenance on|off · /konfigurasi\n` +
+      `• /status_bot · /cekip · /maintenance on|off · /konfigurasi\n` +
       `• /set_saldo · /buat_voucher · /saldo_digiflazz · /topup_digiflazz\n\n` +
       `Pilih tujuan perpindahan di bawah ini:`,
     TG_ADMIN_NAVIGATION_BUTTONS
@@ -529,15 +530,18 @@ export async function sendMonitoringServiceStatus(
   trackAdminNavigation(userId, 'ADMIN_MON_MENU', dryRun);
   const sched = centralScheduler.getStatus();
   const waStatus = whatsappService.getStatus();
+  const ipState = getOutboundIpMonitorState();
   const reportText =
     formatAdminServiceStatusReport({
       maintenanceMode: isMaintenanceMode(),
       running: sched.running,
       lastPaymentPollAt: sched.lastPaymentPollAt,
       lastSupplierPollAt: sched.lastSupplierPollAt,
+      outboundIp: ipState.currentIp,
     }) +
     `\n🤖 Bot WhatsApp : *${waStatus.state}*` +
-    `\n📦 Digiflazz API: ${digiflazzService.isConfigured() ? '🟢 Terkonfigurasi' : '⚠️ Belum dikonfigurasi'}`;
+    `\n📦 Digiflazz API: ${digiflazzService.isConfigured() ? '🟢 Terkonfigurasi' : '⚠️ Belum dikonfigurasi'}` +
+    (ipState.knownIps.length > 1 ? `\n🌐 Riwayat IP   : ${ipState.knownIps.length} IP tercatat (/cekip)` : '');
 
   await transport.reply(
     reportText,

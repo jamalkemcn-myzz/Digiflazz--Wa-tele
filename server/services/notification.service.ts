@@ -581,6 +581,7 @@ export function formatAdminServiceStatusReport(params: {
   running: boolean;
   lastPaymentPollAt?: string | null;
   lastSupplierPollAt?: string | null;
+  outboundIp?: string | null;
 }): string {
   const payPoll = params.lastPaymentPollAt ? formatGroupLogTimestamp(params.lastPaymentPollAt) : '-';
   const supPoll = params.lastSupplierPollAt ? formatGroupLogTimestamp(params.lastSupplierPollAt) : '-';
@@ -592,6 +593,7 @@ export function formatAdminServiceStatusReport(params: {
     `┣ Maintenance   : ${params.maintenanceMode ? '🟡 AKTIF' : '🟢 NONAKTIF'}`,
     `┣ Scheduler     : ${params.running ? '🟢 RUNNING' : '🔴 STOPPED'}`,
     `┣ Poll Bayar    : ${payPoll}`,
+    ...(params.outboundIp ? [`┣ IP Keluar     : \`${params.outboundIp}\``] : []),
     `╰ Poll Supplier : ${supPoll}`,
   ].join('\n');
 }
@@ -867,7 +869,8 @@ async function drainPendingNotificationsPass(): Promise<{ sent: number; failed: 
              'BALANCE_TOPUP_CREDITED',
              'OWNER_BALANCE_APPROVAL_REQUEST',
              'OWNER_COUPON_APPROVAL_REQUEST',
-             'FAILED_DIGIFLAZZ_LOG'
+             'FAILED_DIGIFLAZZ_LOG',
+             'OUTBOUND_IP_ALERT'
            ) THEN 0
            ELSE 1
          END ASC,

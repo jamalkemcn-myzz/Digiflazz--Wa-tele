@@ -50,6 +50,11 @@ import {
   deleteCouponSafely,
 } from '../../services/coupon.service';
 import {
+  fetchPublicOutboundIp,
+  getOutboundIpMonitorState,
+  recordObservedOutboundIp,
+} from '../../services/outbound-ip-monitor.service';
+import {
   listRefunds,
   listRefundLedger,
   listBalanceAdjustmentRequests,
@@ -823,20 +828,10 @@ adminRouter.get('/settings', requirePermission('settings:read'), (_req: Request,
 adminRouter.post('/settings/digiflazz-diagnostic', requirePermission('settings:read'), async (req: Request, res: Response) => {
   const env = getDigiflazzEnvDiagnostic();
 
-  let outboundIp: string | null = null;
-  try {
-    const ipRes = await fetch('https://api.ipify.org?format=json', {
-      signal: AbortSignal.timeout(5000),
-    });
-    if (ipRes.ok) {
-      const ipJson = (await ipRes.json()) as { ip?: unknown };
-      if (typeof ipJson?.ip === 'string' && ipJson.ip.trim()) {
-        outboundIp = ipJson.ip.trim();
-      }
-    }
-  } catch {
-    outboundIp = null;
-  }
+  const outboundIp = await fetchPublicOutboundIp();
+  const ipRecord = outboundIp
+    ? recordObservedOutboundIp(outboundIp, { source: 'MANUAL_DIAGNOSTIC' })
+    : { state: getOutboundIpMonitorState() };
 
   const balanceCheck = await digiflazzService.checkBalance();
 
@@ -858,6 +853,7 @@ adminRouter.post('/settings/digiflazz-diagnostic', requirePermission('settings:r
       checkedAt: new Date().toISOString(),
       env,
       outboundIp,
+      outboundIpHistory: ipRecord.state.knownIps,
       balanceCheck: {
         ok: balanceCheck.ok,
         balance: balanceCheck.balance,

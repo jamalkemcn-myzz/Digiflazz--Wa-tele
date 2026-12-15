@@ -56,7 +56,7 @@ import {
 import QRCode from 'qrcode';
 import type { AdminRole } from '../domain/rbac';
 import { handleWhatsappCommand, type WhatsappReplyTransport } from '../bots/whatsapp.command-handler';
-import { dispatchTelegramCommand, type TelegramInlineButton, type TelegramReplyTransport } from '../bots/telegram.command-handler';
+import { dispatchTelegramCommand, toTelegramHtml, type TelegramInlineButton, type TelegramReplyTransport } from '../bots/telegram.command-handler';
 import { dispatchTelegramCallback } from '../bots/telegram.callback-handler';
 import { createExpressApp } from '../http/app';
 import { MyZZStoreGateway, type PaymentGatewayPort, type GatewayPaymentState } from '../integrations/myzzstore.gateway';
@@ -64,6 +64,12 @@ import { fetchQrisImageBuffer } from '../integrations/qris-image';
 import { runDigiflazzPriceSync } from '../integrations/digiflazz.price-sync';
 import { DigiflazzService } from '../integrations/digiflazz.service';
 import { DigiflazzClient, type DigiflazzPort, type DigiflazzTxResponse } from '../integrations/digiflazz.client';
+import {
+  checkOutboundIpChange,
+  extractIpFromDigiflazzRejection,
+  fetchPublicOutboundIp,
+  getOutboundIpMonitorState,
+} from './outbound-ip-monitor.service';
 
 interface TestBotButton {
   text: string;
@@ -6916,6 +6922,204 @@ test('Internal Receipt API v1: all 7 endpoints, Bearer timingSafeEqual, strict p
     else process.env.RECEIPT_API_ENABLED = prevReceiptEnabled;
     if (prevReceiptSecret === undefined) delete process.env.RECEIPT_API_SECRET;
     else process.env.RECEIPT_API_SECRET = prevReceiptSecret;
+    refreshConfig(process.env);
+  }
+});
+
+test('Outbound IP monitor detects IP changes, captures Digiflazz RC 45, notifies Telegram admins, and handles /cekip', async () => {
+  const db = getDb();
+  const prevDigiUser = process.env.DIGIFLAZZ_USERNAME;
+  const prevDigiKey = process.env.DIGIFLAZZ_API_KEY;
+  const prevDigiUrl = process.env.DIGIFLAZZ_BASE_URL;
+  const prevTgEnabled = process.env.TELEGRAM_ENABLED;
+  const prevTgToken = process.env.TELEGRAM_BOT_TOKEN;
+  const prevTgGroup = process.env.TELEGRAM_SERVICE_LOG_CHAT_ID;
+  const origFetch = globalThis.fetch;
+
+  db.prepare("DELETE FROM settings WHERE setting_key = 'outbound_ip_monitor_state'").run();
+  db.prepare("DELETE FROM notification_jobs WHERE message_type = 'OUTBOUND_IP_ALERT'").run();
+
+  const adminTgId = '7788990011';
+  if (!listAdmins().some((a) => a.identities.some((i) => i.platform === 'TELEGRAM' && i.platform_user_id === adminTgId))) {
+    createAdmin(
+      {
+        name: 'IP Monitor Admin',
+        role: 'ADMIN',
+        platform: 'TELEGRAM',
+        platformUserId: adminTgId,
+      },
+      { id: 'test-system', role: 'OWNER' }
+    );
+  }
+
+  process.env.TELEGRAM_ENABLED = 'true';
+  process.env.TELEGRAM_BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN || '123456:test-token';
+  process.env.TELEGRAM_SERVICE_LOG_CHAT_ID = '-100778899';
+  refreshConfig(process.env);
+
+  try {
+    // 1. fetchPublicOutboundIp falls back across failing / malformed endpoints
+    let endpointCalls = 0;
+    const fallbackIp = await fetchPublicOutboundIp((async (url: string | URL) => {
+      endpointCalls++;
+      const s = String(url);
+      if (s.includes('ipify')) {
+        return new Response('upstream error', { status: 503 });
+      }
+      if (s.includes('amazonaws')) {
+        return new Response('<html>not-an-ip</html>', { status: 200 });
+      }
+      return new Response('198.51.100.10\n', { status: 200 });
+    }) as typeof fetch);
+    assert.equal(fallbackIp, '198.51.100.10');
+    assert.equal(endpointCalls, 3);
+
+    // 2. Baseline IP check persists cleanly and suppresses duplicate alert when IP stays identical
+    const baseCheck = await checkOutboundIpChange({
+      fetcher: (async () => new Response(JSON.stringify({ ip: '198.51.100.10' }), { status: 200 })) as typeof fetch,
+      source: 'POLL',
+      notifyBaseline: false,
+    });
+    assert.equal(baseCheck.ok, true);
+    assert.equal(baseCheck.ip, '198.51.100.10');
+    assert.equal(baseCheck.isBaseline, true);
+    assert.equal(baseCheck.changed, false);
+    assert.equal(baseCheck.notifiedCount, 0);
+
+    const sameCheck = await checkOutboundIpChange({
+      fetcher: (async () => new Response(JSON.stringify({ ip: '198.51.100.10' }), { status: 200 })) as typeof fetch,
+      source: 'POLL',
+    });
+    assert.equal(sameCheck.changed, false);
+    assert.equal(sameCheck.notifiedCount, 0);
+    assert.equal(sameCheck.state.knownIps[0].hitCount, 2);
+
+    // 3. IP change triggers urgent OUTBOUND_IP_ALERT to Telegram admins + SERVICE_LOG
+    const changeCheck = await checkOutboundIpChange({
+      fetcher: (async () => new Response(JSON.stringify({ ip: '198.51.100.25' }), { status: 200 })) as typeof fetch,
+      source: 'POLL',
+    });
+    assert.equal(changeCheck.ok, true);
+    assert.equal(changeCheck.changed, true);
+    assert.equal(changeCheck.state.previousIp, '198.51.100.10');
+    assert.equal(changeCheck.state.currentIp, '198.51.100.25');
+    assert.equal(changeCheck.state.changeCount, 1);
+    assert.ok(changeCheck.notifiedCount >= 1);
+
+    const adminAlertJob = db
+      .prepare(
+        `SELECT payload_json FROM notification_jobs
+         WHERE platform = 'TELEGRAM' AND recipient_id = ? AND message_type = 'OUTBOUND_IP_ALERT'
+         ORDER BY id DESC LIMIT 1`
+      )
+      .get(adminTgId) as { payload_json: string } | undefined;
+    assert.ok(adminAlertJob, 'Expected OUTBOUND_IP_ALERT job queued for active Telegram admin');
+    const alertPayload = JSON.parse(adminAlertJob.payload_json) as { text: string };
+    assert.ok(alertPayload.text.includes('`198.51.100.25`'));
+    assert.ok(alertPayload.text.includes('`198.51.100.10`'));
+    const htmlAlert = toTelegramHtml(alertPayload.text);
+    assert.ok(htmlAlert.includes('<code>198.51.100.25</code>'));
+
+    const serviceLogJob = db
+      .prepare(
+        `SELECT payload_json FROM notification_jobs
+         WHERE platform = 'TELEGRAM' AND recipient_id = '-100778899' AND message_type = 'SERVICE_LOG'
+         ORDER BY id DESC LIMIT 1`
+      )
+      .get() as { payload_json: string } | undefined;
+    assert.ok(serviceLogJob && serviceLogJob.payload_json.includes('Perubahan IP Keluar Server'));
+
+    // 4. Switching back to known IP updates hitCount & changeCount cleanly
+    const backCheck = await checkOutboundIpChange({
+      fetcher: (async () => new Response('198.51.100.10', { status: 200 })) as typeof fetch,
+      source: 'POLL',
+    });
+    assert.equal(backCheck.changed, true);
+    assert.equal(backCheck.state.changeCount, 2);
+    const oldEntry = backCheck.state.knownIps.find((x) => x.ip === '198.51.100.10');
+    assert.equal(oldEntry?.hitCount, 3);
+
+    // 5. Extract IP helper & Digiflazz RC 45 rejection auto-recording via DigiflazzClient
+    assert.equal(extractIpFromDigiflazzRejection('IP Anda tidak kami kenali: 203.0.113.77'), '203.0.113.77');
+    const mockRc45Server = http.createServer((_req, res) => {
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ data: { rc: '45', message: 'IP Anda tidak kami kenali: 203.0.113.77' } }));
+    });
+    await new Promise<void>((r) => mockRc45Server.listen(0, '127.0.0.1', () => r()));
+    const rc45Port = (mockRc45Server.address() as { port: number }).port;
+    try {
+      process.env.DIGIFLAZZ_USERNAME = 'test-user';
+      process.env.DIGIFLAZZ_API_KEY = 'test-key';
+      process.env.DIGIFLAZZ_BASE_URL = `http://127.0.0.1:${rc45Port}`;
+      refreshConfig(process.env);
+
+      const client = new DigiflazzClient();
+      const txRes = await client.createTransaction({ sku: 'TSEL10', destination: '08123456789', refId: 'TRX-RC45-MON' });
+      assert.equal(txRes.rc, '45');
+
+      const stateAfterRc45 = getOutboundIpMonitorState();
+      assert.equal(stateAfterRc45.currentIp, '203.0.113.77');
+      assert.ok(stateAfterRc45.knownIps.some((e) => e.ip === '203.0.113.77'));
+
+      const rc45AlertJob = db
+        .prepare(
+          `SELECT payload_json FROM notification_jobs
+           WHERE platform = 'TELEGRAM' AND recipient_id = ? AND message_type = 'OUTBOUND_IP_ALERT'
+           ORDER BY id DESC LIMIT 1`
+        )
+        .get(adminTgId) as { payload_json: string } | undefined;
+      assert.ok(rc45AlertJob);
+      assert.ok(rc45AlertJob.payload_json.includes('203.0.113.77'));
+      assert.ok(rc45AlertJob.payload_json.includes('RC 45'));
+    } finally {
+      await new Promise<void>((r) => mockRc45Server.close(() => r()));
+    }
+
+    // 6. Telegram /cekip command denies non-admin and renders copyable IP history for admin
+    const replies: Array<{ text: string; buttons?: TelegramInlineButton[][] }> = [];
+    const transport: TelegramReplyTransport = {
+      async reply(text, buttons) {
+        replies.push({ text, buttons });
+      },
+    };
+
+    await dispatchTelegramCommand(transport, {
+      userId: '9999998888',
+      username: '@nonadmin',
+      displayName: 'Bukan Admin',
+      text: '/cekip',
+    });
+    assert.equal(replies.length, 1);
+    assert.ok(replies[0].text.includes('ditolak'));
+
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ ip: '203.0.113.88' }), { status: 200 })) as typeof fetch;
+
+    await dispatchTelegramCommand(transport, {
+      userId: adminTgId,
+      username: '@ipadmin',
+      displayName: 'IP Admin',
+      text: '/cekip',
+    });
+    assert.equal(replies.length, 2);
+    assert.ok(replies[1].text.includes('MONITOR IP KELUAR SERVER'));
+    assert.ok(replies[1].text.includes('`203.0.113.88`'));
+    assert.ok(replies[1].text.includes('`203.0.113.77`'));
+    assert.ok(replies[1].text.includes('`198.51.100.10`'));
+  } finally {
+    globalThis.fetch = origFetch;
+    if (prevDigiUser === undefined) delete process.env.DIGIFLAZZ_USERNAME;
+    else process.env.DIGIFLAZZ_USERNAME = prevDigiUser;
+    if (prevDigiKey === undefined) delete process.env.DIGIFLAZZ_API_KEY;
+    else process.env.DIGIFLAZZ_API_KEY = prevDigiKey;
+    if (prevDigiUrl === undefined) delete process.env.DIGIFLAZZ_BASE_URL;
+    else process.env.DIGIFLAZZ_BASE_URL = prevDigiUrl;
+    if (prevTgEnabled === undefined) delete process.env.TELEGRAM_ENABLED;
+    else process.env.TELEGRAM_ENABLED = prevTgEnabled;
+    if (prevTgToken === undefined) delete process.env.TELEGRAM_BOT_TOKEN;
+    else process.env.TELEGRAM_BOT_TOKEN = prevTgToken;
+    if (prevTgGroup === undefined) delete process.env.TELEGRAM_SERVICE_LOG_CHAT_ID;
+    else process.env.TELEGRAM_SERVICE_LOG_CHAT_ID = prevTgGroup;
     refreshConfig(process.env);
   }
 });
