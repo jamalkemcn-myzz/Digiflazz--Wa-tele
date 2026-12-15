@@ -6332,9 +6332,598 @@ test('Telegram /admin 5-Category UI/UX Overhaul (Monitoring, Manajemen, Konfigur
   assert.match(todaySlash.text, /TRANSAKSI HARI INI/);
 });
 
+test('Internal Receipt API v1: all 7 endpoints, Bearer timingSafeEqual, strict privacy, ownership parity, WIB dates, pagination, and rate limiting', async () => {
+  const db = getDb();
+  const prevReceiptEnabled = process.env.RECEIPT_API_ENABLED;
+  const prevReceiptSecret = process.env.RECEIPT_API_SECRET;
+  const testSecret = 'test_receipt_internal_api_secret_v1_99887766';
+
+  const ownerTgId = '977001001';
+  const disabledAdminTgId = '977001002';
+  const custATgId = '988001001';
+  const custBTgId = '988001002';
+
+  createAdmin(
+    { name: 'Receipt API Admin', role: 'ADMIN', platform: 'TELEGRAM', platformUserId: ownerTgId },
+    { id: 'testowner', role: 'OWNER' }
+  );
+  const disAdm = createAdmin(
+    { name: 'Disabled Receipt Admin', role: 'OPERATOR', platform: 'TELEGRAM', platformUserId: disabledAdminTgId },
+    { id: 'testowner', role: 'OWNER' }
+  );
+  db.prepare("UPDATE admins SET status = 'DISABLED' WHERE id = ?").run(disAdm.id);
+
+  // Create Customer A linked to Telegram AND WhatsApp (to verify cross-channel WA order accessible by linked Telegram user)
+  const nowIso = '2026-12-13T16:30:00.000Z'; // 2026-12-13 23:30 WIB
+  const custACreated = db
+    .prepare("INSERT INTO customers (customer_code, status, created_at, updated_at) VALUES (?, 'ACTIVE', ?, ?)")
+    .run('CUS-RCP-A01', nowIso, nowIso);
+  const custAId = Number(custACreated.lastInsertRowid);
+  db.prepare(
+    `INSERT INTO customer_identities (customer_id, platform, platform_user_id, platform_username, linked_at, created_at)
+     VALUES (?, 'TELEGRAM', ?, 'pelanggan_rcp_a', ?, ?)`
+  ).run(custAId, custATgId, nowIso, nowIso);
+  db.prepare(
+    `INSERT INTO customer_identities (customer_id, platform, platform_user_id, platform_username, linked_at, created_at)
+     VALUES (?, 'WHATSAPP', '628111000999', 'WA User A', ?, ?)`
+  ).run(custAId, nowIso, nowIso);
+
+  // Create Customer B (different owner)
+  const custBCreated = db
+    .prepare("INSERT INTO customers (customer_code, status, created_at, updated_at) VALUES (?, 'ACTIVE', ?, ?)")
+    .run('CUS-RCP-B01', nowIso, nowIso);
+  const custBId = Number(custBCreated.lastInsertRowid);
+  db.prepare(
+    `INSERT INTO customer_identities (customer_id, platform, platform_user_id, platform_username, linked_at, created_at)
+     VALUES (?, 'TELEGRAM', ?, 'pelanggan_rcp_b', ?, ?)`
+  ).run(custBId, custBTgId, nowIso, nowIso);
+
+  // Create Customer C (WA-only, no Telegram link)
+  const custCCreated = db
+    .prepare("INSERT INTO customers (customer_code, status, created_at, updated_at) VALUES (?, 'ACTIVE', ?, ?)")
+    .run('CUS-RCP-C01', nowIso, nowIso);
+  const custCId = Number(custCCreated.lastInsertRowid);
+  db.prepare(
+    `INSERT INTO customer_identities (customer_id, platform, platform_user_id, platform_username, linked_at, created_at)
+     VALUES (?, 'WHATSAPP', '628222000888', 'WA Only C', ?, ?)`
+  ).run(custCId, nowIso, nowIso);
+
+  const prodRow = db.prepare('SELECT id FROM products LIMIT 1').get() as { id: number };
+  assert.ok(prodRow);
+
+  const insertTx = db.prepare(
+    `INSERT INTO transactions (
+       transaction_id, idempotency_key, customer_id, platform, product_id,
+       product_sku_snapshot, product_name_snapshot, supplier_price_snapshot, margin_snapshot,
+       coupon_code_snapshot, discount_snapshot, unique_code, payment_amount, payment_method,
+       payment_status, supplier_status, transaction_status, gateway_reference, qris_payload_json,
+       supplier_reference, supplier_sn, supplier_message, destination,
+       created_at, updated_at, expired_at, paid_at, completed_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  );
+
+  // A's transactions (4 total for pagination + Asia/Jakarta boundary test)
+  // 2026-12-13T17:15:00.000Z is 2026-12-14 00:15 WIB!
+  const txA1 = 'TRX-20261213-RCP00001';
+  const txA2 = 'TRX-20261213-RCP00002';
+  const txA3 = 'TRX-20261213-RCP00003';
+  const txA4 = 'TRX-20261214-RCP00004';
+  const txB1 = 'TRX-20261213-RCPB0001';
+  const txC1 = 'TRX-20261213-RCPC0001';
+
+  insertTx.run(
+    txA1,
+    'idem-rcp-a1',
+    custAId,
+    'WHATSAPP',
+    prodRow.id,
+    'TSEL10',
+    'Telkomsel 10.000',
+    9800,
+    700,
+    null,
+    0,
+    11,
+    10511,
+    'QRIS',
+    'PAID',
+    'SUCCESS',
+    'SUCCESS',
+    'GW-SECRET-REF-A1',
+    '{"qr":"SECRET_QR_PAYLOAD"}',
+    'SUP-REF-A1',
+    'SN-A1-009988',
+    'Sukses',
+    '081234567890',
+    '2025-07-10T10:00:00.000Z', // 17:00 WIB on 2025-07-10
+    '2025-07-10T10:01:00.000Z',
+    null,
+    '2025-07-10T10:00:20.000Z',
+    '2025-07-10T10:01:00.000Z'
+  );
+  insertTx.run(
+    txA2,
+    'idem-rcp-a2',
+    custAId,
+    'TELEGRAM',
+    prodRow.id,
+    'PLN50',
+    'Token PLN 50.000',
+    49500,
+    1000,
+    'HEMAT1K',
+    1000,
+    0,
+    50500,
+    'BALANCE',
+    'PAID',
+    'SUCCESS',
+    'SUCCESS',
+    null,
+    null,
+    'SUP-REF-A2',
+    '12345678901234567890',
+    null,
+    '14123456789',
+    '2025-07-10T12:00:00.000Z', // 19:00 WIB on 2025-07-10
+    '2025-07-10T12:01:00.000Z',
+    null,
+    '2025-07-10T12:00:05.000Z',
+    '2025-07-10T12:01:00.000Z'
+  );
+  insertTx.run(
+    txA3,
+    'idem-rcp-a3',
+    custAId,
+    'TELEGRAM',
+    prodRow.id,
+    'ISAT10',
+    'Indosat 10.000',
+    9900,
+    600,
+    null,
+    0,
+    12,
+    10512,
+    'QRIS',
+    'EXPIRED',
+    'NONE',
+    'EXPIRED',
+    'GW-SECRET-REF-A3',
+    null,
+    null,
+    null,
+    'Tagihan kedaluwarsa',
+    '085612345678',
+    '2025-07-10T16:30:00.000Z', // 23:30 WIB on 2025-07-10!
+    '2025-07-10T16:35:00.000Z',
+    '2025-07-10T16:35:00.000Z',
+    null,
+    null
+  );
+  insertTx.run(
+    txA4,
+    'idem-rcp-a4',
+    custAId,
+    'TELEGRAM',
+    prodRow.id,
+    'XL10',
+    'XL 10.000',
+    9850,
+    650,
+    null,
+    0,
+    13,
+    10513,
+    'QRIS',
+    'PENDING',
+    'PENDING',
+    'SUPPLIER_PROCESSING',
+    'GW-SECRET-REF-A4',
+    null,
+    null,
+    null,
+    'Sedang diproses',
+    '081812341234',
+    '2025-07-10T17:15:00.000Z', // 2025-07-11 00:15 WIB!
+    '2025-07-10T17:15:00.000Z',
+    null,
+    null,
+    null
+  );
+  insertTx.run(
+    txB1,
+    'idem-rcp-b1',
+    custBId,
+    'TELEGRAM',
+    prodRow.id,
+    'TSEL10',
+    'Telkomsel 10.000 B',
+    9800,
+    700,
+    null,
+    0,
+    14,
+    10514,
+    'QRIS',
+    'PAID',
+    'FAILED',
+    'FAILED',
+    'GW-SECRET-REF-B1',
+    null,
+    null,
+    null,
+    'Nomor tujuan salah',
+    '081399998888',
+    '2025-07-10T14:00:00.000Z', // 21:00 WIB on 2025-07-10
+    '2025-07-10T14:01:00.000Z',
+    null,
+    '2025-07-10T14:00:10.000Z',
+    null
+  );
+  insertTx.run(
+    txC1,
+    'idem-rcp-c1',
+    custCId,
+    'WHATSAPP',
+    prodRow.id,
+    'TSEL10',
+    'Telkomsel 10.000 WA Only',
+    9800,
+    700,
+    null,
+    0,
+    15,
+    10515,
+    'QRIS',
+    'PAID',
+    'SUCCESS',
+    'SUCCESS',
+    'GW-SECRET-REF-C1',
+    null,
+    'SUP-REF-C1',
+    'SN-C1-ONLY',
+    null,
+    '081200001111',
+    '2025-07-10T15:00:00.000Z',
+    '2025-07-10T15:01:00.000Z',
+    null,
+    '2025-07-10T15:00:15.000Z',
+    '2025-07-10T15:01:00.000Z'
+  );
+
+  const app = createExpressApp({ receiptRateLimits: { serviceMaxRequests: 100, userMaxRequests: 40 } });
+  const srv = http.createServer(app);
+  await new Promise<void>((r) => srv.listen(0, '127.0.0.1', () => r()));
+  const baseUrl = `http://127.0.0.1:${(srv.address() as { port: number }).port}/api/internal/receipt`;
+
+  try {
+    // 1. Disabled/Unconfigured -> 503
+    process.env.RECEIPT_API_ENABLED = 'false';
+    process.env.RECEIPT_API_SECRET = '';
+    refreshConfig(process.env);
+
+    const disabledRes = await fetch(`${baseUrl}/lookup`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${testSecret}` },
+      body: JSON.stringify({ transactionId: txA1, telegramUserId: custATgId }),
+    });
+    assert.equal(disabledRes.status, 503);
+
+    // Enable with secret
+    process.env.RECEIPT_API_ENABLED = 'true';
+    process.env.RECEIPT_API_SECRET = testSecret;
+    refreshConfig(process.env);
+
+    const authHeaders = {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+      Authorization: `Bearer ${testSecret}`,
+    };
+
+    // 2. Bearer auth rejections (missing & wrong token -> 401)
+    const noAuth = await fetch(`${baseUrl}/lookup`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ transactionId: txA1, telegramUserId: custATgId }),
+    });
+    assert.equal(noAuth.status, 401);
+    const noAuthJson = (await noAuth.json()) as { ok: boolean; error: string };
+    assert.equal(noAuthJson.ok, false);
+
+    const badAuth = await fetch(`${baseUrl}/lookup`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer wrong-secret-token' },
+      body: JSON.stringify({ transactionId: txA1, telegramUserId: custATgId }),
+    });
+    assert.equal(badAuth.status, 401);
+
+    // 3. A: Customer /lookup (owner succeeds including cross-platform WA order; non-owner & missing return identical 404; forbidden fields omitted)
+    const lookupOk = await fetch(`${baseUrl}/lookup`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ transactionId: txA1, telegramUserId: custATgId }),
+    });
+    assert.equal(lookupOk.status, 200);
+    const lookupOkJson = (await lookupOk.json()) as { ok: boolean; receipt: Record<string, unknown> };
+    assert.equal(lookupOkJson.ok, true);
+    assert.equal(lookupOkJson.receipt.transactionId, txA1);
+    assert.equal(lookupOkJson.receipt.status, 'SUCCESS');
+    assert.equal(lookupOkJson.receipt.rawStatus, 'SUCCESS');
+    assert.equal(lookupOkJson.receipt.platform, 'WHATSAPP');
+    assert.equal(lookupOkJson.receipt.sn, 'SN-A1-009988');
+    const serializedCustomer = JSON.stringify(lookupOkJson);
+    assert.equal(serializedCustomer.includes('supplier_price_snapshot'), false);
+    assert.equal(serializedCustomer.includes('margin_snapshot'), false);
+    assert.equal(serializedCustomer.includes('CUS-RCP-A01'), false);
+    assert.equal(serializedCustomer.includes('GW-SECRET-REF-A1'), false);
+    assert.equal(serializedCustomer.includes('SECRET_QR_PAYLOAD'), false);
+
+    const lookupOtherOwner = await fetch(`${baseUrl}/lookup`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ transactionId: txA1, telegramUserId: custBTgId }),
+    });
+    const lookupMissing = await fetch(`${baseUrl}/lookup`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ transactionId: 'TRX-20261213-NOEXISTS', telegramUserId: custBTgId }),
+    });
+    assert.equal(lookupOtherOwner.status, 404);
+    assert.equal(lookupMissing.status, 404);
+    assert.deepEqual(await lookupOtherOwner.json(), await lookupMissing.json());
+
+    // 4. B: Customer /history cursor pagination (limit 2 across 4 items for custA)
+    const hist1 = await fetch(`${baseUrl}/history`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ telegramUserId: custATgId, limit: 2, cursor: null }),
+    });
+    assert.equal(hist1.status, 200);
+    const hist1Json = (await hist1.json()) as {
+      ok: boolean;
+      items: Array<{ transactionId: string; status: string }>;
+      pagination: { cursor: string | null; nextCursor: string | null; prevCursor: string | null; hasMore: boolean; limit: number };
+    };
+    assert.equal(hist1Json.ok, true);
+    assert.equal(hist1Json.items.length, 2);
+    assert.equal(hist1Json.items[0].transactionId, txA4);
+    assert.equal(hist1Json.items[0].status, 'PENDING');
+    assert.equal(hist1Json.items[1].transactionId, txA3);
+    assert.equal(hist1Json.items[1].status, 'FAILED');
+    assert.equal(hist1Json.pagination.hasMore, true);
+    assert.ok(hist1Json.pagination.nextCursor);
+
+    const hist2 = await fetch(`${baseUrl}/history`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ telegramUserId: custATgId, limit: 2, cursor: hist1Json.pagination.nextCursor }),
+    });
+    assert.equal(hist2.status, 200);
+    const hist2Json = (await hist2.json()) as typeof hist1Json;
+    assert.equal(hist2Json.items.length, 2);
+    assert.equal(hist2Json.items[0].transactionId, txA2);
+    assert.equal(hist2Json.items[1].transactionId, txA1);
+    assert.equal(hist2Json.pagination.hasMore, false);
+    assert.equal(hist2Json.pagination.nextCursor, null);
+    assert.equal(JSON.stringify(hist2Json).includes('CUS-RCP-A01'), false);
+
+    // 5. C: Admin /admin/lookup RBAC (non-admin -> 403, disabled admin -> 403, >1 mode -> 400, 3 modes valid)
+    const adminForbidden = await fetch(`${baseUrl}/admin/lookup`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ adminTelegramId: custATgId, transactionId: txA1 }),
+    });
+    assert.equal(adminForbidden.status, 403);
+
+    const adminDisabledForbidden = await fetch(`${baseUrl}/admin/lookup`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ adminTelegramId: disabledAdminTgId, transactionId: txA1 }),
+    });
+    assert.equal(adminDisabledForbidden.status, 403);
+
+    const adminMixedModes = await fetch(`${baseUrl}/admin/lookup`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ adminTelegramId: ownerTgId, userId: String(custAId), telegramUserId: custATgId }),
+    });
+    assert.equal(adminMixedModes.status, 400);
+
+    const adminByTx = await fetch(`${baseUrl}/admin/lookup`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ adminTelegramId: ownerTgId, transactionId: txC1 }),
+    });
+    assert.equal(adminByTx.status, 200);
+    const adminByTxJson = (await adminByTx.json()) as {
+      ok: boolean;
+      matchType: string;
+      items: Array<Record<string, unknown>>;
+    };
+    assert.equal(adminByTxJson.matchType, 'transactionId');
+    assert.equal(adminByTxJson.items[0].userId, String(custCId));
+    assert.equal(adminByTxJson.items[0].telegramUserId, null);
+
+    const adminByUser = await fetch(`${baseUrl}/admin/lookup`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ adminTelegramId: ownerTgId, userId: String(custAId) }),
+    });
+    assert.equal(adminByUser.status, 200);
+    const adminByUserJson = (await adminByUser.json()) as typeof adminByTxJson;
+    assert.equal(adminByUserJson.matchType, 'userId');
+    assert.equal(adminByUserJson.items.length, 4);
+    assert.equal(adminByUserJson.items[0].telegramUsername, 'pelanggan_rcp_a');
+
+    const adminByTg = await fetch(`${baseUrl}/admin/lookup`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ adminTelegramId: ownerTgId, telegramUserId: custBTgId }),
+    });
+    assert.equal(adminByTg.status, 200);
+    const adminByTgJson = (await adminByTg.json()) as typeof adminByTxJson;
+    assert.equal(adminByTgJson.matchType, 'telegramUserId');
+    assert.equal(adminByTgJson.items[0].transactionId, txB1);
+
+    // 6. D & E: Admin /admin/history & /admin/statistics with Asia/Jakarta WIB dates
+    const adminHistWib13 = await fetch(`${baseUrl}/admin/history`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({
+        adminTelegramId: ownerTgId,
+        dateFrom: '2025-07-10',
+        dateTo: '2025-07-10',
+        status: 'FAILED',
+        limit: 10,
+      }),
+    });
+    assert.equal(adminHistWib13.status, 200);
+    const adminHistWib13Json = (await adminHistWib13.json()) as {
+      ok: boolean;
+      items: Array<{ transactionId: string; rawStatus: string }>;
+    };
+    const wib13FailedIds = adminHistWib13Json.items.map((i) => i.transactionId);
+    assert.ok(wib13FailedIds.includes(txB1));
+    assert.ok(wib13FailedIds.includes(txA3)); // 23:30 WIB on Jul 10 (EXPIRED -> FAILED group)
+
+    const adminHistWib14 = await fetch(`${baseUrl}/admin/history`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({
+        adminTelegramId: ownerTgId,
+        dateFrom: '2025-07-11',
+        dateTo: '2025-07-11',
+        query: '081812341234',
+      }),
+    });
+    assert.equal(adminHistWib14.status, 200);
+    const adminHistWib14Json = (await adminHistWib14.json()) as typeof adminHistWib13Json;
+    assert.equal(adminHistWib14Json.items.length, 1);
+    assert.equal(adminHistWib14Json.items[0].transactionId, txA4); // 2025-07-10T17:15:00Z = 2025-07-11 00:15 WIB
+
+    const adminStats = await fetch(`${baseUrl}/admin/statistics`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({
+        adminTelegramId: ownerTgId,
+        dateFrom: '2025-07-10',
+        dateTo: '2025-07-11',
+      }),
+    });
+    assert.equal(adminStats.status, 200);
+    const adminStatsJson = (await adminStats.json()) as {
+      ok: boolean;
+      statistics: {
+        totalTransactions: number;
+        successCount: number;
+        failedCount: number;
+        pendingCount: number;
+        totalAmount: number;
+        byPeriod: Array<{ period: string; totalTransactions: number }>;
+        byStatus: Array<{ status: string; count: number; totalAmount: number }>;
+      };
+    };
+    assert.equal(adminStatsJson.statistics.totalTransactions, 6);
+    assert.equal(adminStatsJson.statistics.successCount, 3);
+    assert.equal(adminStatsJson.statistics.failedCount, 2);
+    assert.equal(adminStatsJson.statistics.pendingCount, 1);
+    assert.equal(
+      adminStatsJson.statistics.totalAmount,
+      10511 + 50500 + 10512 + 10513 + 10514 + 10515
+    );
+    assert.deepEqual(
+      adminStatsJson.statistics.byPeriod.map((p) => p.period),
+      ['2025-07-10', '2025-07-11']
+    );
+
+    // 7. F & G: /bot-usage/track and /admin/bot-statistics
+    const badTrack = await fetch(`${baseUrl}/bot-usage/track`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ eventType: 'UNKNOWN_EVENT', telegramUserId: custATgId }),
+    });
+    assert.equal(badTrack.status, 400);
+
+    const trackPayloads = [
+      { eventType: 'RECEIPT_LOOKUP', telegramUserId: custATgId, isAdmin: false, transactionId: txA1, metadata: { source: 'dm' } },
+      { eventType: 'RECEIPT_IMAGE_RENDER', telegramUserId: custATgId, isAdmin: false, transactionId: txA1, metadata: { width: 640 } },
+      { eventType: 'HISTORY_VIEW', telegramUserId: custBTgId, isAdmin: false, transactionId: null, metadata: {} },
+      { eventType: 'ADMIN_LOOKUP', telegramUserId: ownerTgId, isAdmin: true, transactionId: txB1, metadata: { mode: 'transactionId' } },
+    ];
+    for (const ev of trackPayloads) {
+      const tr = await fetch(`${baseUrl}/bot-usage/track`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify(ev),
+      });
+      assert.equal(tr.status, 200);
+      assert.deepEqual(await tr.json(), { ok: true });
+    }
+
+    const botStatsRes = await fetch(`${baseUrl}/admin/bot-statistics`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ adminTelegramId: ownerTgId }),
+    });
+    assert.equal(botStatsRes.status, 200);
+    const botStatsJson = (await botStatsRes.json()) as {
+      ok: boolean;
+      statistics: {
+        totalReceiptRequests: number;
+        totalSearches: number;
+        totalImagesGenerated: number;
+        totalUniqueUsers: number;
+        byPeriod: Array<{ period: string; totalEvents: number; receiptLookups: number; imageRenders: number; uniqueUsers: number }>;
+        byEventType: Record<string, number>;
+      };
+    };
+    assert.equal(botStatsJson.ok, true);
+    assert.equal(botStatsJson.statistics.totalReceiptRequests, 1);
+    assert.equal(botStatsJson.statistics.totalSearches, 2); // HISTORY_VIEW + ADMIN_LOOKUP
+    assert.equal(botStatsJson.statistics.totalImagesGenerated, 1);
+    assert.equal(botStatsJson.statistics.totalUniqueUsers, 3);
+    assert.equal(botStatsJson.statistics.byEventType.RECEIPT_LOOKUP, 1);
+    assert.equal(botStatsJson.statistics.byEventType.RECEIPT_IMAGE_RENDER, 1);
+    assert.equal(botStatsJson.statistics.byEventType.HISTORY_VIEW, 1);
+    assert.equal(botStatsJson.statistics.byEventType.ADMIN_LOOKUP, 1);
+
+    // 8. Rate limiter returns 429 cleanly
+    const tightApp = createExpressApp({ receiptRateLimits: { serviceMaxRequests: 100, userMaxRequests: 2 } });
+    const tightSrv = http.createServer(tightApp);
+    await new Promise<void>((r) => tightSrv.listen(0, '127.0.0.1', () => r()));
+    const tightPort = (tightSrv.address() as { port: number }).port;
+    try {
+      const hit = () =>
+        fetch(`http://127.0.0.1:${tightPort}/api/internal/receipt/history`, {
+          method: 'POST',
+          headers: authHeaders,
+          body: JSON.stringify({ telegramUserId: custATgId, limit: 1 }),
+        });
+      assert.equal((await hit()).status, 200);
+      assert.equal((await hit()).status, 200);
+      const limited = await hit();
+      assert.equal(limited.status, 429);
+      const limitedJson = (await limited.json()) as { ok: boolean; error: string };
+      assert.equal(limitedJson.ok, false);
+      assert.ok(limitedJson.error.length > 0);
+    } finally {
+      await new Promise<void>((r) => tightSrv.close(() => r()));
+    }
+  } finally {
+    await new Promise<void>((r) => srv.close(() => r()));
+    if (prevReceiptEnabled === undefined) delete process.env.RECEIPT_API_ENABLED;
+    else process.env.RECEIPT_API_ENABLED = prevReceiptEnabled;
+    if (prevReceiptSecret === undefined) delete process.env.RECEIPT_API_SECRET;
+    else process.env.RECEIPT_API_SECRET = prevReceiptSecret;
+    refreshConfig(process.env);
+  }
+});
+
 test.after(() => {
   closeDb();
   fs.rmSync(tempDir, { recursive: true, force: true });
 });
+
 
 

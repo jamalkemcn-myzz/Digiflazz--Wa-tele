@@ -17,13 +17,14 @@ import { authRateLimiter, webhookRateLimiter } from './middleware/rate-limit';
 import { handleMyZZStoreCallback } from './controllers/payment.callback.controller';
 import { handleDigiflazzWebhook } from './controllers/digiflazz.webhook.controller';
 import { adminRouter } from './routes/admin.routes';
+import { createReceiptRouter, type ReceiptRouterOptions } from './routes/receipt.routes';
 import { whatsappService } from '../bots/whatsapp.service';
 import { telegramService } from '../bots/telegram.service';
 import { centralScheduler } from '../workers/scheduler';
 import { recordAuditLog } from '../services/audit.service';
 import { resolveTurnstileRemoteIp, verifyTurnstileToken } from '../services/turnstile.service';
 
-export function createExpressApp() {
+export function createExpressApp(options?: { receiptRateLimits?: ReceiptRouterOptions }) {
   const app = express();
 
   if (config.security.trustProxy) {
@@ -242,8 +243,24 @@ export function createExpressApp() {
   // Admin REST API
   app.use('/api/admin', adminRouter);
 
+  // Internal Receipt API v1 (Bot Nota Pulsa Sync)
+  app.use('/api/internal/receipt', createReceiptRouter(options?.receiptRateLimits));
+
   // Centralized API Error Handler (never leaks stack traces or secrets)
   app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+    const isJsonSyntaxError =
+      err instanceof SyntaxError ||
+      (typeof err === 'object' &&
+        err !== null &&
+        (err as { type?: string }).type === 'entity.parse.failed');
+    if (isJsonSyntaxError) {
+      res.status(400).json({
+        ok: false,
+        error: 'Format JSON tidak valid.',
+      });
+      return;
+    }
+
     const message = err instanceof Error ? err.message : 'Terjadi kesalahan internal';
     logger.error('HTTP API error', {
       service: 'express',

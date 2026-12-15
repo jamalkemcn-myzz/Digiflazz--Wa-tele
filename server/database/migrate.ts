@@ -689,6 +689,26 @@ const MIGRATIONS: Migration[] = [
       `);
     },
   },
+  {
+    id: '011',
+    name: 'add_bot_receipt_usage_events',
+    up: (db) => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS bot_receipt_usage_events (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          event_type TEXT NOT NULL CHECK(event_type IN ('RECEIPT_LOOKUP', 'HISTORY_VIEW', 'RECEIPT_IMAGE_RENDER', 'ADMIN_LOOKUP', 'ADMIN_STATS_VIEW')),
+          telegram_user_id TEXT NOT NULL,
+          is_admin INTEGER NOT NULL DEFAULT 0 CHECK(is_admin IN (0, 1)),
+          transaction_id TEXT,
+          metadata_json TEXT,
+          created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_bot_receipt_usage_created ON bot_receipt_usage_events(created_at);
+        CREATE INDEX IF NOT EXISTS idx_bot_receipt_usage_type_created ON bot_receipt_usage_events(event_type, created_at);
+        CREATE INDEX IF NOT EXISTS idx_bot_receipt_usage_user ON bot_receipt_usage_events(telegram_user_id);
+      `);
+    },
+  },
 ];
 
 export function runMigrations(customDb?: Database.Database): void {
@@ -754,6 +774,7 @@ export function verifyDatabaseIntegrity(customDb?: Database.Database): boolean {
     'price_sync_logs',
     'backup_logs',
     'digiflazz_deposits',
+    'bot_receipt_usage_events',
   ];
 
   const rows = db

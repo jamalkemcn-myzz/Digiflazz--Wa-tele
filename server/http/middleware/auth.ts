@@ -259,4 +259,32 @@ export function requirePermission(permission: Permission) {
   };
 }
 
+export function verifyInternalBearer(authHeader: string | undefined, expectedSecret: string): boolean {
+  if (!authHeader?.startsWith('Bearer ') || !expectedSecret) return false;
+  const provided = authHeader.slice(7).trim();
+  if (!provided) return false;
+  return safeEqualString(provided, expectedSecret);
+}
+
+export function requireReceiptApiAuth(req: Request, res: Response, next: NextFunction): void {
+  if (!config.receiptApi.enabled || !config.receiptApi.secret) {
+    res.status(503).json({
+      ok: false,
+      error: 'Internal Receipt API belum diaktifkan atau RECEIPT_API_SECRET belum dikonfigurasi pada server.',
+    });
+    return;
+  }
+
+  if (!verifyInternalBearer(req.headers.authorization, config.receiptApi.secret)) {
+    res.status(401).json({
+      ok: false,
+      error: 'Token internal API tidak valid atau tidak ditemukan.',
+    });
+    return;
+  }
+
+  next();
+}
+
 export { SESSION_COOKIE_NAME, parseBasicAuthHeader };
+

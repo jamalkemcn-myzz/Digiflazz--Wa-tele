@@ -105,3 +105,42 @@ export const webhookRateLimiter = rateLimit({
     error: 'Too many webhook requests',
   },
 });
+
+export function createReceiptServiceRateLimiter(maxRequests = 240) {
+  return rateLimit({
+    windowMs: 60 * 1000,
+    max: maxRequests,
+    standardHeaders: true,
+    legacyHeaders: false,
+    keyGenerator: resolveRateLimitClientKey,
+    message: {
+      ok: false,
+      error: 'Batas permintaan Internal Receipt API tercapai. Mohon tunggu sebentar.',
+    },
+  });
+}
+
+export function createReceiptUserRateLimiter(maxRequests = 60) {
+  return rateLimit({
+    windowMs: 60 * 1000,
+    max: maxRequests,
+    standardHeaders: true,
+    legacyHeaders: false,
+    keyGenerator: (req: Request) => {
+      const body = req.body as Record<string, unknown> | undefined;
+      const rawActor = body?.adminTelegramId ?? body?.telegramUserId;
+      if (typeof rawActor === 'string' && /^\d{1,30}$/.test(rawActor.trim())) {
+        return `tg:${rawActor.trim()}`;
+      }
+      if (typeof rawActor === 'number' && Number.isSafeInteger(rawActor) && rawActor > 0) {
+        return `tg:${rawActor}`;
+      }
+      return `ip:${resolveRateLimitClientKey(req)}`;
+    },
+    message: {
+      ok: false,
+      error: 'Terlalu banyak permintaan dari pengguna ini. Mohon tunggu sebentar.',
+    },
+  });
+}
+

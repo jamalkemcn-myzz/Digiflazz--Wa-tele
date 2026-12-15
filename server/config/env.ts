@@ -98,6 +98,10 @@ export interface AppConfig {
     rateLimitMaxRequests: number;
     trustProxy: boolean;
   };
+  receiptApi: {
+    enabled: boolean;
+    secret: string;
+  };
   maintenanceModeDefault: boolean;
 }
 
@@ -194,6 +198,7 @@ export function validateAndLoadConfig(env: NodeJS.ProcessEnv = process.env): App
   let tgEnabled = false;
   let backupEnabled = true;
   let trustProxy = false;
+  let receiptApiEnabled = false;
   let maintenanceModeDefault = false;
 
   try {
@@ -254,6 +259,7 @@ export function validateAndLoadConfig(env: NodeJS.ProcessEnv = process.env): App
           !env.APP_URL.includes('127.0.0.1'))
     );
     trustProxy = parseBool(env.TRUST_PROXY, defaultTrustProxy);
+    receiptApiEnabled = parseBool(env.RECEIPT_API_ENABLED, false);
     maintenanceModeDefault = parseBool(env.MAINTENANCE_MODE, false);
   } catch (err) {
     errors.push(err instanceof Error ? err.message : 'Configuration parse error');
@@ -290,6 +296,29 @@ export function validateAndLoadConfig(env: NodeJS.ProcessEnv = process.env): App
 
   if (tgEnabled && !(env.TELEGRAM_BOT_TOKEN || '').trim()) {
     errors.push('TELEGRAM_ENABLED is true but TELEGRAM_BOT_TOKEN is empty');
+  }
+
+  const receiptApiSecret = (env.RECEIPT_API_SECRET || '').trim();
+  if (receiptApiEnabled && !receiptApiSecret) {
+    console.warn(
+      JSON.stringify({
+        timestamp: new Date().toISOString(),
+        level: 'warn',
+        service: 'config',
+        message:
+          'RECEIPT_API_ENABLED is true but RECEIPT_API_SECRET is empty; internal receipt endpoints will stay locked (HTTP 503) until configured.',
+      })
+    );
+  } else if (receiptApiEnabled && nodeEnv === 'production' && receiptApiSecret.length < 16) {
+    console.warn(
+      JSON.stringify({
+        timestamp: new Date().toISOString(),
+        level: 'warn',
+        service: 'config',
+        message:
+          'RECEIPT_API_SECRET is shorter than 16 characters; generate a strong secret (>= 32 random chars) for production.',
+      })
+    );
   }
 
   const turnstileSiteKey = (env.CLOUDFLARE_TURNSTILE_SITE_KEY || '').trim();
@@ -429,6 +458,10 @@ export function validateAndLoadConfig(env: NodeJS.ProcessEnv = process.env): App
       rateLimitMaxRequests,
       trustProxy,
     },
+    receiptApi: {
+      enabled: receiptApiEnabled,
+      secret: receiptApiSecret,
+    },
     maintenanceModeDefault,
   };
 }
@@ -518,6 +551,8 @@ export function getSafeConfigSummary(cfg: AppConfig = config) {
       rateLimitMaxRequests: cfg.security.rateLimitMaxRequests,
       trustProxy: cfg.security.trustProxy,
       turnstileEnabled: cfg.auth.turnstile.enabled,
+      receiptApiEnabled: cfg.receiptApi.enabled,
+      receiptApiConfigured: Boolean(cfg.receiptApi.enabled && cfg.receiptApi.secret),
     },
     digiflazz: {
       baseUrl: cfg.digiflazz.baseUrl,
