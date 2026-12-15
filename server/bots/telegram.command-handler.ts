@@ -58,6 +58,8 @@ import {
   checkOutboundIpChange,
   formatOutboundIpStatusReport,
   getOutboundIpMonitorState,
+  resolveOutboundIpTarget,
+  setOutboundIpTargetGroup,
 } from '../services/outbound-ip-monitor.service';
 import { sendTelegramQrisInvoice, deleteTelegramMessageSafely } from './telegram.notification.service';
 import {
@@ -118,6 +120,8 @@ export interface TelegramDispatchContext {
   username?: string | null;
   displayName?: string | null;
   text: string;
+  chatId?: string | null;
+  chatType?: string | null;
 }
 
 export interface TelegramCommandOptions {
@@ -1993,6 +1997,73 @@ export async function dispatchTelegramCommand(
       await transport.reply('Maaf, akses ditolak.');
       return;
     }
+
+    const sub = (args[0] || '').trim().toLowerCase();
+    if (sub === 'set' || sub === 'pakaisini' || sub === 'disini' || sub === 'reset') {
+      if (!checkAdminPermission(admin, 'bots:manage') && !checkAdminPermission(admin, 'settings:write')) {
+        await transport.reply('Maaf, hanya Owner atau Admin dengan izin kelola bot/pengaturan yang dapat mengubah grup log IP.');
+        return;
+      }
+      if (dryRun) {
+        await transport.reply('[Mode Demo] Pengaturan grup log IP tidak diubah pada simulasi demo.');
+        return;
+      }
+
+      if (sub === 'reset') {
+        setOutboundIpTargetGroup(null);
+        const nextTarget = resolveOutboundIpTarget();
+        await transport.reply(
+          `✅ Override grup khusus log IP dihapus.\n` +
+            `Sekarang log IP keluar mengikuti konfigurasi server: ${
+              nextTarget.mode === 'GROUP'
+                ? `${nextTarget.platform} \`${nextTarget.recipientId}\``
+                : `DM Admin (${nextTarget.recipientIds.length} akun)`
+            }.`,
+          buildAdminSubmenuNavButtons('ADMIN_MON_MENU')
+        );
+        return;
+      }
+
+      let rawChatId = (args[1] || '').trim();
+      if (sub === 'pakaisini' || sub === 'disini') {
+        const isGroupChat = Boolean(input.chatId && input.chatType && input.chatType !== 'private');
+        if (!isGroupChat || !input.chatId) {
+          await transport.reply(
+            '⚠️ Jalankan perintah `/cekip pakaisini` langsung di dalam grup Telegram tujuan (pastikan bot sudah jadi admin/anggota grup), atau gunakan `/cekip set <CHAT_ID>` dari chat ini.',
+            buildAdminSubmenuNavButtons('ADMIN_MON_MENU')
+          );
+          return;
+        }
+        rawChatId = input.chatId;
+      }
+
+      if (!rawChatId) {
+        await transport.reply(
+          'Gunakan: `/cekip set <CHAT_ID>` (mis. `/cekip set -1001234567890`) atau ketik `/cekip pakaisini` di dalam grup Telegram tujuan.',
+          buildAdminSubmenuNavButtons('ADMIN_MON_MENU')
+        );
+        return;
+      }
+
+      const saved = setOutboundIpTargetGroup({
+        rawChatId,
+        setBy: `TG:${admin.platformUserId}`,
+      });
+      if (!saved.ok || !saved.config) {
+        await transport.reply(`❌ ${saved.errorMessage || 'Gagal menyimpan grup log IP.'}`);
+        return;
+      }
+
+      await transport.reply(
+        `✅ *1 Grup Log IP Keluar Berhasil Diset!*\n\n` +
+          `• Platform : ${saved.config.platform}\n` +
+          `• Grup ID  : \`${saved.config.chatId}\`\n\n` +
+          `Mulai sekarang, setiap perubahan IP keluar & penolakan RC 45 Digiflazz hanya dikirim ke 1 grup ini.`,
+        buildAdminSubmenuNavButtons('ADMIN_MON_MENU')
+      );
+      return;
+    }
+
     if (dryRun) {
       const state = getOutboundIpMonitorState();
       await transport.reply(
@@ -2009,7 +2080,7 @@ export async function dispatchTelegramCommand(
     const note = !check.ok
       ? `\n\n⚠️ Gagal cek live ke server echo IP (${check.error || 'timeout'}). Menampilkan data tersimpan terakhir.`
       : check.changed
-        ? '\n\n🚨 *IP baru terdeteksi berubah pada pengecekan ini dan alert sudah dikirim ke semua Admin.*'
+        ? '\n\n🚨 *IP baru terdeteksi berubah pada pengecekan ini dan log sudah dikirim ke 1 grup tujuan.*'
         : '';
     await transport.reply(`${report}${note}`, buildAdminSubmenuNavButtons('ADMIN_MON_MENU'));
     return;
@@ -2088,6 +2159,8 @@ export function registerTelegramCommands(bot: Telegraf): void {
       username,
       displayName,
       text,
+      chatId: ctx.chat?.id !== undefined ? String(ctx.chat.id) : null,
+      chatType: ctx.chat?.type ?? null,
     });
   };
 

@@ -3,7 +3,6 @@ import { config } from '../config/env';
 import { getDb } from '../database/connection';
 import { logger } from '../logging/logger';
 import {
-  emitServiceLogToGroups,
   enqueueNotification,
   formatGroupLogTimestamp,
 } from './notification.service';
@@ -28,7 +27,29 @@ export interface OutboundIpMonitorState {
 }
 
 const SETTING_KEY = 'outbound_ip_monitor_state';
+const TARGET_GROUP_SETTING_KEY = 'outbound_ip_target_group';
 const MAX_KNOWN_IPS = 25;
+
+export interface OutboundIpTargetGroupConfig {
+  platform: 'TELEGRAM' | 'WHATSAPP';
+  chatId: string;
+  setBy?: string;
+  updatedAt: string;
+}
+
+export type ResolvedOutboundIpTarget =
+  | {
+      mode: 'GROUP';
+      platform: 'TELEGRAM' | 'WHATSAPP';
+      recipientId: string;
+      source: 'OVERRIDE' | 'ENV_DEDICATED' | 'ENV_SERVICE_LOG';
+    }
+  | {
+      mode: 'ADMIN_DM_FALLBACK';
+      platform: 'TELEGRAM';
+      recipientIds: string[];
+      source: 'ADMIN_DM_FALLBACK';
+    };
 
 const IP_ECHO_ENDPOINTS = [
   'https://api.ipify.org?format=json',
@@ -192,6 +213,153 @@ function resolveAdminTelegramRecipientIds(): string[] {
   return Array.from(ids);
 }
 
+export function getOutboundIpTargetGroupOverride(): OutboundIpTargetGroupConfig | null {
+  try {
+    const db = getDb();
+    const row = db
+      .prepare('SELECT setting_value FROM settings WHERE setting_key = ?')
+      .get(TARGET_GROUP_SETTING_KEY) as { setting_value: string } | undefined;
+    if (!row?.setting_value) return null;
+
+    const parsed = JSON.parse(row.setting_value) as Partial<OutboundIpTargetGroupConfig>;
+    if (
+      (parsed.platform === 'TELEGRAM' || parsed.platform === 'WHATSAPP') &&
+      typeof parsed.chatId === 'string' &&
+      parsed.chatId.trim().length > 0
+    ) {
+      return {
+        platform: parsed.platform,
+        chatId: parsed.chatId.trim(),
+        setBy: typeof parsed.setBy === 'string' ? parsed.setBy : undefined,
+        updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : '',
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function setOutboundIpTargetGroup(
+  input: {
+    rawChatId: string;
+    platform?: 'TELEGRAM' | 'WHATSAPP';
+    setBy?: string;
+  } | null
+): { ok: boolean; config: OutboundIpTargetGroupConfig | null; errorMessage?: string } {
+  const db = getDb();
+  if (input === null) {
+    db.prepare('DELETE FROM settings WHERE setting_key = ?').run(TARGET_GROUP_SETTING_KEY);
+    return { ok: true, config: null };
+  }
+
+  const clean = input.rawChatId.trim();
+  if (!clean) {
+    return { ok: false, config: getOutboundIpTargetGroupOverride(), errorMessage: 'ID grup tidak boleh kosong.' };
+  }
+
+  const detectedPlatform: 'TELEGRAM' | 'WHATSAPP' =
+    input.platform || (clean.endsWith('@g.us') || clean.endsWith('@lid') ? 'WHATSAPP' : 'TELEGRAM');
+
+  if (detectedPlatform === 'TELEGRAM') {
+    const validTg = /^-?\d{4,25}$/.test(clean) || /^@[A-Za-z0-9_]{4,64}$/.test(clean);
+    if (!validTg) {
+      return {
+        ok: false,
+        config: getOutboundIpTargetGroupOverride(),
+        errorMessage: 'Format Chat ID Telegram tidak valid. Gunakan angka (mis. -1001234567890) atau @username channel/grup.',
+      };
+    }
+  } else if (!/^[A-Za-z0-9._-]+@(g\.us|lid)$/.test(clean)) {
+    return {
+      ok: false,
+      config: getOutboundIpTargetGroupOverride(),
+      errorMessage: 'Format JID grup WhatsApp tidak valid (harus berakhiran @g.us).',
+    };
+  }
+
+  const nowIso = new Date().toISOString();
+  const nextConfig: OutboundIpTargetGroupConfig = {
+    platform: detectedPlatform,
+    chatId: clean,
+    setBy: input.setBy,
+    updatedAt: nowIso,
+  };
+
+  db.prepare(
+    `INSERT INTO settings (setting_key, setting_value, updated_at)
+     VALUES (?, ?, ?)
+     ON CONFLICT(setting_key) DO UPDATE SET setting_value = excluded.setting_value, updated_at = excluded.updated_at`
+  ).run(TARGET_GROUP_SETTING_KEY, JSON.stringify(nextConfig), nowIso);
+
+  return { ok: true, config: nextConfig };
+}
+
+export function resolveOutboundIpTarget(): ResolvedOutboundIpTarget {
+  const override = getOutboundIpTargetGroupOverride();
+  if (override) {
+    if (override.platform === 'TELEGRAM' && config.telegram.enabled) {
+      return {
+        mode: 'GROUP',
+        platform: 'TELEGRAM',
+        recipientId: override.chatId,
+        source: 'OVERRIDE',
+      };
+    }
+    if (override.platform === 'WHATSAPP' && config.whatsapp.enabled) {
+      return {
+        mode: 'GROUP',
+        platform: 'WHATSAPP',
+        recipientId: override.chatId,
+        source: 'OVERRIDE',
+      };
+    }
+  }
+
+  if (config.telegram.enabled && config.telegram.outboundIpChatId) {
+    return {
+      mode: 'GROUP',
+      platform: 'TELEGRAM',
+      recipientId: config.telegram.outboundIpChatId,
+      source: 'ENV_DEDICATED',
+    };
+  }
+
+  if (config.whatsapp.enabled && config.whatsapp.outboundIpGroup) {
+    return {
+      mode: 'GROUP',
+      platform: 'WHATSAPP',
+      recipientId: config.whatsapp.outboundIpGroup,
+      source: 'ENV_DEDICATED',
+    };
+  }
+
+  if (config.telegram.enabled && config.telegram.serviceLogChatId) {
+    return {
+      mode: 'GROUP',
+      platform: 'TELEGRAM',
+      recipientId: config.telegram.serviceLogChatId,
+      source: 'ENV_SERVICE_LOG',
+    };
+  }
+
+  if (config.whatsapp.enabled && config.whatsapp.serviceLogGroup) {
+    return {
+      mode: 'GROUP',
+      platform: 'WHATSAPP',
+      recipientId: config.whatsapp.serviceLogGroup,
+      source: 'ENV_SERVICE_LOG',
+    };
+  }
+
+  return {
+    mode: 'ADMIN_DM_FALLBACK',
+    platform: 'TELEGRAM',
+    recipientIds: resolveAdminTelegramRecipientIds(),
+    source: 'ADMIN_DM_FALLBACK',
+  };
+}
+
 function formatKnownIpSummaryLines(knownIps: OutboundIpHistoryEntry[], activeIp: string | null): string[] {
   const display = knownIps.slice(0, 12);
   const lines = display.map((entry) => {
@@ -341,24 +509,6 @@ export function recordObservedOutboundIp(
   let notifiedCount = 0;
 
   if (shouldNotify) {
-    const summaryParts = [
-      `IP Baru: ${observedIp}`,
-      ...(previousIp && previousIp !== observedIp ? [`IP Lama: ${previousIp}`] : []),
-      `Sumber: ${source}`,
-      `Status: ${wasKnownBefore ? 'IP tercatat sebelumnya' : 'IP BARU'}`,
-      `Total IP: ${nextState.knownIps.length}`,
-    ];
-
-    emitServiceLogToGroups(
-      `ipmon-${source.toLowerCase()}-${observedIp}-${Date.now()}`,
-      changed
-        ? 'Perubahan IP Keluar Server'
-        : source === 'DIGIFLAZZ_RC45'
-          ? 'Penolakan IP Digiflazz (RC 45)'
-          : 'Baseline IP Keluar Server',
-      summaryParts.join(' | ')
-    );
-
     const alertText = formatOutboundIpAlertMessage({
       source,
       observedIp,
@@ -369,18 +519,31 @@ export function recordObservedOutboundIp(
       timestamp: nowIso,
     });
 
-    const recipientIds = resolveAdminTelegramRecipientIds();
+    const target = resolveOutboundIpTarget();
     const dedupeBucket = `${source}-${observedIp}-${nextState.changeCount}`;
-    for (const tgId of recipientIds) {
+
+    if (target.mode === 'GROUP') {
       enqueueNotification({
-        dedupeKey: `ip-alert-tg-${dedupeBucket}-${tgId}`,
-        platform: 'TELEGRAM',
-        recipientId: tgId,
+        dedupeKey: `ip-alert-grp-${target.platform.toLowerCase()}-${dedupeBucket}-${target.recipientId}`,
+        platform: target.platform,
+        recipientId: target.recipientId,
         messageType: 'OUTBOUND_IP_ALERT',
         payload: { text: alertText },
         urgent: true,
       });
-      notifiedCount++;
+      notifiedCount = 1;
+    } else {
+      for (const tgId of target.recipientIds) {
+        enqueueNotification({
+          dedupeKey: `ip-alert-tg-${dedupeBucket}-${tgId}`,
+          platform: 'TELEGRAM',
+          recipientId: tgId,
+          messageType: 'OUTBOUND_IP_ALERT',
+          payload: { text: alertText },
+          urgent: true,
+        });
+        notifiedCount++;
+      }
     }
 
     logger.warn('Outbound server IP change/alert recorded', {
@@ -390,6 +553,8 @@ export function recordObservedOutboundIp(
         observedIp,
         previousIp,
         wasKnownBefore,
+        targetMode: target.mode,
+        targetSource: target.source,
         notifiedCount,
         totalKnownIps: nextState.knownIps.length,
       },
@@ -477,11 +642,23 @@ export function formatOutboundIpStatusReport(
 ): string {
   const checked = state.lastCheckedAt ? formatGroupLogTimestamp(state.lastCheckedAt) : '-';
   const changedAt = state.lastChangedAt ? formatGroupLogTimestamp(state.lastChangedAt) : '-';
+  const target = resolveOutboundIpTarget();
+  const targetLabel =
+    target.mode === 'GROUP'
+      ? `${target.platform === 'TELEGRAM' ? 'Telegram' : 'WhatsApp'} \`${target.recipientId}\` (${
+          target.source === 'OVERRIDE'
+            ? 'Grup Khusus'
+            : target.source === 'ENV_DEDICATED'
+              ? 'Grup Khusus .env'
+              : 'Grup Service Log'
+        })`
+      : `DM Admin (${target.recipientIds.length} akun — belum ada grup diset)`;
 
   const lines: string[] = [
     '🌐 *MONITOR IP KELUAR SERVER*',
     '',
     `• Status Monitor : ${config.scheduler.outboundIpMonitorEnabled ? '🟢 AKTIF' : '🟡 NONAKTIF'} (tiap ${config.scheduler.outboundIpCheckIntervalSeconds} detik)`,
+    `• Tujuan Log IP  : ${targetLabel}`,
     `• IP Aktif Kini  : ${state.currentIp ? `\`${state.currentIp}\`` : '_belum terdeteksi_'}`,
     `• IP Sebelumnya  : ${state.previousIp ? `\`${state.previousIp}\`` : '-'}`,
     `• Total Ganti IP : ${state.changeCount}x`,
@@ -494,6 +671,10 @@ export function formatOutboundIpStatusReport(
     lines.push(...formatKnownIpSummaryLines(state.knownIps, state.currentIp));
   }
 
-  lines.push('', '💡 Tap IP di atas untuk menyalin dan daftarkan di Whitelist IP Digiflazz.');
+  lines.push(
+    '',
+    '💡 Tap IP di atas untuk menyalin dan daftarkan di Whitelist IP Digiflazz.',
+    '⚙️ Atur 1 grup log IP: `/cekip set <CHAT_ID>` atau ketik `/cekip pakaisini` di dalam grup Telegram tujuan.'
+  );
   return lines.join('\n');
 }

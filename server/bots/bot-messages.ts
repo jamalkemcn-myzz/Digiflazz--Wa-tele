@@ -231,9 +231,9 @@ export function toTelegramHtml(raw: string): string {
       }
     }
 
-    // 3b. Single-value labeled lines
+    // 3b. Single-value labeled lines (exclude Username so @handles stay clickable, not tap-to-copy)
     const fullFieldMatch = current.match(
-      /^([ \t]*(?:[┣╰•][ \t]*)?(?:Order ID|ID Order|ID Transaksi|ID Request|ID Tiket|ID Ledger|ID User|User ID|Username|Tujuan|Nomor Tujuan|SN\/Token|SN \/ Token|Ref Supp|Ref Pay|Gateway Ref|Ref Transaksi|Kode Kupon|Kode Voucher|No\. Rekening|Nominal Transfer|Kode|SKU|ID)[ \t]*:[ \t]*)(.+)$/
+      /^([ \t]*(?:[┣╰•][ \t]*)?(?:Order ID|ID Order|ID Transaksi|ID Request|ID Tiket|ID Ledger|ID User|User ID|Tujuan|Nomor Tujuan|SN\/Token|SN \/ Token|Ref Supp|Ref Pay|Gateway Ref|Ref Transaksi|Kode Kupon|Kode Voucher|No\. Rekening|Nominal Transfer|Kode|SKU|ID)[ \t]*:[ \t]*)(.+)$/
     );
     if (fullFieldMatch && canWrapValue(fullFieldMatch[2])) {
       const trailing = fullFieldMatch[2].match(/[ \t]+$/)?.[0] || '';
@@ -246,21 +246,22 @@ export function toTelegramHtml(raw: string): string {
       current = `${kuponMatch[1]}${holdCode(kuponMatch[2])}${kuponMatch[3]}`;
     }
 
-    // 3d. Pelanggan / Diajukan Oleh line: Pelanggan: <id> (PLATFORM)
+    // 3d. Pelanggan / Diajukan Oleh line: Pelanggan: <id> (PLATFORM) — keep @username plain
     const pelangganMatch = current.match(
       /^([ \t]*(?:[┣╰•][ \t]*)?(?:Pelanggan|Diajukan Oleh)[ \t]*:[ \t]*)([^\s(|\n]+(?:\s+#\d+)?)(.*)$/
     );
-    if (pelangganMatch && canWrapValue(pelangganMatch[2])) {
+    if (pelangganMatch && !pelangganMatch[2].trim().startsWith('@') && canWrapValue(pelangganMatch[2])) {
       current = `${pelangganMatch[1]}${holdCode(pelangganMatch[2])}${pelangganMatch[3]}`;
     }
 
-    // 3e. Pembeli line: 823482 | @budi | ID:823482 (skip masked testimonies)
+    // 3e. Pembeli line: 823482 | @budi | ID:823482 (keep IDs copyable, keep @username plain/clickable, skip masked testimonies)
     const pembeliMatch = current.match(/^([ \t]*(?:[┣╰•][ \t]*)?Pembeli[ \t]*:[ \t]*)(.+)$/);
     if (pembeliMatch && !/\*{2,}/.test(pembeliMatch[2]) && !pembeliMatch[2].includes('\u0001')) {
       const formattedBuyer = pembeliMatch[2]
         .replace(/(\bID:)([A-Za-z0-9_-]+)/g, (_m, lbl: string, idVal: string) => `${lbl}${holdCode(idVal)}`)
-        .replace(/(^|\s|\|)(@[A-Za-z0-9_]{3,})\b/g, (_m, pre: string, handle: string) => `${pre}${holdCode(handle)}`)
-        .replace(/^([^\s|(\u0001]+)/, (idToken) => (canWrapValue(idToken) ? holdCode(idToken) : idToken));
+        .replace(/^([^\s|(\u0001]+)/, (idToken) =>
+          !idToken.startsWith('@') && canWrapValue(idToken) ? holdCode(idToken) : idToken
+        );
       current = `${pembeliMatch[1]}${formattedBuyer}`;
     }
 

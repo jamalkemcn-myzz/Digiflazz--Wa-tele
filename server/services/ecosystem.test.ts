@@ -69,6 +69,7 @@ import {
   extractIpFromDigiflazzRejection,
   fetchPublicOutboundIp,
   getOutboundIpMonitorState,
+  resolveOutboundIpTarget,
 } from './outbound-ip-monitor.service';
 
 interface TestBotButton {
@@ -6129,13 +6130,20 @@ test('48. Telegram HTML formatter wraps copyable data in <code> while keeping UR
   const adminHtml = toTelegramHtml(adminLog);
   assert.ok(adminHtml.includes('<code>TRX-COPY1234</code>'));
   assert.ok(adminHtml.includes('<code>82348234</code>'));
-  assert.ok(adminHtml.includes('<code>@budi_ppob</code>'));
+  assert.ok(adminHtml.includes('@budi_ppob'));
+  assert.equal(adminHtml.includes('<code>@budi_ppob</code>'), false);
   assert.ok(adminHtml.includes('(<code>XLD10</code>)'));
   assert.ok(adminHtml.includes('<code>081812345678</code>'));
   assert.ok(adminHtml.includes('<code>1234-5678-9012-3456</code>'));
   assert.ok(adminHtml.includes('<code>BUDI &lt;TEST&gt; &amp; CO</code>'));
   assert.ok(adminHtml.includes('<code>DF-REF-8899</code>'));
   assert.ok(adminHtml.includes('<code>MZ-PAY-7766</code>'));
+
+  // Profile Username line must stay plain without <code>, while ID stays copyable
+  const profileHtml = toTelegramHtml('• ID: 82348234\n• Username: @budi_ppob');
+  assert.ok(profileHtml.includes('• ID: <code>82348234</code>'));
+  assert.ok(profileHtml.includes('• Username: @budi_ppob'));
+  assert.equal(profileHtml.includes('<code>@budi_ppob</code>'), false);
 
   // Voucher bold code must nest <b><code>...</code></b> cleanly (never <code><b>...</b></code>)
   const voucherHtml = toTelegramHtml('• Kode: *PROMO10*\nLink Pembayaran: https://pay.example.com/TRX-COPY1234');
@@ -6926,7 +6934,7 @@ test('Internal Receipt API v1: all 7 endpoints, Bearer timingSafeEqual, strict p
   }
 });
 
-test('Outbound IP monitor detects IP changes, captures Digiflazz RC 45, notifies Telegram admins, and handles /cekip', async () => {
+test('Outbound IP monitor routes logs to 1 group (dedicated / service fallback / /cekip pakaisini), captures RC 45, and handles /cekip', async () => {
   const db = getDb();
   const prevDigiUser = process.env.DIGIFLAZZ_USERNAME;
   const prevDigiKey = process.env.DIGIFLAZZ_API_KEY;
@@ -6934,9 +6942,10 @@ test('Outbound IP monitor detects IP changes, captures Digiflazz RC 45, notifies
   const prevTgEnabled = process.env.TELEGRAM_ENABLED;
   const prevTgToken = process.env.TELEGRAM_BOT_TOKEN;
   const prevTgGroup = process.env.TELEGRAM_SERVICE_LOG_CHAT_ID;
+  const prevTgIpGroup = process.env.TELEGRAM_OUTBOUND_IP_CHAT_ID;
   const origFetch = globalThis.fetch;
 
-  db.prepare("DELETE FROM settings WHERE setting_key = 'outbound_ip_monitor_state'").run();
+  db.prepare("DELETE FROM settings WHERE setting_key IN ('outbound_ip_monitor_state', 'outbound_ip_target_group')").run();
   db.prepare("DELETE FROM notification_jobs WHERE message_type = 'OUTBOUND_IP_ALERT'").run();
 
   const adminTgId = '7788990011';
@@ -6955,6 +6964,7 @@ test('Outbound IP monitor detects IP changes, captures Digiflazz RC 45, notifies
   process.env.TELEGRAM_ENABLED = 'true';
   process.env.TELEGRAM_BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN || '123456:test-token';
   process.env.TELEGRAM_SERVICE_LOG_CHAT_ID = '-100778899';
+  delete process.env.TELEGRAM_OUTBOUND_IP_CHAT_ID;
   refreshConfig(process.env);
 
   try {
@@ -6994,7 +7004,7 @@ test('Outbound IP monitor detects IP changes, captures Digiflazz RC 45, notifies
     assert.equal(sameCheck.notifiedCount, 0);
     assert.equal(sameCheck.state.knownIps[0].hitCount, 2);
 
-    // 3. IP change triggers urgent OUTBOUND_IP_ALERT to Telegram admins + SERVICE_LOG
+    // 3. IP change sends ONLY 1 OUTBOUND_IP_ALERT to the 1 configured group (service log fallback), NOT individual admin DMs
     const changeCheck = await checkOutboundIpChange({
       fetcher: (async () => new Response(JSON.stringify({ ip: '198.51.100.25' }), { status: 200 })) as typeof fetch,
       source: 'POLL',
@@ -7004,42 +7014,78 @@ test('Outbound IP monitor detects IP changes, captures Digiflazz RC 45, notifies
     assert.equal(changeCheck.state.previousIp, '198.51.100.10');
     assert.equal(changeCheck.state.currentIp, '198.51.100.25');
     assert.equal(changeCheck.state.changeCount, 1);
-    assert.ok(changeCheck.notifiedCount >= 1);
+    assert.equal(changeCheck.notifiedCount, 1);
 
-    const adminAlertJob = db
+    const groupAlertJob = db
       .prepare(
         `SELECT payload_json FROM notification_jobs
-         WHERE platform = 'TELEGRAM' AND recipient_id = ? AND message_type = 'OUTBOUND_IP_ALERT'
+         WHERE platform = 'TELEGRAM' AND recipient_id = '-100778899' AND message_type = 'OUTBOUND_IP_ALERT'
          ORDER BY id DESC LIMIT 1`
       )
-      .get(adminTgId) as { payload_json: string } | undefined;
-    assert.ok(adminAlertJob, 'Expected OUTBOUND_IP_ALERT job queued for active Telegram admin');
-    const alertPayload = JSON.parse(adminAlertJob.payload_json) as { text: string };
+      .get() as { payload_json: string } | undefined;
+    assert.ok(groupAlertJob, 'Expected OUTBOUND_IP_ALERT job queued to the 1 fallback Telegram group');
+    const alertPayload = JSON.parse(groupAlertJob.payload_json) as { text: string };
     assert.ok(alertPayload.text.includes('`198.51.100.25`'));
     assert.ok(alertPayload.text.includes('`198.51.100.10`'));
     const htmlAlert = toTelegramHtml(alertPayload.text);
     assert.ok(htmlAlert.includes('<code>198.51.100.25</code>'));
 
-    const serviceLogJob = db
+    const dmSpamJob = db
       .prepare(
-        `SELECT payload_json FROM notification_jobs
-         WHERE platform = 'TELEGRAM' AND recipient_id = '-100778899' AND message_type = 'SERVICE_LOG'
-         ORDER BY id DESC LIMIT 1`
+        `SELECT id FROM notification_jobs
+         WHERE platform = 'TELEGRAM' AND recipient_id = ? AND message_type = 'OUTBOUND_IP_ALERT'`
       )
-      .get() as { payload_json: string } | undefined;
-    assert.ok(serviceLogJob && serviceLogJob.payload_json.includes('Perubahan IP Keluar Server'));
+      .get(adminTgId);
+    assert.equal(dmSpamJob, undefined, 'Must NOT spam individual admin DMs when a group target exists');
 
-    // 4. Switching back to known IP updates hitCount & changeCount cleanly
+    // 4. Setting dedicated TELEGRAM_OUTBOUND_IP_CHAT_ID routes solely to that dedicated group
+    process.env.TELEGRAM_OUTBOUND_IP_CHAT_ID = '-100999111';
+    refreshConfig(process.env);
     const backCheck = await checkOutboundIpChange({
       fetcher: (async () => new Response('198.51.100.10', { status: 200 })) as typeof fetch,
       source: 'POLL',
     });
     assert.equal(backCheck.changed, true);
     assert.equal(backCheck.state.changeCount, 2);
+    assert.equal(backCheck.notifiedCount, 1);
     const oldEntry = backCheck.state.knownIps.find((x) => x.ip === '198.51.100.10');
     assert.equal(oldEntry?.hitCount, 3);
 
-    // 5. Extract IP helper & Digiflazz RC 45 rejection auto-recording via DigiflazzClient
+    const dedicatedJob = db
+      .prepare(
+        `SELECT payload_json FROM notification_jobs
+         WHERE platform = 'TELEGRAM' AND recipient_id = '-100999111' AND message_type = 'OUTBOUND_IP_ALERT'
+         ORDER BY id DESC LIMIT 1`
+      )
+      .get() as { payload_json: string } | undefined;
+    assert.ok(dedicatedJob, 'Expected alert routed to dedicated TELEGRAM_OUTBOUND_IP_CHAT_ID');
+
+    // 5. Telegram /cekip pakaisini & /cekip set override target to 1 specific group immediately
+    const replies: Array<{ text: string; buttons?: TelegramInlineButton[][] }> = [];
+    const transport: TelegramReplyTransport = {
+      async reply(text, buttons) {
+        replies.push({ text, buttons });
+      },
+    };
+
+    await dispatchTelegramCommand(transport, {
+      userId: adminTgId,
+      username: '@ipadmin',
+      displayName: 'IP Admin',
+      text: '/cekip pakaisini',
+      chatId: '-100444333',
+      chatType: 'supergroup',
+    });
+    assert.equal(replies.length, 1);
+    assert.ok(replies[0].text.includes('-100444333'));
+    const resolvedTarget = resolveOutboundIpTarget();
+    assert.equal(resolvedTarget.mode, 'GROUP');
+    if (resolvedTarget.mode === 'GROUP') {
+      assert.equal(resolvedTarget.recipientId, '-100444333');
+      assert.equal(resolvedTarget.source, 'OVERRIDE');
+    }
+
+    // 6. Digiflazz RC 45 rejection auto-records IP & sends solely to the 1 configured override group (-100444333)
     assert.equal(extractIpFromDigiflazzRejection('IP Anda tidak kami kenali: 203.0.113.77'), '203.0.113.77');
     const mockRc45Server = http.createServer((_req, res) => {
       res.writeHead(400, { 'Content-Type': 'application/json' });
@@ -7064,10 +7110,10 @@ test('Outbound IP monitor detects IP changes, captures Digiflazz RC 45, notifies
       const rc45AlertJob = db
         .prepare(
           `SELECT payload_json FROM notification_jobs
-           WHERE platform = 'TELEGRAM' AND recipient_id = ? AND message_type = 'OUTBOUND_IP_ALERT'
+           WHERE platform = 'TELEGRAM' AND recipient_id = '-100444333' AND message_type = 'OUTBOUND_IP_ALERT'
            ORDER BY id DESC LIMIT 1`
         )
-        .get(adminTgId) as { payload_json: string } | undefined;
+        .get() as { payload_json: string } | undefined;
       assert.ok(rc45AlertJob);
       assert.ok(rc45AlertJob.payload_json.includes('203.0.113.77'));
       assert.ok(rc45AlertJob.payload_json.includes('RC 45'));
@@ -7075,22 +7121,15 @@ test('Outbound IP monitor detects IP changes, captures Digiflazz RC 45, notifies
       await new Promise<void>((r) => mockRc45Server.close(() => r()));
     }
 
-    // 6. Telegram /cekip command denies non-admin and renders copyable IP history for admin
-    const replies: Array<{ text: string; buttons?: TelegramInlineButton[][] }> = [];
-    const transport: TelegramReplyTransport = {
-      async reply(text, buttons) {
-        replies.push({ text, buttons });
-      },
-    };
-
+    // 7. Non-admin denied, admin /cekip renders target group & copyable IP history, and /cekip reset restores env routing
     await dispatchTelegramCommand(transport, {
       userId: '9999998888',
       username: '@nonadmin',
       displayName: 'Bukan Admin',
       text: '/cekip',
     });
-    assert.equal(replies.length, 1);
-    assert.ok(replies[0].text.includes('ditolak'));
+    assert.equal(replies.length, 2);
+    assert.ok(replies[1].text.includes('ditolak'));
 
     globalThis.fetch = (async () =>
       new Response(JSON.stringify({ ip: '203.0.113.88' }), { status: 200 })) as typeof fetch;
@@ -7101,11 +7140,21 @@ test('Outbound IP monitor detects IP changes, captures Digiflazz RC 45, notifies
       displayName: 'IP Admin',
       text: '/cekip',
     });
-    assert.equal(replies.length, 2);
-    assert.ok(replies[1].text.includes('MONITOR IP KELUAR SERVER'));
-    assert.ok(replies[1].text.includes('`203.0.113.88`'));
-    assert.ok(replies[1].text.includes('`203.0.113.77`'));
-    assert.ok(replies[1].text.includes('`198.51.100.10`'));
+    assert.equal(replies.length, 3);
+    assert.ok(replies[2].text.includes('MONITOR IP KELUAR SERVER'));
+    assert.ok(replies[2].text.includes('-100444333'));
+    assert.ok(replies[2].text.includes('`203.0.113.88`'));
+    assert.ok(replies[2].text.includes('`203.0.113.77`'));
+    assert.ok(replies[2].text.includes('`198.51.100.10`'));
+
+    await dispatchTelegramCommand(transport, {
+      userId: adminTgId,
+      username: '@ipadmin',
+      displayName: 'IP Admin',
+      text: '/cekip reset',
+    });
+    assert.equal(replies.length, 4);
+    assert.ok(replies[3].text.includes('Override grup khusus log IP dihapus'));
   } finally {
     globalThis.fetch = origFetch;
     if (prevDigiUser === undefined) delete process.env.DIGIFLAZZ_USERNAME;
@@ -7120,6 +7169,8 @@ test('Outbound IP monitor detects IP changes, captures Digiflazz RC 45, notifies
     else process.env.TELEGRAM_BOT_TOKEN = prevTgToken;
     if (prevTgGroup === undefined) delete process.env.TELEGRAM_SERVICE_LOG_CHAT_ID;
     else process.env.TELEGRAM_SERVICE_LOG_CHAT_ID = prevTgGroup;
+    if (prevTgIpGroup === undefined) delete process.env.TELEGRAM_OUTBOUND_IP_CHAT_ID;
+    else process.env.TELEGRAM_OUTBOUND_IP_CHAT_ID = prevTgIpGroup;
     refreshConfig(process.env);
   }
 });

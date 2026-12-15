@@ -248,12 +248,12 @@ export function BotsPage({ permissions }: { permissions: string[] }) {
       {status?.logChannels && (
         <div className="bg-[#131c2e] border border-[#1f2b42] rounded-lg p-6 space-y-4">
           <div>
-            <h3 className="text-base font-bold text-slate-100">Routing 5 Grup &amp; Channel Log Otomatis</h3>
+            <h3 className="text-base font-bold text-slate-100">Routing Grup &amp; Channel Log Otomatis</h3>
             <p className="text-xs text-slate-400 mt-0.5">
-              Grup admin sukses &amp; gagal Digiflazz menampilkan detail penuh; grup/channel testimoni member hanya menerima transaksi sukses dengan data disensor.
+              Grup admin sukses &amp; gagal Digiflazz menampilkan detail penuh; grup/channel testimoni member hanya menerima transaksi sukses dengan data disensor; log IP keluar dikirim ke 1 grup tujuan prioritas.
             </p>
           </div>
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-3 text-xs">
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
             {[
               {
                 title: '1. Event Layanan Admin',
@@ -294,6 +294,14 @@ export function BotsPage({ permissions }: { permissions: string[] }) {
                 tgKey: 'TELEGRAM_FAILED_LOG_CHAT_ID',
                 waReady: status.logChannels.whatsapp?.failedLog,
                 tgReady: status.logChannels.telegram?.failedLog,
+              },
+              {
+                title: '6. Log IP Keluar Server',
+                desc: 'Dikirim ke 1 grup saat IP keluar berubah atau ditolak Digiflazz (bisa diset via /cekip pakaisini)',
+                waKey: 'WHATSAPP_OUTBOUND_IP_GROUP',
+                tgKey: 'TELEGRAM_OUTBOUND_IP_CHAT_ID',
+                waReady: status.logChannels.whatsapp?.outboundIpLog,
+                tgReady: status.logChannels.telegram?.outboundIpLog,
               },
             ].map((ch) => (
               <div key={ch.title} className="p-3.5 rounded-lg bg-[#0f1727] border border-[#1f2b42] space-y-2">

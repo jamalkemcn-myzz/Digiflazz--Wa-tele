@@ -144,6 +144,7 @@ export interface SafeConfigSummary {
       successLog?: boolean;
       failedLog?: boolean;
       testimony?: boolean;
+      outboundIpLog?: boolean;
     };
     telegram?: {
       serviceLog?: boolean;
@@ -151,6 +152,7 @@ export interface SafeConfigSummary {
       successLog?: boolean;
       failedLog?: boolean;
       testimony?: boolean;
+      outboundIpLog?: boolean;
     };
   };
 }

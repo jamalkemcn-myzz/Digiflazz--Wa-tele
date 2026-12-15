@@ -52,6 +52,7 @@ import {
 import {
   fetchPublicOutboundIp,
   getOutboundIpMonitorState,
+  getOutboundIpTargetGroupOverride,
   recordObservedOutboundIp,
 } from '../../services/outbound-ip-monitor.service';
 import {
@@ -681,13 +682,25 @@ adminRouter.post('/refunds/adjust', (req: Request, res: Response, next) => {
 
 // H. BOT MANAGEMENT
 adminRouter.get('/bots/status', requirePermission('bots:read'), (_req: Request, res: Response) => {
+  const summaryChannels = getSafeConfigSummary().logChannels;
+  const ipOverride = getOutboundIpTargetGroupOverride();
+  const mergedLogChannels = {
+    whatsapp: {
+      ...summaryChannels.whatsapp,
+      outboundIpLog: summaryChannels.whatsapp.outboundIpLog || ipOverride?.platform === 'WHATSAPP',
+    },
+    telegram: {
+      ...summaryChannels.telegram,
+      outboundIpLog: summaryChannels.telegram.outboundIpLog || ipOverride?.platform === 'TELEGRAM',
+    },
+  };
   res.json({
     ok: true,
     data: {
       whatsapp: whatsappService.getStatus(),
       telegram: telegramService.getStatus(),
       notifications: getNotificationQueueStats(),
-      logChannels: getSafeConfigSummary().logChannels,
+      logChannels: mergedLogChannels,
     },
   });
 });
