@@ -391,3 +391,31 @@ export interface CustomerUserItem {
   identities: CustomerIdentityItem[];
 }
 
+export interface OutboundIpHistoryEntry {
+  ip: string;
+  firstSeenAt: string;
+  lastSeenAt: string;
+  hitCount: number;
+}
+
+export interface OutboundIpMonitorSummary {
+  enabled: boolean;
+  intervalSeconds: number;
+  state: {
+    currentIp: string | null;
+    previousIp: string | null;
+    knownIps: OutboundIpHistoryEntry[];
+    lastCheckedAt: string | null;
+    lastChangedAt: string | null;
+    lastError: string | null;
+    changeCount: number;
+  };
+  target: {
+    mode: 'GROUP' | 'ADMIN_DM_FALLBACK';
+    platform: 'TELEGRAM' | 'WHATSAPP';
+    recipientId: string | null;
+    recipientCount: number;
+    source: 'OVERRIDE' | 'ENV_DEDICATED' | 'ENV_SERVICE_LOG' | 'ADMIN_DM_FALLBACK';
+    hasOverride: boolean;
+  };
+}

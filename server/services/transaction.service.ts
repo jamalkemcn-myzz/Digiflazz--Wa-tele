@@ -1995,6 +1995,69 @@ export function getCustomerTransactions(customerId: number, limit = 10) {
   }>;
 }
 
+export function getCustomerTransactionsPaginated(
+  customerId: number,
+  page = 1,
+  limit = 5
+): {
+  items: Array<{
+    transaction_id: string;
+    product_name_snapshot: string;
+    payment_amount: number;
+    transaction_status: TransactionStatus;
+    payment_status: PaymentStatus;
+    supplier_status: SupplierStatus;
+    destination: string;
+    created_at: string;
+    completed_at: string | null;
+  }>;
+  pagination: {
+    page: number;
+    limit: number;
+    total: number;
+    totalPages: number;
+  };
+} {
+  const db = getDb();
+  const safeLimit = Math.max(1, Math.min(20, Math.floor(limit)));
+  const totalRow = db
+    .prepare('SELECT COUNT(*) as cnt FROM transactions WHERE customer_id = ?')
+    .get(customerId) as { cnt: number };
+  const total = Number(totalRow?.cnt || 0);
+  const totalPages = Math.max(1, Math.ceil(total / safeLimit));
+  const safePage = Math.max(1, Math.min(totalPages, Math.floor(page)));
+  const offset = (safePage - 1) * safeLimit;
+
+  const items = db
+    .prepare(
+      `SELECT transaction_id, product_name_snapshot, payment_amount, transaction_status, payment_status, supplier_status, destination, created_at, completed_at
+       FROM transactions
+       WHERE customer_id = ?
+       ORDER BY id DESC LIMIT ? OFFSET ?`
+    )
+    .all(customerId, safeLimit, offset) as Array<{
+    transaction_id: string;
+    product_name_snapshot: string;
+    payment_amount: number;
+    transaction_status: TransactionStatus;
+    payment_status: PaymentStatus;
+    supplier_status: SupplierStatus;
+    destination: string;
+    created_at: string;
+    completed_at: string | null;
+  }>;
+
+  return {
+    items,
+    pagination: {
+      page: safePage,
+      limit: safeLimit,
+      total,
+      totalPages,
+    },
+  };
+}
+
 export function getOverviewMetrics() {
   const db = getDb();
   const now = new Date();

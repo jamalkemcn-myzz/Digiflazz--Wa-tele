@@ -69,7 +69,11 @@ import {
   extractIpFromDigiflazzRejection,
   fetchPublicOutboundIp,
   getOutboundIpMonitorState,
+  isOutboundIpMonitorEnabled,
+  reportDigiflazzIpRejection,
+  resetOutboundIpMonitorState,
   resolveOutboundIpTarget,
+  setOutboundIpTargetGroup,
 } from './outbound-ip-monitor.service';
 
 interface TestBotButton {
@@ -7171,6 +7175,591 @@ test('Outbound IP monitor routes logs to 1 group (dedicated / service fallback /
     else process.env.TELEGRAM_SERVICE_LOG_CHAT_ID = prevTgGroup;
     if (prevTgIpGroup === undefined) delete process.env.TELEGRAM_OUTBOUND_IP_CHAT_ID;
     else process.env.TELEGRAM_OUTBOUND_IP_CHAT_ID = prevTgIpGroup;
+    refreshConfig(process.env);
+  }
+});
+
+test('61. Dashboard Outbound IP Monitor endpoints allow ON/OFF toggle, manual check, history reset, RC45 guard, and enforce RBAC', async () => {
+  const db = getDb();
+  const origFetch = globalThis.fetch;
+  const prevTgEnabled = process.env.TELEGRAM_ENABLED;
+  const prevTgToken = process.env.TELEGRAM_BOT_TOKEN;
+  process.env.TELEGRAM_ENABLED = 'true';
+  process.env.TELEGRAM_BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN || '123456:test-token';
+  refreshConfig(process.env);
+
+  const app = createExpressApp();
+  const server = await new Promise<http.Server>((resolve) => {
+    const s = app.listen(0, '127.0.0.1', () => resolve(s));
+  });
+
+  const authHeader = `Basic ${Buffer.from('testowner:test-strong-password-999').toString('base64')}`;
+
+  try {
+    const port = (server.address() as { port: number }).port;
+    const baseUrl = `http://127.0.0.1:${port}`;
+
+    // Start from a clean state with override target configured
+    resetOutboundIpMonitorState({ resetTargetGroup: true });
+    setOutboundIpTargetGroup({ rawChatId: '-100555666', platform: 'TELEGRAM', setBy: 'test' });
+
+    // 1. GET /api/admin/settings includes outboundIpMonitor summary
+    const initialRes = await fetch(`${baseUrl}/api/admin/settings`, {
+      headers: { Authorization: authHeader },
+    });
+    assert.equal(initialRes.status, 200);
+    const initialJson = (await initialRes.json()) as {
+      ok: boolean;
+      data: {
+        outboundIpMonitor: {
+          enabled: boolean;
+          target: { mode: string; recipientId: string | null; hasOverride: boolean };
+          state: { currentIp: string | null; knownIps: unknown[]; changeCount: number };
+        };
+      };
+    };
+    assert.equal(initialJson.ok, true);
+    assert.equal(initialJson.data.outboundIpMonitor.enabled, true);
+    assert.equal(initialJson.data.outboundIpMonitor.target.hasOverride, true);
+    assert.equal(initialJson.data.outboundIpMonitor.target.recipientId, '-100555666');
+    assert.equal(initialJson.data.outboundIpMonitor.state.currentIp, null);
+
+    // 2. Invalid payload on PUT toggle returns 400
+    const badToggleRes = await fetch(`${baseUrl}/api/admin/settings/outbound-ip-monitor`, {
+      method: 'PUT',
+      headers: { Authorization: authHeader, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled: 'yes' }),
+    });
+    assert.equal(badToggleRes.status, 400);
+
+    // 3. Turn OFF IP monitor via dashboard -> persisted and suppresses Digiflazz RC 45 capture
+    const disableRes = await fetch(`${baseUrl}/api/admin/settings/outbound-ip-monitor`, {
+      method: 'PUT',
+      headers: { Authorization: authHeader, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled: false }),
+    });
+    assert.equal(disableRes.status, 200);
+    const disableJson = (await disableRes.json()) as {
+      ok: boolean;
+      data: { enabled: boolean };
+    };
+    assert.equal(disableJson.data.enabled, false);
+    assert.equal(isOutboundIpMonitorEnabled(), false);
+
+    reportDigiflazzIpRejection('45', 'IP Anda tidak kami kenali: 198.51.100.99');
+    assert.equal(getOutboundIpMonitorState().currentIp, null, 'RC 45 capture must be ignored while disabled');
+
+    // 4. Turn ON again -> manual check records IP & RC 45 works again
+    const enableRes = await fetch(`${baseUrl}/api/admin/settings/outbound-ip-monitor`, {
+      method: 'PUT',
+      headers: { Authorization: authHeader, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled: true }),
+    });
+    assert.equal(enableRes.status, 200);
+    assert.equal(isOutboundIpMonitorEnabled(), true);
+
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.startsWith(baseUrl)) {
+        return origFetch(input, init);
+      }
+      return new Response(JSON.stringify({ ip: '198.51.100.42' }), { status: 200 });
+    }) as typeof fetch;
+
+    const checkRes1 = await fetch(`${baseUrl}/api/admin/settings/outbound-ip-monitor/check`, {
+      method: 'POST',
+      headers: { Authorization: authHeader, 'Content-Type': 'application/json' },
+    });
+    assert.equal(checkRes1.status, 200);
+    const checkJson1 = (await checkRes1.json()) as {
+      ok: boolean;
+      data: {
+        checkOk: boolean;
+        ip: string | null;
+        changed: boolean;
+        monitor: { state: { currentIp: string | null; knownIps: Array<{ ip: string }> } };
+      };
+    };
+    assert.equal(checkJson1.data.checkOk, true);
+    assert.equal(checkJson1.data.ip, '198.51.100.42');
+    assert.equal(checkJson1.data.changed, false);
+    assert.equal(checkJson1.data.monitor.state.currentIp, '198.51.100.42');
+
+    // Simulate a second IP so changeCount and knownIps grow
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.startsWith(baseUrl)) {
+        return origFetch(input, init);
+      }
+      return new Response(JSON.stringify({ ip: '198.51.100.43' }), { status: 200 });
+    }) as typeof fetch;
+
+    const checkRes2 = await fetch(`${baseUrl}/api/admin/settings/outbound-ip-monitor/check`, {
+      method: 'POST',
+      headers: { Authorization: authHeader, 'Content-Type': 'application/json' },
+    });
+    assert.equal(checkRes2.status, 200);
+    const checkJson2 = (await checkRes2.json()) as {
+      data: {
+        changed: boolean;
+        monitor: { state: { currentIp: string | null; previousIp: string | null; changeCount: number; knownIps: unknown[] } };
+      };
+    };
+    assert.equal(checkJson2.data.changed, true);
+    assert.equal(checkJson2.data.monitor.state.currentIp, '198.51.100.43');
+    assert.equal(checkJson2.data.monitor.state.previousIp, '198.51.100.42');
+    assert.equal(checkJson2.data.monitor.state.changeCount, 1);
+    assert.equal(checkJson2.data.monitor.state.knownIps.length, 2);
+
+    // 5. Reset history keeps override when resetTargetGroup is false
+    const resetHistoryRes = await fetch(`${baseUrl}/api/admin/settings/outbound-ip-monitor/reset`, {
+      method: 'POST',
+      headers: { Authorization: authHeader, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ resetTargetGroup: false }),
+    });
+    assert.equal(resetHistoryRes.status, 200);
+    const resetHistoryJson = (await resetHistoryRes.json()) as {
+      ok: boolean;
+      data: {
+        state: { currentIp: string | null; previousIp: string | null; changeCount: number; knownIps: unknown[] };
+        target: { hasOverride: boolean; recipientId: string | null };
+      };
+    };
+    assert.equal(resetHistoryJson.data.state.currentIp, null);
+    assert.equal(resetHistoryJson.data.state.previousIp, null);
+    assert.equal(resetHistoryJson.data.state.changeCount, 0);
+    assert.equal(resetHistoryJson.data.state.knownIps.length, 0);
+    assert.equal(resetHistoryJson.data.target.hasOverride, true);
+
+    // 6. Reset with resetTargetGroup: true clears group override too
+    const resetFullRes = await fetch(`${baseUrl}/api/admin/settings/outbound-ip-monitor/reset`, {
+      method: 'POST',
+      headers: { Authorization: authHeader, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ resetTargetGroup: true }),
+    });
+    assert.equal(resetFullRes.status, 200);
+    const resetFullJson = (await resetFullRes.json()) as {
+      data: { target: { hasOverride: boolean } };
+    };
+    assert.equal(resetFullJson.data.target.hasOverride, false);
+
+    // 7. RBAC: OPERATOR role lacks settings:write & bots:manage so toggle and reset return 403
+    const ownerIdentity = db
+      .prepare("SELECT admin_id FROM admin_identities WHERE platform = 'DASHBOARD' AND platform_user_id = ?")
+      .get('testowner') as { admin_id: number } | undefined;
+    const opAdmin = createAdmin(
+      {
+        name: 'Operator Uji IP',
+        role: 'OPERATOR',
+        platform: 'DASHBOARD',
+        platformUserId: 'op_ip_test',
+      },
+      { id: 'TEST_SYSTEM', role: 'OWNER' }
+    );
+    if (ownerIdentity) {
+      db.prepare("UPDATE admin_identities SET admin_id = ? WHERE platform = 'DASHBOARD' AND platform_user_id = ?")
+        .run(opAdmin.id, 'testowner');
+    }
+    try {
+      const opToggleRes = await fetch(`${baseUrl}/api/admin/settings/outbound-ip-monitor`, {
+        method: 'PUT',
+        headers: { Authorization: authHeader, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: false }),
+      });
+      assert.equal(opToggleRes.status, 403);
+
+      const opResetRes = await fetch(`${baseUrl}/api/admin/settings/outbound-ip-monitor/reset`, {
+        method: 'POST',
+        headers: { Authorization: authHeader, 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      assert.equal(opResetRes.status, 403);
+    } finally {
+      if (ownerIdentity) {
+        db.prepare("UPDATE admin_identities SET admin_id = ? WHERE platform = 'DASHBOARD' AND platform_user_id = ?")
+          .run(ownerIdentity.admin_id, 'testowner');
+      }
+      db.prepare('DELETE FROM admin_identities WHERE admin_id = ?').run(opAdmin.id);
+      db.prepare('DELETE FROM admins WHERE id = ?').run(opAdmin.id);
+    }
+  } finally {
+    globalThis.fetch = origFetch;
+    db.prepare('DELETE FROM settings WHERE setting_key IN (?, ?, ?)').run(
+      'outbound_ip_monitor_enabled',
+      'outbound_ip_monitor_state',
+      'outbound_ip_target_group'
+    );
+    if (prevTgEnabled === undefined) delete process.env.TELEGRAM_ENABLED;
+    else process.env.TELEGRAM_ENABLED = prevTgEnabled;
+    if (prevTgToken === undefined) delete process.env.TELEGRAM_BOT_TOKEN;
+    else process.env.TELEGRAM_BOT_TOKEN = prevTgToken;
+    refreshConfig(process.env);
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test('62. Telegram Customer UI/UX Overhaul: menu, catalog hierarchy, pagination, search, confirmation, QRIS invoice, profile & paginated history', async () => {
+  const db = getDb();
+  const actor = { id: 'testowner', role: 'OWNER' as const };
+  const { createCategory } = await import('./product.service');
+  const { getTelegramMainMenuButtons, toTelegramHtml } = await import('../bots/telegram.command-handler');
+
+  const tgUserId = '998877661';
+  const username = 'ui_ux_tester';
+  const displayName = 'Budi Santoso';
+  const custRes = resolveOrCreateCustomer({
+    platform: 'TELEGRAM',
+    platformUserId: tgUserId,
+    platformUsername: username,
+  });
+
+  // Top up balance so confirmation shows both Saldo & QRIS options
+  applyManualRefundOrAdjustment(
+    {
+      customerId: custRes.customer.id,
+      entryType: 'MANUAL_ADJUSTMENT_CREDIT',
+      amount: 100000,
+      reason: 'Modal uji UI/UX',
+    },
+    actor
+  );
+
+  // Create dedicated category + multi-brand, multi-series, multi-duration, >6 products to test pagination
+  const cat = createCategory({ name: 'UIUX Paket Data', marginType: 'FIXED', marginValue: 1000 }, actor);
+  upsertProduct(
+    {
+      sku: 'UIUX-ALT-1',
+      name: 'Indosat Freedom 5GB',
+      categoryId: cat.id,
+      brand: 'Indosat',
+      supplierPrice: 12000,
+      marginType: 'FIXED',
+      marginValue: 1000,
+    },
+    actor
+  );
+
+  const happyProducts = [
+    { sku: 'UIUX-TRI-H1', name: 'Tri Data Happy 2GB 3 Hari', price: 8000 },
+    { sku: 'UIUX-TRI-H2', name: 'Tri Data Happy 4GB 5 Hari', price: 12000 },
+    { sku: 'UIUX-TRI-H3', name: 'Tri Data Happy 6GB 7 Hari', price: 15000 },
+    { sku: 'UIUX-TRI-H4', name: 'Tri Data Happy 10GB 14 Hari', price: 22000 },
+    { sku: 'UIUX-TRI-H5', name: 'Tri Data Happy 15GB 28 Hari', price: 32000 },
+    { sku: 'UIUX-TRI-H6', name: 'Tri Data Happy 20GB 30 Hari', price: 42000 },
+    { sku: 'UIUX-TRI-H7', name: 'Tri Data Happy 30GB 30 Hari', price: 58000 },
+    { sku: 'UIUX-TRI-C1', name: 'Tri Data Combo 8GB 30 Hari', price: 29000 },
+  ];
+  for (const item of happyProducts) {
+    upsertProduct(
+      {
+        sku: item.sku,
+        name: item.name,
+        categoryId: cat.id,
+        brand: 'Tri',
+        description: `Kuota utama 24 jam (${item.sku})`,
+        supplierPrice: item.price - 1000,
+        marginType: 'FIXED',
+        marginValue: 1000,
+      },
+      actor
+    );
+  }
+
+  const recordRun = async (fn: (t: {
+    reply: (text: string, buttons?: Array<Array<{ text: string; callbackData?: string; url?: string }>>) => Promise<void>;
+    sendQris: (caption: string, qris?: { qrString?: string; qrUrl?: string }, buttons?: Array<Array<{ text: string; callbackData?: string; url?: string }>>) => Promise<number | null>;
+    answerCbQuery: (text?: string, showAlert?: boolean) => Promise<void>;
+    sendStatusMessage: (text: string) => Promise<() => Promise<void>>;
+  }) => Promise<void>) => {
+    const replies: Array<{ text: string; buttons?: Array<Array<{ text: string; callbackData?: string; url?: string }>> }> = [];
+    const qrisSent: Array<{ caption: string; buttons?: Array<Array<{ text: string; callbackData?: string; url?: string }>> }> = [];
+    const alerts: Array<{ text?: string; showAlert?: boolean }> = [];
+    const statuses: string[] = [];
+    await fn({
+      async reply(text, buttons) {
+        replies.push({ text, buttons });
+      },
+      async sendQris(caption, _qris, buttons) {
+        qrisSent.push({ caption, buttons });
+        return 8801;
+      },
+      async answerCbQuery(text, showAlert) {
+        alerts.push({ text, showAlert });
+      },
+      async sendStatusMessage(text) {
+        statuses.push(text);
+        return async () => {};
+      },
+    });
+    return { replies, qrisSent, alerts, statuses };
+  };
+
+  // 1. Main Menu (/start) has 6 crisp buttons & clean layout
+  const startRes = await recordRun((t) =>
+    dispatchTelegramCommand(t, { userId: tgUserId, username, displayName, text: '/start' })
+  );
+  assert.equal(startRes.replies.length, 1);
+  assert.match(startRes.replies[0].text, /Info Akun/);
+  assert.match(startRes.replies[0].text, /ID User:/);
+  const flatMenuBtns = (startRes.replies[0].buttons || getTelegramMainMenuButtons()).flat().map((b) => b.text);
+  assert.equal(flatMenuBtns.length, 6);
+  for (const label of [
+    'Kategori Produk',
+    'Daftar Produk',
+    'Profil & Saldo',
+    'Redeem Voucher',
+    'Riwayat Transaksi',
+    'Hubungi Admin',
+  ]) {
+    assert.ok(flatMenuBtns.some((t) => t.includes(label)), `Missing main menu button ${label}`);
+  }
+
+  // 2. Category -> Operator -> Series (shows count & mulai Rp) -> Duration (shows durasi & paket) -> Paginated List (Halaman 1/2)
+  const catRes = await recordRun((t) => dispatchTelegramCallback(t, { data: 'CAT_LIST', userId: tgUserId, username }));
+  assert.match(catRes.replies[0].text, /Kategori Produk/);
+  const catBtn = catRes.replies[0].buttons!.flat().find((b) => b.text.includes('UIUX Paket Data'));
+  assert.ok(catBtn?.callbackData);
+
+  const brandRes = await recordRun((t) =>
+    dispatchTelegramCallback(t, { data: catBtn!.callbackData!, userId: tgUserId, username })
+  );
+  assert.match(brandRes.replies[0].text, /Pilih Brand|Pilih Operator/);
+  const triBtn = brandRes.replies[0].buttons!.flat().find((b) => b.text.includes('Tri'));
+  assert.ok(triBtn?.callbackData);
+
+  const seriesRes = await recordRun((t) =>
+    dispatchTelegramCallback(t, { data: triBtn!.callbackData!, userId: tgUserId, username })
+  );
+  assert.match(seriesRes.replies[0].text, /\*Happy\* — \d+ produk • mulai Rp/);
+  const happySeriesBtn = seriesRes.replies[0].buttons!.flat().find((b) => b.text.includes('Happy'));
+  assert.ok(happySeriesBtn?.callbackData);
+
+  const durRes = await recordRun((t) =>
+    dispatchTelegramCallback(t, { data: happySeriesBtn!.callbackData!, userId: tgUserId, username })
+  );
+  assert.match(durRes.replies[0].text, /Pilih Durasi Masa Aktif/);
+  assert.match(durRes.replies[0].text, /\d+ paket • mulai Rp/);
+  const durAllBtn = durRes.replies[0].buttons!.flat().find((b) => b.callbackData === 'SELDUR_ALL');
+  assert.ok(durAllBtn);
+
+  const page1Res = await recordRun((t) =>
+    dispatchTelegramCallback(t, { data: 'SELDUR_ALL', userId: tgUserId, username })
+  );
+  assert.match(page1Res.replies[0].text, /Halaman \*1\/2\* • 7 produk/);
+  assert.match(page1Res.replies[0].text, /\*1\.\* Tri Data Happy/);
+  assert.match(page1Res.replies[0].text, /💰 Rp/);
+  const p1Btns = page1Res.replies[0].buttons!.flat();
+  assert.ok(p1Btns.some((b) => b.text === '📄 1/2'));
+  const nextBtn = p1Btns.find((b) => b.callbackData?.startsWith('PGFL_2'));
+  assert.ok(nextBtn?.callbackData);
+
+  const page2Res = await recordRun((t) =>
+    dispatchTelegramCallback(t, { data: nextBtn!.callbackData!, userId: tgUserId, username })
+  );
+  assert.match(page2Res.replies[0].text, /Halaman \*2\/2\* • 7 produk/);
+  assert.match(page2Res.replies[0].text, /\*7\.\* Tri Data Happy 30GB 30 Hari/);
+
+  // 3. Search flow inside catalog
+  const searchPrompt = await recordRun((t) =>
+    dispatchTelegramCallback(t, { data: 'CARI_PRODUK', userId: tgUserId, username })
+  );
+  assert.match(searchPrompt.replies[0].text, /Pencarian Produk/);
+  const searchResult = await recordRun((t) =>
+    dispatchTelegramCommand(t, { userId: tgUserId, username, text: 'Happy 30GB' })
+  );
+  assert.match(searchResult.replies[0].text, /Tri Data Happy 30GB 30 Hari/);
+
+  // 4. Select product -> destination -> Order Confirmation -> QRIS Invoice -> STATUS_ popup -> CANCEL_TX_
+  const pickRes = await recordRun((t) =>
+    dispatchTelegramCallback(t, { data: 'BUY_SKU_UIUX-TRI-H1', userId: tgUserId, username })
+  );
+  assert.match(pickRes.replies[0].text, /Masukkan Nomor Tujuan/);
+
+  const confirmRes = await recordRun((t) =>
+    dispatchTelegramCommand(t, { userId: tgUserId, username, text: '089912345678' })
+  );
+  const confirmText = confirmRes.replies[0].text;
+  assert.match(confirmText, /Rincian Pesanan/);
+  assert.match(confirmText, /Konfirmasi Pembayaran/);
+  assert.match(confirmText, /Produk: \*Tri Data Happy 2GB 3 Hari\*/);
+  assert.match(confirmText, /Nomor Tujuan: 089912345678/);
+  assert.match(confirmText, /Harga Produk: Rp8\.000/);
+  assert.match(confirmText, /Total Bayar: Rp8\.000/);
+  assert.match(confirmText, /Saldo Anda: Rp100\.000/);
+  assert.match(confirmText, /Keterangan: Kuota utama 24 jam/);
+
+  const prevFetch = globalThis.fetch;
+  const prevGwUrl = process.env.PAYMENT_GATEWAY_BASE_URL;
+  const prevGwKey = process.env.PAYMENT_GATEWAY_API_KEY;
+  const prevGwSec = process.env.PAYMENT_GATEWAY_SECRET;
+  const prevGwMer = process.env.PAYMENT_GATEWAY_MERCHANT_ID;
+  const prevGwCreate = process.env.PAYMENT_GATEWAY_CREATE_PATH;
+  const prevGwStatus = process.env.PAYMENT_GATEWAY_STATUS_PATH;
+
+  process.env.PAYMENT_GATEWAY_BASE_URL = 'https://pay.example.test';
+  process.env.PAYMENT_GATEWAY_API_KEY = 'uiux-test-key';
+  process.env.PAYMENT_GATEWAY_SECRET = 'uiux-test-secret';
+  process.env.PAYMENT_GATEWAY_MERCHANT_ID = 'MERCH_UIUX';
+  process.env.PAYMENT_GATEWAY_CREATE_PATH = '/create-qris';
+  process.env.PAYMENT_GATEWAY_STATUS_PATH = '/check-payment';
+  refreshConfig(process.env);
+
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const urlStr = typeof input === 'string' ? input : input.toString();
+    if (urlStr.includes('/check-payment')) {
+      return new Response(
+        JSON.stringify({
+          status: 'success',
+          data: { trx_id: 'GW-UIUX-001', status: 'PENDING' },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    return new Response(
+      JSON.stringify({
+        status: 'success',
+        data: {
+          trx_id: 'GW-UIUX-001',
+          qris_url: 'https://pay.example.test/qris/GW-UIUX-001',
+          qr_string: '000201010212UIUXTEST',
+          amount: 8000,
+          status: 'PENDING',
+        },
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    );
+  }) as typeof fetch;
+
+  try {
+    const qrisOrderRes = await recordRun((t) =>
+      dispatchTelegramCallback(t, { data: 'CONFIRM_ORDER', userId: tgUserId, username })
+    );
+    assert.equal(qrisOrderRes.qrisSent.length, 1);
+    const caption = qrisOrderRes.qrisSent[0].caption;
+    assert.match(caption, /INVOICE PEMBAYARAN QRIS/);
+    assert.match(caption, /NOMINAL PEMBAYARAN\*\n💰 \*Rp8\.000\*/);
+    assert.match(caption, /Status: ⏳ Menunggu Pembayaran/);
+    assert.match(caption, /ID Transaksi: TRX-/);
+    assert.match(caption, /Produk: Tri Data Happy 2GB 3 Hari/);
+    assert.match(caption, /Nomor Tujuan: 089912345678/);
+    assert.match(caption, /Kedaluwarsa:/);
+    assert.match(caption, /Instruksi Pembayaran/);
+    assert.ok(caption.length < 860, 'QRIS invoice caption must stay safely below Telegram caption cap');
+
+    const statusBtn = qrisOrderRes.qrisSent[0].buttons!.flat().find((b) => b.callbackData?.startsWith('STATUS_'));
+    const cancelBtn = qrisOrderRes.qrisSent[0].buttons!.flat().find((b) => b.callbackData?.startsWith('CANCEL_TX_'));
+    assert.ok(statusBtn?.callbackData && cancelBtn?.callbackData);
+    const qrisTxId = statusBtn!.callbackData!.replace('STATUS_', '');
+
+    const statusAlertRes = await recordRun((t) =>
+      dispatchTelegramCallback(t, { data: statusBtn!.callbackData!, userId: tgUserId, username })
+    );
+    assert.equal(statusAlertRes.alerts.length, 1);
+    assert.match(statusAlertRes.alerts[0].text || '', /⏳ Pending/);
+
+    // Age transaction >35s so cancellation is allowed
+    db.prepare(`UPDATE transactions SET created_at = ? WHERE transaction_id = ?`).run(
+      new Date(Date.now() - 60_000).toISOString(),
+      qrisTxId
+    );
+    const cancelRes = await recordRun((t) =>
+      dispatchTelegramCallback(t, { data: cancelBtn!.callbackData!, userId: tgUserId, username })
+    );
+    assert.match(cancelRes.replies[0].text, /Pesanan DIBATALKAN/);
+    assert.match(cancelRes.replies[0].text, /🚫 Dibatalkan/);
+
+    // Clear post-cancel cooldown before placing 6 balance orders for history pagination verification
+    db.prepare('DELETE FROM cooldowns WHERE customer_id = ?').run(custRes.customer.id);
+
+    // 5. Balance order & Profile + Paginated Riwayat Transaksi (>5 orders across statuses)
+    for (let i = 0; i < 6; i++) {
+      await recordRun((t) =>
+        dispatchTelegramCallback(t, { data: 'BUY_SKU_UIUX-TRI-H1', userId: tgUserId, username })
+      );
+      await recordRun((t) =>
+        dispatchTelegramCommand(t, { userId: tgUserId, username, text: `08991234500${i}` })
+      );
+      const balOrderRes = await recordRun((t) =>
+        dispatchTelegramCallback(t, { data: 'CONFIRM_ORDER_BALANCE', userId: tgUserId, username })
+      );
+      assert.match(balOrderRes.replies[0].text, /Pembayaran via Saldo Berhasil/);
+      const latest = db
+        .prepare('SELECT transaction_id FROM transactions WHERE customer_id = ? ORDER BY id DESC LIMIT 1')
+        .get(custRes.customer.id) as { transaction_id: string };
+      if (i % 2 === 0) {
+        db.prepare(`UPDATE transactions SET transaction_status = 'SUCCESS', supplier_sn = 'SN-OK-123' WHERE transaction_id = ?`).run(
+          latest.transaction_id
+        );
+      } else if (i === 1) {
+        db.prepare(`UPDATE transactions SET transaction_status = 'FAILED' WHERE transaction_id = ?`).run(
+          latest.transaction_id
+        );
+      } else if (i === 3) {
+        db.prepare(`UPDATE transactions SET transaction_status = 'REFUNDED' WHERE transaction_id = ?`).run(
+          latest.transaction_id
+        );
+      }
+      db.prepare(`UPDATE transactions SET created_at = ? WHERE transaction_id = ?`).run(
+        new Date(Date.now() - 60_000).toISOString(),
+        latest.transaction_id
+      );
+    }
+
+    const profileRes = await recordRun((t) =>
+      dispatchTelegramCallback(t, { data: 'MY_PROFILE', userId: tgUserId, username, displayName })
+    );
+    const profText = profileRes.replies[0].text;
+    assert.match(profText, /Profil Pengguna/);
+    assert.match(profText, /• ID: 998877661/);
+    assert.match(profText, /• Nama: Budi Santoso/);
+    assert.match(profText, /• Username: @?ui_ux_tester/);
+    assert.match(profText, /• Status Akun: Aktif • Member/);
+    assert.match(profText, /• Saldo: Rp/);
+    assert.match(profText, /• Transaksi: \d+ berhasil dari 7 order/);
+
+    const histPage1 = await recordRun((t) =>
+      dispatchTelegramCallback(t, { data: 'MY_HISTORY', userId: tgUserId, username })
+    );
+    assert.match(histPage1.replies[0].text, /Riwayat Transaksi \(998877661\)/);
+    assert.match(histPage1.replies[0].text, /Halaman \*1\/2\* \(7 transaksi\)/);
+    assert.match(histPage1.replies[0].text, /✅ Berhasil|⏳ Pending|❌ Gagal|🚫 Dibatalkan/);
+
+    const histNext = histPage1.replies[0].buttons!.flat().find((b) => b.callbackData === 'HIST_PAGE_2');
+    assert.ok(histNext);
+    const histPage2 = await recordRun((t) =>
+      dispatchTelegramCallback(t, { data: 'HIST_PAGE_2', userId: tgUserId, username })
+    );
+    assert.match(histPage2.replies[0].text, /Halaman \*2\/2\* \(7 transaksi\)/);
+    assert.match(histPage2.replies[0].text, /🚫 Dibatalkan/);
+
+    const detailBtn = histPage1.replies[0].buttons!.flat().find((b) => b.callbackData?.startsWith('HIST_TX_'));
+    assert.ok(detailBtn?.callbackData);
+    const detailRes = await recordRun((t) =>
+      dispatchTelegramCallback(t, { data: detailBtn!.callbackData!, userId: tgUserId, username })
+    );
+    assert.match(detailRes.replies[0].text, /Detail Transaksi/);
+    assert.match(detailRes.replies[0].text, /ID Transaksi: TRX-/);
+
+    // 6. Verify toTelegramHtml wraps IDs & destinations into <code> while preserving @username plain
+    const htmlProfile = toTelegramHtml(profText);
+    assert.ok(htmlProfile.includes('<code>998877661</code>'));
+    assert.ok(!htmlProfile.includes('<code>@ui_ux_tester</code>'));
+    const htmlHistory = toTelegramHtml(histPage1.replies[0].text);
+    assert.ok(htmlHistory.includes('(<code>998877661</code>)'));
+  } finally {
+    globalThis.fetch = prevFetch;
+    if (prevGwUrl === undefined) delete process.env.PAYMENT_GATEWAY_BASE_URL;
+    else process.env.PAYMENT_GATEWAY_BASE_URL = prevGwUrl;
+    if (prevGwKey === undefined) delete process.env.PAYMENT_GATEWAY_API_KEY;
+    else process.env.PAYMENT_GATEWAY_API_KEY = prevGwKey;
+    if (prevGwSec === undefined) delete process.env.PAYMENT_GATEWAY_SECRET;
+    else process.env.PAYMENT_GATEWAY_SECRET = prevGwSec;
+    if (prevGwMer === undefined) delete process.env.PAYMENT_GATEWAY_MERCHANT_ID;
+    else process.env.PAYMENT_GATEWAY_MERCHANT_ID = prevGwMer;
+    if (prevGwCreate === undefined) delete process.env.PAYMENT_GATEWAY_CREATE_PATH;
+    else process.env.PAYMENT_GATEWAY_CREATE_PATH = prevGwCreate;
+    if (prevGwStatus === undefined) delete process.env.PAYMENT_GATEWAY_STATUS_PATH;
+    else process.env.PAYMENT_GATEWAY_STATUS_PATH = prevGwStatus;
     refreshConfig(process.env);
   }
 });

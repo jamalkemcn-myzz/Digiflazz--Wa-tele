@@ -1,6 +1,11 @@
 import type { AppConfig } from '../config/env';
+import type { TransactionStatus } from '../domain/state-machine';
 import { extractWhatsappPhoneFromJid } from '../domain/masking';
 import type { CustomerProfileSummary } from '../services/customer.service';
+
+export function formatRupiah(amount: number): string {
+  return `Rp${Math.round(amount).toLocaleString('id-ID')}`;
+}
 
 export function resolveDisplayName(
   displayName?: string | null,
@@ -29,6 +34,68 @@ export function formatRegistrationDate(iso: string, timezone = 'Asia/Jakarta'): 
   }
 }
 
+export function formatBotTimestamp(iso: string, timezone = 'Asia/Jakarta'): string {
+  const parsed = new Date(iso);
+  if (Number.isNaN(parsed.getTime())) return iso;
+  try {
+    return new Intl.DateTimeFormat('id-ID', {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+      timeZone: timezone,
+    }).format(parsed);
+  } catch {
+    return parsed.toISOString().slice(0, 16).replace('T', ' ');
+  }
+}
+
+export function formatBotTimeOnly(iso: string, timezone = 'Asia/Jakarta'): string {
+  const parsed = new Date(iso);
+  if (Number.isNaN(parsed.getTime())) return iso;
+  try {
+    const timeStr = new Intl.DateTimeFormat('id-ID', {
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+      timeZone: timezone,
+    }).format(parsed);
+    const tzShort = timezone === 'Asia/Jakarta' ? 'WIB' : timezone === 'Asia/Makassar' ? 'WITA' : timezone === 'Asia/Jayapura' ? 'WIT' : '';
+    return tzShort ? `${timeStr} ${tzShort}` : timeStr;
+  } catch {
+    return parsed.toISOString().slice(11, 16);
+  }
+}
+
+export function formatCustomerTxStatusBadge(status: TransactionStatus): string {
+  switch (status) {
+    case 'SUCCESS':
+      return '✅ Berhasil';
+    case 'CREATED':
+    case 'PENDING_PAYMENT':
+    case 'PAYMENT_PROCESSING':
+      return '⏳ Pending • Menunggu Bayar';
+    case 'PAID':
+    case 'PAID_PROCESSING':
+    case 'SUPPLIER_PENDING':
+    case 'SUPPLIER_PROCESSING':
+      return '⏳ Pending • Diproses';
+    case 'CANCELLED':
+      return '🚫 Dibatalkan';
+    case 'EXPIRED':
+      return '⌛ Kedaluwarsa';
+    case 'REFUNDED':
+      return '↩️ Gagal • Dana Dikembalikan';
+    case 'FAILED':
+    case 'REFUND_PENDING':
+    case 'UNKNOWN':
+    default:
+      return '❌ Gagal';
+  }
+}
+
 export function formatStartMessage(params: {
   displayName?: string | null;
   username?: string | null;
@@ -44,36 +111,49 @@ export function formatStartMessage(params: {
       ? 'Silakan pilih menu dengan membalas angka atau ketik perintah di bawah ini:'
       : 'Silakan pilih menu lewat tombol praktis di bawah tanpa perlu mengetik perintah manual:';
   return (
-    `Halo Kak ${name}!\n` +
-    `Selamat datang di ${params.shopName} — Layanan Pelanggan.\n` +
-    `${subtitle}\n\n` +
+    `⚡ *${params.shopName}*\n\n` +
+    `Halo Kak ${name}! 👋\n` +
+    `Selamat datang di ${params.shopName} — Layanan Pelanggan.\n\n` +
+    `📋 *Info Akun*\n` +
     `• ID User: ${params.userId}\n` +
-    `• Status: ${params.isAdmin ? 'Admin' : 'Member'}`
+    `• Status: ${params.isAdmin ? 'Admin' : 'Member'}\n\n` +
+    `${subtitle}`
   );
 }
 
 export function formatProfileMessage(
   summary: CustomerProfileSummary,
-  timezone = 'Asia/Jakarta'
+  timezone = 'Asia/Jakarta',
+  extra?: { displayName?: string | null; isAdmin?: boolean; totalTransactions?: number }
 ): string {
   const joinedDate = formatRegistrationDate(summary.joinedAt, timezone);
+  const cleanDisplayName = resolveDisplayName(extra?.displayName, summary.username, summary.userId);
+  const accountStatus = extra?.isAdmin ? 'Admin' : 'Aktif • Member';
+  const txSummaryLine =
+    typeof extra?.totalTransactions === 'number'
+      ? `• Transaksi: ${summary.successCount.toLocaleString('id-ID')} berhasil dari ${extra.totalTransactions.toLocaleString('id-ID')} order`
+      : `• Transaksi Sukses: ${summary.successCount.toLocaleString('id-ID')}x`;
+
   return (
     `👤 *Profil Pengguna*\n\n` +
-    `📊 *Akun*\n` +
+    `📋 *Informasi Akun*\n` +
     `• ID: ${summary.userId}\n` +
+    `• Nama: ${cleanDisplayName}\n` +
     `• Username: ${summary.username}\n` +
+    `• Status Akun: ${accountStatus}\n` +
     `• Bergabung: ${joinedDate}\n\n` +
-    `💵 *Keuangan*\n` +
-    `• Saldo: Rp ${summary.balance.toLocaleString('id-ID')}\n` +
+    `💳 *Keuangan & Transaksi*\n` +
+    `• Saldo: ${formatRupiah(summary.balance)}\n` +
+    `• Total Belanja: ${formatRupiah(summary.totalSpent)}\n` +
+    `${txSummaryLine}\n` +
     `• Poin Loyalitas: ${summary.loyaltyPoints.toLocaleString('id-ID')}\n` +
-    `• Tier: ${summary.tier}\n` +
-    `• Total Belanja: Rp ${summary.totalSpent.toLocaleString('id-ID')}`
+    `• Tier: ${summary.tier}`
   );
 }
 
 export function formatContactAdminMessage(cfg: AppConfig): string {
   const lines: string[] = [
-    `*Hubungi Admin — ${cfg.shopName}*`,
+    `👨‍💼 *Hubungi Admin — ${cfg.shopName}*`,
     '',
     'Butuh bantuan pesanan, kendala pembayaran QRIS, atau pertanyaan produk?',
   ];
@@ -95,7 +175,7 @@ export function formatContactAdminMessage(cfg: AppConfig): string {
     lines.push('', 'Silakan hubungi admin resmi toko melalui saluran chat ini.');
   }
 
-  lines.push('', 'Mohon sertakan *ID Transaksi* agar admin dapat membantu lebih cepat ya Kak.');
+  lines.push('', '💡 Sertakan *ID Transaksi* agar admin dapat membantu lebih cepat ya Kak.');
   return lines.join('\n');
 }
 
@@ -107,12 +187,12 @@ export function formatVoucherPromptMessage(
   const inputHint =
     platform === 'WHATSAPP'
       ? `Balas dengan *kode voucher* Anda sekarang (contoh: *KODEPROMO* atau *${exampleCmd}*).`
-      : `Kirimkan *kode voucher* Anda sekarang (contoh: KODEPROMO atau ${exampleCmd}).`;
+      : `Kirimkan *kode voucher* Anda sekarang.\nContoh: \`KODEPROMO\` atau \`${exampleCmd}\``;
 
   return (
     `🎟️ *Redeem Voucher*\n\n` +
     (activeVoucher
-      ? `Voucher aktif saat ini: *${activeVoucher}* (akan otomatis dipakai pada pesanan berikutnya).\n\n`
+      ? `Voucher aktif saat ini: \`${activeVoucher}\` (otomatis terpasang pada pesanan berikutnya).\n\n`
       : '') +
     `${inputHint}`
   );
@@ -132,17 +212,17 @@ export function formatVoucherSuccessMessage(
 ): string {
   const discountLabel =
     coupon.discountType === 'PERCENT'
-      ? `${coupon.discountValue}%${coupon.maxDiscount ? ` (maks. Rp ${coupon.maxDiscount.toLocaleString('id-ID')})` : ''}`
-      : `Rp ${coupon.discountValue.toLocaleString('id-ID')}`;
+      ? `${coupon.discountValue}%${coupon.maxDiscount ? ` (maks. ${formatRupiah(coupon.maxDiscount)})` : ''}`
+      : formatRupiah(coupon.discountValue);
 
   return (
     `✅ *Voucher Berhasil Diterapkan!*\n\n` +
-    `• Kode: *${coupon.code}*\n` +
+    `• Kode Kupon: ${coupon.code}\n` +
     `• Program: ${coupon.name}\n` +
     `• Potongan: ${discountLabel}\n` +
-    `• Min. Belanja: Rp ${coupon.minPurchase.toLocaleString('id-ID')}\n` +
+    `• Min. Belanja: ${formatRupiah(coupon.minPurchase)}\n` +
     `• Berlaku s/d: ${formatRegistrationDate(coupon.expiresAt, timezone)}\n\n` +
-    `Voucher akan otomatis terpasang saat Kakak memilih produk di *Daftar Produk*.`
+    `Voucher akan otomatis terpasang saat Kakak memesan produk di *Daftar Produk*.`
   );
 }
 
@@ -233,7 +313,7 @@ export function toTelegramHtml(raw: string): string {
 
     // 3b. Single-value labeled lines (exclude Username so @handles stay clickable, not tap-to-copy)
     const fullFieldMatch = current.match(
-      /^([ \t]*(?:[┣╰•][ \t]*)?(?:Order ID|ID Order|ID Transaksi|ID Request|ID Tiket|ID Ledger|ID User|User ID|Tujuan|Nomor Tujuan|SN\/Token|SN \/ Token|Ref Supp|Ref Pay|Gateway Ref|Ref Transaksi|Kode Kupon|Kode Voucher|No\. Rekening|Nominal Transfer|Kode|SKU|ID)[ \t]*:[ \t]*)(.+)$/
+      /^([ \t]*(?:[┣╰•][ \t]*)?(?:Order ID|ID Order|ID Transaksi|ID Pelanggan|ID Request|ID Tiket|ID Ledger|ID User|User ID|Tujuan|Nomor Tujuan|SN\/Token|SN \/ Token|Ref Supp|Ref Pay|Gateway Ref|Ref Transaksi|Kode Kupon|Kode Voucher|No\. Rekening|Nominal Transfer|Kode|SKU|ID)[ \t]*:[ \t]*)(.+)$/
     );
     if (fullFieldMatch && canWrapValue(fullFieldMatch[2])) {
       const trailing = fullFieldMatch[2].match(/[ \t]+$/)?.[0] || '';
@@ -284,7 +364,7 @@ export function toTelegramHtml(raw: string): string {
     }
 
     // 3h. Riwayat Transaksi (<userId>) header
-    const riwayatHdrMatch = current.match(/^(Riwayat Transaksi \()([^\)*\s\u0001]+)(\))$/);
+    const riwayatHdrMatch = current.match(/^((?:📜[ \t]*)?\*?Riwayat Transaksi\*?[ \t]*\()([^\)*\s\u0001]+)(\)\*?)$/);
     if (riwayatHdrMatch && canWrapValue(riwayatHdrMatch[2])) {
       current = `${riwayatHdrMatch[1]}${holdCode(riwayatHdrMatch[2])}${riwayatHdrMatch[3]}`;
     }

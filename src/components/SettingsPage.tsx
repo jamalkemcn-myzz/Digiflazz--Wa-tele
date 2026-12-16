@@ -1,6 +1,8 @@
 import React, { useEffect, useState } from 'react';
-import { HardDriveDownload, ShieldAlert, UserPlus, RefreshCw, RotateCcw, Plus, X, Activity } from 'lucide-react';
+import { HardDriveDownload, ShieldAlert, UserPlus, RefreshCw, RotateCcw, Plus, X, Activity, Globe, Power } from 'lucide-react';
 import { api } from '../api/client';
+import { CopyButton } from './CopyButton';
+import type { OutboundIpMonitorSummary } from '../types/admin';
 
 export function SettingsPage({ permissions }: { permissions: string[] }) {
   const [data, setData] = useState<any | null>(null);
@@ -28,9 +30,13 @@ export function SettingsPage({ permissions }: { permissions: string[] }) {
   } | null>(null);
   const [confDesc, setConfDesc] = useState('');
   const [confDescBusy, setConfDescBusy] = useState(false);
+  const [ipMonitorBusy, setIpMonitorBusy] = useState(false);
+  const [confirmResetIpMonitor, setConfirmResetIpMonitor] = useState(false);
+  const [resetIpTargetGroup, setResetIpTargetGroup] = useState(false);
 
   const canManageAdmins = permissions.includes('admins:manage');
   const canWriteSettings = permissions.includes('settings:write');
+  const canManageIpMonitor = canWriteSettings || permissions.includes('bots:manage');
 
   async function load() {
     setLoading(true);
@@ -96,11 +102,83 @@ export function SettingsPage({ permissions }: { permissions: string[] }) {
         outboundIp: res.data.outboundIp,
         balanceCheck: res.data.balanceCheck,
       });
-      setData((prev: any) => (prev ? { ...prev, digiflazzDiagnostic: res.data.env } : prev));
+      setData((prev: any) =>
+        prev
+          ? {
+              ...prev,
+              digiflazzDiagnostic: res.data.env,
+              ...(res.data.outboundIpMonitor ? { outboundIpMonitor: res.data.outboundIpMonitor } : {}),
+            }
+          : prev
+      );
     } catch (err) {
       setMessage({ type: 'err', text: err instanceof Error ? err.message : 'Gagal menjalankan diagnostik Digiflazz' });
     } finally {
       setDiagBusy(false);
+    }
+  }
+
+  async function handleToggleOutboundIpMonitor() {
+    const monitor = data?.outboundIpMonitor as OutboundIpMonitorSummary | undefined;
+    if (!monitor) return;
+    setIpMonitorBusy(true);
+    setMessage(null);
+    try {
+      const nextEnabled = !monitor.enabled;
+      const res = await api.setOutboundIpMonitorEnabled(nextEnabled);
+      setData((prev: any) => (prev ? { ...prev, outboundIpMonitor: res.data } : prev));
+      setMessage({
+        type: 'ok',
+        text: nextEnabled
+          ? `Monitor IP Keluar diaktifkan (pengecekan otomatis setiap ${res.data.intervalSeconds} detik).`
+          : 'Monitor IP Keluar dimatikan. Pengecekan berkala & alert RC 45 otomatis dihentikan sementara.',
+      });
+    } catch (err) {
+      setMessage({ type: 'err', text: err instanceof Error ? err.message : 'Gagal mengubah status Monitor IP Keluar' });
+    } finally {
+      setIpMonitorBusy(false);
+    }
+  }
+
+  async function handleCheckOutboundIpNow() {
+    setIpMonitorBusy(true);
+    setMessage(null);
+    try {
+      const res = await api.checkOutboundIpNow();
+      setData((prev: any) => (prev ? { ...prev, outboundIpMonitor: res.data.monitor } : prev));
+      setMessage({
+        type: res.data.checkOk ? 'ok' : 'err',
+        text: res.data.checkOk
+          ? res.data.changed
+            ? `IP keluar berubah menjadi ${res.data.ip} dan notifikasi telah dikirim ke tujuan log.`
+            : `IP keluar saat ini terdeteksi: ${res.data.ip}.`
+          : res.data.error || 'Gagal mendeteksi IP keluar publik saat ini.',
+      });
+    } catch (err) {
+      setMessage({ type: 'err', text: err instanceof Error ? err.message : 'Gagal mengecek IP keluar' });
+    } finally {
+      setIpMonitorBusy(false);
+    }
+  }
+
+  async function handleResetOutboundIpMonitor() {
+    setIpMonitorBusy(true);
+    setMessage(null);
+    try {
+      const res = await api.resetOutboundIpMonitor(resetIpTargetGroup);
+      setData((prev: any) => (prev ? { ...prev, outboundIpMonitor: res.data } : prev));
+      setConfirmResetIpMonitor(false);
+      setResetIpTargetGroup(false);
+      setMessage({
+        type: 'ok',
+        text: resetIpTargetGroup
+          ? 'Riwayat IP keluar dan override grup log khusus berhasil direset.'
+          : 'Riwayat IP keluar, IP aktif tercatat, dan counter pergantian berhasil direset.',
+      });
+    } catch (err) {
+      setMessage({ type: 'err', text: err instanceof Error ? err.message : 'Gagal mereset Monitor IP Keluar' });
+    } finally {
+      setIpMonitorBusy(false);
     }
   }
 
@@ -491,6 +569,199 @@ export function SettingsPage({ permissions }: { permissions: string[] }) {
           </div>
         </div>
       )}
+
+      {/* Outbound IP Monitor Control & History */}
+      {data.outboundIpMonitor && (() => {
+        const ipMon = data.outboundIpMonitor as OutboundIpMonitorSummary;
+        const targetLabel =
+          ipMon.target.mode === 'GROUP'
+            ? `${ipMon.target.platform === 'TELEGRAM' ? 'Telegram' : 'WhatsApp'} ${ipMon.target.recipientId}`
+            : `DM Admin (${ipMon.target.recipientCount} akun — belum ada grup diset)`;
+        return (
+          <div className="bg-[#131c2e] border border-[#1f2b42] rounded-lg overflow-hidden">
+            <div className="px-5 py-4 border-b border-[#1f2b42] flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-start gap-3">
+                <Globe className={`w-5 h-5 mt-0.5 shrink-0 ${ipMon.enabled ? 'text-emerald-400' : 'text-slate-500'}`} />
+                <div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="text-sm font-semibold text-slate-100">Monitor IP Keluar Server</h3>
+                    <span
+                      className={`px-2 py-0.5 text-[11px] font-semibold rounded border ${
+                        ipMon.enabled
+                          ? 'bg-emerald-950/60 border-emerald-700/60 text-emerald-300'
+                          : 'bg-slate-800/80 border-slate-700 text-slate-300'
+                      }`}
+                    >
+                      {ipMon.enabled ? `AKTIF · tiap ${ipMon.intervalSeconds} dtk` : 'NONAKTIF'}
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-400 mt-0.5">
+                    Memantau perubahan IP publik server & penolakan Digiflazz RC 45, lalu mengirim log ke:{' '}
+                    <span className="font-mono text-slate-200">{targetLabel}</span>
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={ipMonitorBusy}
+                  onClick={() => void handleCheckOutboundIpNow()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#60a5fa] bg-[#142b59] border border-[#254e9c] rounded-lg hover:bg-[#19356e] disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${ipMonitorBusy ? 'animate-spin' : ''}`} />
+                  Cek IP Sekarang
+                </button>
+                {canManageIpMonitor && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={ipMonitorBusy}
+                      onClick={() => void handleToggleOutboundIpMonitor()}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white rounded-lg disabled:opacity-50 cursor-pointer whitespace-nowrap ${
+                        ipMon.enabled
+                          ? 'bg-amber-600 hover:bg-amber-500'
+                          : 'bg-emerald-600 hover:bg-emerald-500'
+                      }`}
+                    >
+                      <Power className="w-3.5 h-3.5" />
+                      {ipMon.enabled ? 'Matikan Cek IP' : 'Hidupkan Cek IP'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={ipMonitorBusy}
+                      onClick={() => setConfirmResetIpMonitor((v) => !v)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-red-400 border border-red-900/60 rounded-lg hover:bg-red-950/50 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      Reset IP
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+
+            {confirmResetIpMonitor && canManageIpMonitor && (
+              <div className="px-5 py-4 bg-red-950/50 border-b border-red-800/60 flex flex-wrap items-center justify-between gap-3">
+                <div className="space-y-1.5">
+                  <p className="text-xs text-red-200">
+                    <strong>Konfirmasi Reset Monitor IP:</strong> Menghapus IP aktif tercatat, IP sebelumnya, counter pergantian, dan seluruh riwayat IP yang sudah terkumpul.
+                  </p>
+                  {ipMon.target.hasOverride && (
+                    <label className="inline-flex items-center gap-2 text-xs text-red-200/90 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={resetIpTargetGroup}
+                        onChange={(e) => setResetIpTargetGroup(e.target.checked)}
+                        className="rounded border-red-700 bg-[#0d1422]"
+                      />
+                      Sekalian reset grup log khusus (`/cekip pakaisini`) agar kembali mengikuti .env
+                    </label>
+                  )}
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    disabled={ipMonitorBusy}
+                    onClick={() => void handleResetOutboundIpMonitor()}
+                    className="px-3.5 py-1.5 text-xs font-semibold text-white bg-red-600 rounded-lg hover:bg-red-500 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                  >
+                    Ya, Reset Riwayat IP
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setConfirmResetIpMonitor(false);
+                      setResetIpTargetGroup(false);
+                    }}
+                    className="px-3 py-1.5 text-xs font-medium text-slate-200 bg-[#192233] border border-[#2a3852] rounded-lg hover:bg-[#232e42] cursor-pointer whitespace-nowrap"
+                  >
+                    Batal
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div className="p-5 space-y-4 text-xs">
+              <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
+                <div className="p-3 bg-[#0f1727] border border-[#1f2b42] rounded-lg">
+                  <p className="text-slate-400">IP Aktif Tercatat</p>
+                  <div className="mt-1 flex items-center justify-between gap-2">
+                    <span className="font-mono font-semibold text-[#60a5fa] truncate">
+                      {ipMon.state.currentIp || 'Belum ada'}
+                    </span>
+                    <CopyButton value={ipMon.state.currentIp} label="IP Aktif" />
+                  </div>
+                </div>
+                <div className="p-3 bg-[#0f1727] border border-[#1f2b42] rounded-lg">
+                  <p className="text-slate-400">IP Sebelumnya</p>
+                  <div className="mt-1 flex items-center justify-between gap-2">
+                    <span className="font-mono font-semibold text-slate-200 truncate">
+                      {ipMon.state.previousIp || '-'}
+                    </span>
+                    <CopyButton value={ipMon.state.previousIp} label="IP Sebelumnya" />
+                  </div>
+                </div>
+                <div className="p-3 bg-[#0f1727] border border-[#1f2b42] rounded-lg">
+                  <p className="text-slate-400">Total Pergantian</p>
+                  <p className="font-mono font-semibold text-slate-100 mt-1 tabular-nums">
+                    {ipMon.state.changeCount}x ({ipMon.state.knownIps.length} IP unik)
+                  </p>
+                </div>
+                <div className="p-3 bg-[#0f1727] border border-[#1f2b42] rounded-lg">
+                  <p className="text-slate-400">Cek Terakhir</p>
+                  <p className="font-mono text-slate-200 mt-1 tabular-nums">
+                    {ipMon.state.lastCheckedAt ? new Date(ipMon.state.lastCheckedAt).toLocaleString('id-ID') : '-'}
+                  </p>
+                </div>
+              </div>
+
+              {ipMon.state.knownIps.length > 0 ? (
+                <div className="overflow-x-auto border border-[#1f2b42] rounded-lg">
+                  <table className="w-full text-left border-collapse">
+                    <thead>
+                      <tr className="border-b border-[#1f2b42] bg-[#0f1727] text-xs font-semibold text-slate-400">
+                        <th className="py-2 px-3">Alamat IP</th>
+                        <th className="py-2 px-3">Kemunculan</th>
+                        <th className="py-2 px-3">Pertama Tercatat</th>
+                        <th className="py-2 px-3">Terakhir Terlihat</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#1e293d]">
+                      {ipMon.state.knownIps.map((entry) => (
+                        <tr key={entry.ip} className="hover:bg-[#19243b]">
+                          <td className="py-2 px-3 font-mono text-slate-100">
+                            <div className="inline-flex items-center gap-1.5">
+                              <span>{entry.ip}</span>
+                              <CopyButton value={entry.ip} label={entry.ip} />
+                              {entry.ip === ipMon.state.currentIp && (
+                                <span className="px-1.5 py-0.5 text-[10px] font-semibold bg-emerald-950/70 border border-emerald-700/60 text-emerald-300 rounded">
+                                  AKTIF
+                                </span>
+                              )}
+                            </div>
+                          </td>
+                          <td className="py-2 px-3 font-mono tabular-nums text-slate-300">{entry.hitCount}x</td>
+                          <td className="py-2 px-3 font-mono tabular-nums text-slate-400">
+                            {new Date(entry.firstSeenAt).toLocaleString('id-ID')}
+                          </td>
+                          <td className="py-2 px-3 font-mono tabular-nums text-slate-400">
+                            {new Date(entry.lastSeenAt).toLocaleString('id-ID')}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                <p className="text-slate-400">
+                  Belum ada riwayat IP keluar tersimpan. Klik <strong>Cek IP Sekarang</strong> atau tunggu siklus monitor otomatis.
+                </p>
+              )}
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Backup Management */}
       <div className="bg-[#131c2e] border border-[#1f2b42] rounded-lg overflow-hidden">

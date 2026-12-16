@@ -1,7 +1,7 @@
 import { Router, type Request, type Response } from 'express';
 import { getDb } from '../../database/connection';
 import { config, getSafeConfigSummary, getDigiflazzEnvDiagnostic } from '../../config/env';
-import { requireDashboardAuth, requirePermission } from '../middleware/auth';
+import { requireAnyPermission, requireDashboardAuth, requirePermission } from '../middleware/auth';
 import { hasPermission } from '../../domain/rbac';
 import { adminRateLimiter } from '../middleware/rate-limit';
 import {
@@ -50,10 +50,14 @@ import {
   deleteCouponSafely,
 } from '../../services/coupon.service';
 import {
+  checkOutboundIpChange,
   fetchPublicOutboundIp,
   getOutboundIpMonitorState,
+  getOutboundIpMonitorSummary,
   getOutboundIpTargetGroupOverride,
   recordObservedOutboundIp,
+  resetOutboundIpMonitorState,
+  setOutboundIpMonitorEnabled,
 } from '../../services/outbound-ip-monitor.service';
 import {
   listRefunds,
@@ -827,6 +831,7 @@ adminRouter.get('/settings', requirePermission('settings:read'), (_req: Request,
       confirmationDescription: getConfirmationDescription(),
       config: getSafeConfigSummary(),
       digiflazzDiagnostic: getDigiflazzEnvDiagnostic(),
+      outboundIpMonitor: getOutboundIpMonitorSummary(),
       productAutoRefresh: {
         config: productAutoRefresh,
         summary: formatProductAutoRefreshSummary(productAutoRefresh, config.timezone),
@@ -867,6 +872,7 @@ adminRouter.post('/settings/digiflazz-diagnostic', requirePermission('settings:r
       env,
       outboundIp,
       outboundIpHistory: ipRecord.state.knownIps,
+      outboundIpMonitor: getOutboundIpMonitorSummary(),
       balanceCheck: {
         ok: balanceCheck.ok,
         balance: balanceCheck.balance,
@@ -875,6 +881,63 @@ adminRouter.post('/settings/digiflazz-diagnostic', requirePermission('settings:r
     },
   });
 });
+
+adminRouter.put(
+  '/settings/outbound-ip-monitor',
+  requireAnyPermission(['settings:write', 'bots:manage']),
+  (req: Request, res: Response) => {
+    if (typeof req.body?.enabled !== 'boolean') {
+      res.status(400).json({ ok: false, error: 'Parameter enabled (boolean) wajib diisi.' });
+      return;
+    }
+    const summary = setOutboundIpMonitorEnabled(req.body.enabled, {
+      id: req.admin!.username,
+      role: req.admin!.role,
+    });
+    res.json({ ok: true, data: summary });
+  }
+);
+
+adminRouter.post(
+  '/settings/outbound-ip-monitor/check',
+  requireAnyPermission(['settings:read', 'bots:read']),
+  async (req: Request, res: Response) => {
+    const check = await checkOutboundIpChange({
+      source: 'MANUAL_DIAGNOSTIC',
+      notifyBaseline: false,
+    });
+    recordAuditLog({
+      actorId: req.admin!.username,
+      actorRole: req.admin!.role,
+      action: 'OUTBOUND_IP_MANUAL_CHECK',
+      targetType: 'SETTINGS',
+      details: { ok: check.ok, ip: check.ip, changed: check.changed },
+    });
+    res.json({
+      ok: true,
+      data: {
+        checkOk: check.ok,
+        ip: check.ip,
+        changed: check.changed,
+        error: check.error ?? null,
+        monitor: getOutboundIpMonitorSummary(),
+      },
+    });
+  }
+);
+
+adminRouter.post(
+  '/settings/outbound-ip-monitor/reset',
+  requireAnyPermission(['settings:write', 'bots:manage']),
+  (req: Request, res: Response) => {
+    const resetTargetGroup = Boolean(req.body?.resetTargetGroup);
+    const summary = resetOutboundIpMonitorState({
+      resetTargetGroup,
+      actor: { id: req.admin!.username, role: req.admin!.role },
+    });
+    res.json({ ok: true, data: summary });
+  }
+);
 
 adminRouter.put('/settings/maintenance', requirePermission('maintenance:toggle'), (req: Request, res: Response) => {
   const enabled = Boolean(req.body.enabled);

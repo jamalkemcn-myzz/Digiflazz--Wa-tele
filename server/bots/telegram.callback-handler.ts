@@ -40,8 +40,14 @@ import {
 } from '../services/product.service';
 import { durationBucketFromCode } from '../domain/catalog-filter';
 import {
+  formatCustomerTxStatusBadge,
+  formatRupiah,
+} from './bot-messages';
+import {
   sendTelegramMainMenu,
   sendTelegramProfile,
+  sendTelegramHistoryPage,
+  sendTelegramTransactionDetail,
   sendTelegramContactAdmin,
   handleTelegramVoucherCommand,
   sendTelegramCategoryList,
@@ -564,51 +570,52 @@ export async function dispatchTelegramCallback(
     if (transport.answerCbQuery) await transport.answerCbQuery();
     if (recent.length === 0) {
       await transport.reply(
-        'Kakak belum memiliki riwayat transaksi saat ini. Yuk lihat daftar produk kami!',
+        '📜 *Status Transaksi*\n\nKakak belum memiliki riwayat transaksi saat ini. Yuk lihat daftar produk kami!',
         TG_NAV_BACK_BUTTONS
       );
       return;
     }
-    const latest = recent[0];
-    const canCancel = ['CREATED', 'PENDING_PAYMENT', 'PAYMENT_PROCESSING'].includes(latest.transaction_status);
-    const buttons: TelegramInlineButton[][] = [];
-    if (canCancel) {
-      buttons.push([{ text: '🚫 Batalkan Pesanan', callbackData: `CANCEL_TX_${latest.transaction_id}` }]);
-    }
-    buttons.push([
-      { text: '📜 Riwayat Lengkap', callbackData: 'MY_HISTORY' },
-      { text: '🏠 Menu Utama', callbackData: 'MAIN_MENU' },
-    ]);
-    await transport.reply(
-      `Transaksi Terakhir (${latest.transaction_id})\n` +
-        `Produk: ${latest.product_name_snapshot}\n` +
-        `Nominal: Rp${latest.payment_amount.toLocaleString('id-ID')}\n` +
-        `Status: ${latest.transaction_status}`,
-      buttons
-    );
+    await sendTelegramTransactionDetail(transport, {
+      userId: input.userId,
+      transactionId: recent[0].transaction_id,
+      username: input.username,
+      dryRun,
+    });
     return;
   }
 
   if (data === 'MY_HISTORY' && input.userId) {
-    const resolved = dryRun
-      ? findCustomerByPlatform({ platform: 'TELEGRAM', platformUserId: input.userId })
-      : resolveOrCreateCustomer({ platform: 'TELEGRAM', platformUserId: input.userId });
-    const txs = resolved ? getCustomerTransactions(resolved.customer.id, 5) : [];
     if (transport.answerCbQuery) await transport.answerCbQuery();
-    if (!resolved || txs.length === 0) {
-      await transport.reply('Belum ada riwayat transaksi ya Kak.', TG_NAV_BACK_BUTTONS);
-      return;
-    }
-    const refundTotal = getCustomerRefundCreditTotal(resolved.customer.id);
-    const lines = txs.map(
-      (t) => `• ${t.transaction_id} — ${t.product_name_snapshot} (Rp${t.payment_amount.toLocaleString('id-ID')}) [${t.transaction_status}]`
-    );
-    await transport.reply(
-      `Riwayat Transaksi (${input.userId})\n` +
-        `Saldo: Rp${refundTotal.toLocaleString('id-ID')}\n\n` +
-        lines.join('\n'),
-      TG_NAV_BACK_BUTTONS
-    );
+    await sendTelegramHistoryPage(transport, {
+      userId: input.userId,
+      username: input.username,
+      page: 1,
+      dryRun,
+    });
+    return;
+  }
+
+  if (data.startsWith('HIST_PAGE_') && input.userId) {
+    const page = Number(data.replace('HIST_PAGE_', '').trim()) || 1;
+    if (transport.answerCbQuery) await transport.answerCbQuery();
+    await sendTelegramHistoryPage(transport, {
+      userId: input.userId,
+      username: input.username,
+      page,
+      dryRun,
+    });
+    return;
+  }
+
+  if (data.startsWith('HIST_TX_') && input.userId) {
+    const txId = data.replace('HIST_TX_', '').trim();
+    if (transport.answerCbQuery) await transport.answerCbQuery();
+    await sendTelegramTransactionDetail(transport, {
+      userId: input.userId,
+      transactionId: txId,
+      username: input.username,
+      dryRun,
+    });
     return;
   }
 
@@ -702,15 +709,16 @@ export async function dispatchTelegramCallback(
 
     const t = detail.transaction;
     const shortProduct =
-      t.product_name_snapshot.length > 42
-        ? `${t.product_name_snapshot.slice(0, 39).trimEnd()}...`
+      t.product_name_snapshot.length > 40
+        ? `${t.product_name_snapshot.slice(0, 37).trimEnd()}...`
         : t.product_name_snapshot;
+    const statusLabel = formatCustomerTxStatusBadge(t.transaction_status);
     const alertText = formatTelegramStatusAlertText(
       `ID: ${t.transaction_id}\n` +
         `Produk: ${shortProduct}\n` +
         `Tujuan: ${t.destination}\n` +
-        `Status: ${t.transaction_status}\n` +
-        `Bayar: ${t.payment_status} | Supplier: ${t.supplier_status}` +
+        `Total: ${formatRupiah(t.payment_amount)}\n` +
+        `Status: ${t.transaction_status} — ${statusLabel}` +
         (t.supplier_sn ? `\nSN: ${t.supplier_sn}` : '')
     );
 
@@ -754,17 +762,17 @@ export async function dispatchTelegramCallback(
             const snLines = t.supplier_sn ? formatSerialNumberLines(t.supplier_sn) : [];
             const snBlock =
               snLines.length > 0
-                ? `\nSN / Info: ${snLines.join(' | ')}`
+                ? `\n• SN / Info: ${snLines.join(' | ')}`
                 : '';
             await transport
               .reply(
-                `Status Transaksi ${t.transaction_id}\n` +
-                  `Produk: ${t.product_name_snapshot}\n` +
-                  `Tujuan: ${t.destination}\n` +
-                  `Nominal: Rp${t.payment_amount.toLocaleString('id-ID')}\n` +
-                  `Status: ${t.transaction_status}\n` +
-                  `Bayar: ${t.payment_status} | Supplier: ${t.supplier_status}` +
-                  (t.supplier_message ? `\nKeterangan: ${t.supplier_message}` : '') +
+                `📄 *Status Transaksi*\n\n` +
+                  `• Status: ${statusLabel}\n` +
+                  `• ID Transaksi: ${t.transaction_id}\n` +
+                  `• Produk: ${t.product_name_snapshot}\n` +
+                  `• Nomor Tujuan: ${t.destination}\n` +
+                  `• Total Bayar: *${formatRupiah(t.payment_amount)}*` +
+                  (t.supplier_message ? `\n• Keterangan: ${t.supplier_message}` : '') +
                   snBlock,
                 TG_NAV_BACK_BUTTONS
               )
@@ -788,12 +796,12 @@ export async function dispatchTelegramCallback(
   if (data === 'HELP') {
     if (transport.answerCbQuery) await transport.answerCbQuery();
     await transport.reply(
-      `Panduan Belanja Praktis:\n` +
-        `1. Tap tombol Daftar Produk atau Kategori Produk (lalu pilih operator / kirim nomor HP).\n` +
-        `2. Pilih produk yang Anda mau, kirim nomor tujuan, lalu konfirmasi (Ya/Batal).\n` +
-        `3. Bayar QRIS atau klik Link Pembayaran sebelum 5 menit sesuai nominal tepat.\n` +
-        `4. Ketik /batal untuk membatalkan pesanan PENDING (minimal 30 detik setelah dibuat).\n` +
-        `5. Hubungkan akun WhatsApp melalui tombol Hubungkan WhatsApp.`,
+      `📘 *Panduan Belanja — ${config.shopName}*\n\n` +
+        `1. Tap *Kategori Produk* atau *Daftar Produk* (kirim nomor HP untuk deteksi operator otomatis).\n` +
+        `2. Pilih paket yang diinginkan lalu kirim nomor tujuan & konfirmasi pesanan.\n` +
+        `3. Bayar QRIS atau Saldo sesuai nominal tepat sebelum batas waktu.\n` +
+        `4. Gunakan /status atau tombol *Cek Status Pembayaran* kapan saja.\n` +
+        `5. Ketik /batal untuk membatalkan pesanan pending (min. 30 detik setelah dibuat).`,
       getTelegramMainMenuButtons()
     );
     return;

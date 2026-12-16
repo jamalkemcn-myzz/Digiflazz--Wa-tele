@@ -35,6 +35,7 @@ import {
   previewOrderDryRun,
   cancelCustomerTransaction,
   getCustomerTransactions,
+  getCustomerTransactionsPaginated,
   getTransactionDetail,
   saveQrMessageReference,
   processSingleSupplierJob,
@@ -78,8 +79,12 @@ import {
   setPendingVoucher,
 } from './bot-session';
 import {
+  formatBotTimeOnly,
+  formatBotTimestamp,
   formatContactAdminMessage,
+  formatCustomerTxStatusBadge,
   formatProfileMessage,
+  formatRupiah,
   formatStartMessage,
   formatVoucherPromptMessage,
   formatVoucherSuccessMessage,
@@ -324,13 +329,13 @@ function friendlyName(displayName?: string | null, username?: string | null): st
   return clean ? `Halo Kak ${clean}` : 'Halo Kak';
 }
 
-function formatProductButtonLabel(name: string, sellingPrice: number): string {
-  const priceText = `Rp${sellingPrice.toLocaleString('id-ID')}`;
-  const maxNameLen = 38;
+function formatProductButtonLabel(index: number, name: string, sellingPrice: number): string {
+  const priceText = formatRupiah(sellingPrice);
+  const maxNameLen = 24;
   const cleanName = name.trim();
   const shortName =
     cleanName.length > maxNameLen ? `${cleanName.slice(0, maxNameLen - 1).trimEnd()}…` : cleanName;
-  return `${shortName} · ${priceText}`;
+  return `🛍️ ${index}. ${shortName} • ${priceText}`;
 }
 
 export async function sendTelegramMainMenu(
@@ -375,13 +380,189 @@ export async function sendTelegramProfile(
     displayName: params.displayName ?? null,
     dryRun: params.dryRun,
   });
-  await transport.reply(formatProfileMessage(summary, config.timezone), [
+  const isAdmin = Boolean(resolveAdminByPlatform('TELEGRAM', params.userId));
+  const totalTransactions = summary.customerId
+    ? getCustomerTransactionsPaginated(summary.customerId, 1, 1).pagination.total
+    : 0;
+
+  await transport.reply(
+    formatProfileMessage(summary, config.timezone, {
+      displayName: params.displayName,
+      isAdmin,
+      totalTransactions,
+    }),
     [
-      { text: '🛒 Daftar Produk', callbackData: 'PROD_PAGE_1' },
-      { text: '📜 Riwayat Transaksi', callbackData: 'MY_HISTORY' },
-    ],
-    [{ text: '🏠 Menu Utama', callbackData: 'MAIN_MENU' }],
+      [
+        { text: '🛒 Daftar Produk', callbackData: 'PROD_PAGE_1' },
+        { text: '📜 Riwayat Transaksi', callbackData: 'MY_HISTORY' },
+      ],
+      [
+        { text: '🎟️ Redeem Voucher', callbackData: 'REDEEM_VOUCHER' },
+        { text: '🏠 Menu Utama', callbackData: 'MAIN_MENU' },
+      ],
+    ]
+  );
+}
+
+export async function sendTelegramHistoryPage(
+  transport: TelegramReplyTransport,
+  params: { userId: string; username?: string | null; page?: number; dryRun?: boolean }
+): Promise<void> {
+  const resolved = params.dryRun
+    ? findCustomerByPlatform({ platform: 'TELEGRAM', platformUserId: params.userId })
+    : resolveOrCreateCustomer({
+        platform: 'TELEGRAM',
+        platformUserId: params.userId,
+        platformUsername: params.username ?? null,
+      });
+
+  if (!resolved) {
+    await transport.reply(
+      `📜 *Riwayat Transaksi (${params.userId})*\n\n• Saldo: ${formatRupiah(0)}\n\nBelum ada riwayat transaksi ya Kak.`,
+      TG_NAV_BACK_BUTTONS
+    );
+    return;
+  }
+
+  const refundTotal = getCustomerRefundCreditTotal(resolved.customer.id);
+  const pageData = getCustomerTransactionsPaginated(resolved.customer.id, params.page ?? 1, 5);
+  const { items, pagination } = pageData;
+
+  if (items.length === 0) {
+    await transport.reply(
+      `📜 *Riwayat Transaksi (${params.userId})*\n\n` +
+        `• Saldo: ${formatRupiah(refundTotal)}\n\n` +
+        `Belum ada riwayat transaksi saat ini. Yuk mulai belanja sekarang!`,
+      TG_NAV_BACK_BUTTONS
+    );
+    return;
+  }
+
+  const startNum = (pagination.page - 1) * pagination.limit;
+  const blocks = items.map((t, idx) => {
+    const num = startNum + idx + 1;
+    const badge = formatCustomerTxStatusBadge(t.transaction_status);
+    const timeStr = formatBotTimestamp(t.created_at, config.timezone);
+    return (
+      `*${num}.* ${badge}\n` +
+      `   • Produk: ${t.product_name_snapshot}\n` +
+      `   • ID: ${t.transaction_id}\n` +
+      `   • Tujuan: ${t.destination}\n` +
+      `   • Total: ${formatRupiah(t.payment_amount)} • ${timeStr}`
+    );
+  });
+
+  const buttons: TelegramInlineButton[][] = [];
+  for (let i = 0; i < items.length; i += 2) {
+    buttons.push(
+      items.slice(i, i + 2).map((t, offset) => {
+        const num = startNum + i + offset + 1;
+        const shortTx = t.transaction_id.length > 10 ? t.transaction_id.slice(-8) : t.transaction_id;
+        return {
+          text: `📄 #${num} · ${shortTx}`,
+          callbackData: `HIST_TX_${t.transaction_id}`,
+        };
+      })
+    );
+  }
+
+  if (pagination.totalPages > 1) {
+    const navRow: TelegramInlineButton[] = [];
+    if (pagination.page > 1) {
+      navRow.push({ text: '⬅️ Prev', callbackData: `HIST_PAGE_${pagination.page - 1}` });
+    }
+    navRow.push({
+      text: `📄 ${pagination.page}/${pagination.totalPages}`,
+      callbackData: `HIST_PAGE_${pagination.page}`,
+    });
+    if (pagination.page < pagination.totalPages) {
+      navRow.push({ text: 'Next ➡️', callbackData: `HIST_PAGE_${pagination.page + 1}` });
+    }
+    buttons.push(navRow);
+  }
+
+  buttons.push([
+    { text: '🛒 Daftar Produk', callbackData: 'PROD_PAGE_1' },
+    { text: '🏠 Menu Utama', callbackData: 'MAIN_MENU' },
   ]);
+
+  await transport.reply(
+    `📜 *Riwayat Transaksi (${params.userId})*\n\n` +
+      `• Saldo: ${formatRupiah(refundTotal)}\n` +
+      `• Halaman *${pagination.page}/${pagination.totalPages}* (${pagination.total} transaksi)\n\n` +
+      `${blocks.join('\n\n')}\n\n` +
+      `💡 Tap tombol di bawah untuk melihat detail atau status transaksi.`,
+    buttons
+  );
+}
+
+export async function sendTelegramTransactionDetail(
+  transport: TelegramReplyTransport,
+  params: { userId: string; transactionId: string; username?: string | null; dryRun?: boolean }
+): Promise<void> {
+  const resolved = params.dryRun
+    ? findCustomerByPlatform({ platform: 'TELEGRAM', platformUserId: params.userId })
+    : resolveOrCreateCustomer({
+        platform: 'TELEGRAM',
+        platformUserId: params.userId,
+        platformUsername: params.username ?? null,
+      });
+
+  const detail = resolved ? getTransactionDetail(params.transactionId) : null;
+  if (!detail || !resolved || detail.transaction.customer_id !== resolved.customer.id) {
+    await transport.reply(
+      'Maaf Kak, transaksi tersebut tidak ditemukan pada akun Anda.',
+      [
+        [
+          { text: '📜 Riwayat Transaksi', callbackData: 'MY_HISTORY' },
+          { text: '🏠 Menu Utama', callbackData: 'MAIN_MENU' },
+        ],
+      ]
+    );
+    return;
+  }
+
+  const t = detail.transaction;
+  const statusLabel = formatCustomerTxStatusBadge(t.transaction_status);
+  const createdStr = formatBotTimestamp(t.created_at, config.timezone);
+  const canCancel = ['CREATED', 'PENDING_PAYMENT', 'PAYMENT_PROCESSING'].includes(t.transaction_status);
+  const isPaidProcessing = ['PAID', 'PAID_PROCESSING', 'SUPPLIER_PENDING', 'SUPPLIER_PROCESSING'].includes(
+    t.transaction_status
+  );
+
+  const snLines = t.supplier_sn ? formatSerialNumberLines(t.supplier_sn) : [];
+  const snBlock =
+    snLines.length === 0
+      ? ''
+      : snLines.length === 1 && snLines[0].length <= 60
+        ? `\n• SN/Token: ${snLines[0]}`
+        : `\n\n📋 *KETERANGAN / SN PRODUK*\n${snLines.map((l) => (l.startsWith('  ') ? `  ${l.trim()}` : `• ${l}`)).join('\n')}`;
+
+  const buttons: TelegramInlineButton[][] = [];
+  if (canCancel) {
+    buttons.push([
+      { text: '🔍 Cek Status Pembayaran', callbackData: `STATUS_${t.transaction_id}` },
+      { text: '🚫 Batalkan Pesanan', callbackData: `CANCEL_TX_${t.transaction_id}` },
+    ]);
+  } else if (isPaidProcessing) {
+    buttons.push([{ text: '🔄 Refresh Status Pesanan', callbackData: `STATUS_${t.transaction_id}` }]);
+  }
+  buttons.push([
+    { text: '📜 Riwayat Transaksi', callbackData: 'MY_HISTORY' },
+    { text: '🏠 Menu Utama', callbackData: 'MAIN_MENU' },
+  ]);
+
+  await transport.reply(
+    `📄 *Detail Transaksi*\n\n` +
+      `• Status: ${statusLabel}\n` +
+      `• ID Transaksi: ${t.transaction_id}\n` +
+      `• Produk: ${t.product_name_snapshot}\n` +
+      `• Nomor Tujuan: ${t.destination}\n` +
+      `• Total Bayar: *${formatRupiah(t.payment_amount)}*\n` +
+      `• Waktu: ${createdStr}` +
+      snBlock,
+    buttons
+  );
 }
 
 export async function sendTelegramContactAdmin(transport: TelegramReplyTransport): Promise<void> {
@@ -411,7 +592,7 @@ export async function handleTelegramVoucherCommand(
       params.dryRun
     );
     await transport.reply(formatVoucherPromptMessage('TELEGRAM', activeVoucher), [
-      [{ text: '❌ Batal / Menu Utama', callbackData: 'MAIN_MENU' }],
+      [{ text: '❌ Batal', callbackData: 'MAIN_MENU' }],
     ]);
     return;
   }
@@ -425,7 +606,7 @@ export async function handleTelegramVoucherCommand(
 
   if (!check.ok || !check.coupon) {
     await transport.reply(
-      `Maaf Kak, ${check.errorMessage || 'kode voucher tidak valid.'}`,
+      `❌ *Voucher Tidak Valid*\n\n${check.errorMessage || 'Kode voucher tidak ditemukan atau sudah berakhir.'}`,
       [
         [
           { text: '🔄 Coba Lagi', callbackData: 'REDEEM_VOUCHER' },
@@ -449,7 +630,7 @@ export async function sendTelegramCategoryList(transport: TelegramReplyTransport
   const cats = listCategories(true);
   if (cats.length === 0) {
     await transport.reply(
-      'Maaf Kak, belum ada kategori produk aktif saat ini. Silakan coba lagi nanti ya.',
+      '📂 *Kategori Produk*\n\nMaaf Kak, belum ada kategori produk aktif saat ini. Silakan coba lagi nanti ya.',
       [[{ text: '🏠 Menu Utama', callbackData: 'MAIN_MENU' }]]
     );
     return;
@@ -464,19 +645,24 @@ export async function sendTelegramCategoryList(transport: TelegramReplyTransport
     { text: '📦 Semua Produk', callbackData: 'PROD_PAGE_1' },
   ]);
   buttons.push([{ text: '🏠 Menu Utama', callbackData: 'MAIN_MENU' }]);
-  await transport.reply('Pilih kategori produk yang ingin Kakak lihat:', buttons);
+  await transport.reply(
+    `📂 *Kategori Produk*\n\nPilih kategori produk yang ingin Kakak pesan:`,
+    buttons
+  );
 }
 
 function buildBrandPickerButtons(
   categoryId: number,
-  brands: Array<{ brand: string; productCount?: number }>
+  brands: Array<{ brand: string; productCount?: number }>,
+  isTelecom = true
 ): TelegramInlineButton[][] {
   const shown = brands.slice(0, 16);
+  const icon = isTelecom ? '📶' : '🏷️';
   const buttons: TelegramInlineButton[][] = [];
   for (let i = 0; i < shown.length; i += 2) {
     buttons.push(
       shown.slice(i, i + 2).map((b, offset) => ({
-        text: `📶 ${b.brand}`,
+        text: `${icon} ${b.brand}`,
         callbackData: buildBrandCallbackData(categoryId, b.brand, i + offset, 1),
       }))
     );
@@ -507,7 +693,7 @@ function buildSeriesPickerButtons(
   buttons.push([{ text: `📋 Semua Produk ${brand}`, callbackData: 'SELALLSER' }]);
   buttons.push([
     { text: '🔍 Cari Produk', callbackData: 'CARI_SCOPE' },
-    { text: '🔄 Ganti Operator / Brand', callbackData: `CAT_${categoryId}_1` },
+    { text: '🔄 Ganti Operator', callbackData: `CAT_${categoryId}_1` },
   ]);
   buttons.push([
     { text: '📂 Kategori Lain', callbackData: 'CAT_LIST' },
@@ -529,14 +715,14 @@ function buildDurationPickerButtons(
 ): TelegramInlineButton[][] {
   const buttons: TelegramInlineButton[][] = durationSummaries.map((d) => [
     {
-      text: `${d.emoji} ${d.label} · ${d.productCount} paket`,
+      text: `${d.emoji} ${d.label} • ${d.productCount} paket`,
       callbackData: `SELDUR_${d.code}`,
     },
   ]);
-  buttons.push([{ text: `📋 Semua Durasi (${totalFiltered})`, callbackData: 'SELDUR_ALL' }]);
+  buttons.push([{ text: `📋 Semua Durasi (${totalFiltered} paket)`, callbackData: 'SELDUR_ALL' }]);
   const navRow: TelegramInlineButton[] = [];
   if (hasSeriesStep) {
-    navRow.push({ text: '🔙 Pilih Seri', callbackData: 'BACK_SERIES' });
+    navRow.push({ text: '🔙 Ganti Seri', callbackData: 'BACK_SERIES' });
   }
   navRow.push({ text: '🔄 Ganti Operator', callbackData: `CAT_${categoryId}_1` });
   buttons.push(navRow);
@@ -584,16 +770,19 @@ export async function enterTelegramSeriesCatalog(
       params.dryRun
     );
 
-    const scopeLabel = params.series ? `*${params.brand} · ${params.series}*` : `*${params.brand}*`;
+    const scopeLabel = params.series ? `*${params.brand} • ${params.series}*` : `*${params.brand}*`;
     const destHint = params.detectedDestination
-      ? `Nomor *${params.detectedDestination}* terdeteksi *${params.detectedOperatorLabel || params.brand}*\n`
+      ? `📱 Nomor ${params.detectedDestination} (${params.detectedOperatorLabel || params.brand})\n`
       : '';
     const lines = analysis.durationSummaries.map(
-      (d) => `${d.emoji} *${d.label}* — ${d.productCount} paket (mulai Rp${d.minPrice.toLocaleString('id-ID')})`
+      (d) => `${d.emoji} *${d.label}* — ${d.productCount} paket • mulai ${formatRupiah(d.minPrice)}`
     );
     await transport.reply(
-      `${destHint}${scopeLabel} (${catName})\n\n` +
-        `Pilih durasi masa aktif paket agar lebih mudah dicari:\n${lines.join('\n')}`,
+      `⏱️ *Pilih Durasi Masa Aktif*\n` +
+        `📦 ${scopeLabel} (${catName})\n` +
+        `${destHint}\n` +
+        `Pilih durasi paket yang ingin dilihat:\n` +
+        `${lines.join('\n')}`,
       buildDurationPickerButtons(
         params.categoryId,
         analysis.durationSummaries,
@@ -653,15 +842,17 @@ export async function enterTelegramBrandCatalog(
     );
 
     const destHint = params.detectedDestination
-      ? `Nomor *${params.detectedDestination}* terdeteksi *${params.detectedOperatorLabel || params.brand}*\n`
+      ? `📱 Nomor ${params.detectedDestination} (${params.detectedOperatorLabel || params.brand})\n`
       : '';
     const lines = shown.map(
-      (s) => `• *${s.series}* (mulai Rp${s.minPrice.toLocaleString('id-ID')})`
+      (s) => `• *${s.series}* — ${s.productCount} produk • mulai ${formatRupiah(s.minPrice)}`
     );
 
     await transport.reply(
-      `${destHint}*${params.brand}* (${catName})\n\n` +
-        `Pilih seri / jenis paket yang ingin dicari:\n${lines.join('\n')}`,
+      `📦 *${params.brand}* • ${catName}\n` +
+        `${destHint}\n` +
+        `Pilih seri / jenis paket yang tersedia:\n` +
+        `${lines.join('\n')}`,
       buildSeriesPickerButtons(params.categoryId, params.brand, shown)
     );
     return;
@@ -725,12 +916,13 @@ export async function sendTelegramCategorySelection(
   );
 
   const isTelecom = isTelecomCategoryName(cat?.name);
+  const catLabel = cat?.name || 'Produk';
   const msg = isTelecom
-    ? `Kategori: *${cat?.name || 'Produk'}*\n\n` +
-      `Kirim *nomor HP tujuan* sekarang untuk deteksi operator otomatis (contoh: 081812345678), atau pilih operator/brand di bawah:`
-    : `Kategori: *${cat?.name || 'Produk'}*\n\nPilih brand / layanan yang ingin Kakak lihat:`;
+    ? `📶 *Pilih Operator — ${catLabel}*\n\n` +
+      `Kirim langsung *nomor HP tujuan* untuk deteksi operator otomatis (contoh: \`081812345678\`), atau pilih operator di bawah:`
+    : `🏷️ *Pilih Brand — ${catLabel}*\n\nPilih layanan atau brand yang ingin Kakak lihat:`;
 
-  await transport.reply(msg, buildBrandPickerButtons(params.categoryId, brands));
+  await transport.reply(msg, buildBrandPickerButtons(params.categoryId, brands, isTelecom));
 }
 
 export async function promptTelegramSearch(
@@ -762,13 +954,16 @@ export async function promptTelegramSearch(
     params.dryRun
   );
   const scopeParts = [params.brand, params.series].filter(Boolean);
-  const scopeDesc = scopeParts.length > 0 ? ` di *${scopeParts.join(' · ')}*` : '';
+  const scopeLine = scopeParts.length > 0 ? `📂 Area: *${scopeParts.join(' • ')}*\n\n` : '';
   await transport.reply(
-    `Ketik kata kunci produk${scopeDesc} atau nominal yang ingin dicari (contoh: happy 12, 30 hari, xl 10, pln 50):`,
+    `🔍 *Pencarian Produk*\n\n` +
+      scopeLine +
+      `Ketik kata kunci produk atau nominal yang ingin dicari.\n` +
+      `💡 Contoh: \`happy 12\`, \`30 hari\`, \`xl 10\`, \`pln 50\``,
     [
       [
         { text: '📂 Kategori Produk', callbackData: 'CAT_LIST' },
-        { text: '❌ Batal / Menu Utama', callbackData: 'MAIN_MENU' },
+        { text: '❌ Batal', callbackData: 'MAIN_MENU' },
       ],
     ]
   );
@@ -809,16 +1004,16 @@ export async function sendTelegramProductPage(
     if (params.categoryId && params.brand) {
       const row: TelegramInlineButton[] = [];
       if (params.hasDurationStep || (params.durationBucket && params.durationBucket !== 'ALL')) {
-        row.push({ text: '⏱️ Ganti Durasi', callbackData: 'BACK_DUR' });
+        row.push({ text: '⏱️ Durasi', callbackData: 'BACK_DUR' });
       }
       if (params.hasSeriesStep || params.series) {
-        row.push({ text: '🔙 Pilih Seri', callbackData: 'BACK_SERIES' });
+        row.push({ text: '🔙 Seri', callbackData: 'BACK_SERIES' });
       }
       if (row.length > 0) emptyNav.push(row);
     }
     emptyNav.push([
       { text: '🔍 Cari Lagi', callbackData: params.brand ? 'CARI_SCOPE' : 'CARI_PRODUK' },
-      { text: '📂 Kategori Produk', callbackData: 'CAT_LIST' },
+      { text: '📂 Kategori', callbackData: 'CAT_LIST' },
     ]);
     emptyNav.push([
       { text: '📦 Semua Produk', callbackData: 'PROD_PAGE_1' },
@@ -827,8 +1022,8 @@ export async function sendTelegramProductPage(
 
     await transport.reply(
       params.search
-        ? `Maaf Kak, produk dengan kata kunci "${params.search}" belum ditemukan.`
-        : 'Maaf Kak, belum ada produk aktif di filter ini saat ini.',
+        ? `🔍 *Produk Tidak Ditemukan*\n\nKata kunci "${params.search}" tidak cocok dengan produk aktif mana pun.`
+        : '📦 *Daftar Produk*\n\nMaaf Kak, belum ada produk aktif di filter ini saat ini.',
       emptyNav
     );
     return;
@@ -870,16 +1065,17 @@ export async function sendTelegramProductPage(
     );
   }
 
+  const startNum = (params.page - 1) * 6;
   const lines = res.items.map(
-    (p, idx) => `${idx + 1}. ${p.name} — Rp${p.selling_price.toLocaleString('id-ID')}`
+    (p, idx) => `*${startNum + idx + 1}.* ${p.name}\n    💰 ${formatRupiah(p.selling_price)}`
   );
 
-  const buttons: TelegramInlineButton[][] = res.items.map((p) => {
+  const buttons: TelegramInlineButton[][] = res.items.map((p, idx) => {
     const skuCallback = `BUY_SKU_${p.sku}`;
     const callbackData = Buffer.byteLength(skuCallback, 'utf8') <= 64 ? skuCallback : `BUY_ID_${p.id}`;
     return [
       {
-        text: `🛍️ ${formatProductButtonLabel(p.name, p.selling_price)}`,
+        text: formatProductButtonLabel(startNum + idx + 1, p.name, p.selling_price),
         callbackData,
       },
     ];
@@ -914,43 +1110,49 @@ export async function sendTelegramProductPage(
     return `PROD_PAGE_${targetPage}`;
   };
 
-  const navRow: TelegramInlineButton[] = [];
-  if (params.page > 1) {
+  if (res.pagination.totalPages > 1) {
+    const navRow: TelegramInlineButton[] = [];
+    if (params.page > 1) {
+      navRow.push({
+        text: '⬅️ Prev',
+        callbackData: makePageCallback(params.page - 1),
+      });
+    }
     navRow.push({
-      text: '⬅️ Sebelumnya',
-      callbackData: makePageCallback(params.page - 1),
+      text: `📄 ${params.page}/${res.pagination.totalPages}`,
+      callbackData: makePageCallback(params.page),
     });
+    if (params.page < res.pagination.totalPages) {
+      navRow.push({
+        text: 'Next ➡️',
+        callbackData: makePageCallback(params.page + 1),
+      });
+    }
+    buttons.push(navRow);
   }
-  if (params.page < res.pagination.totalPages) {
-    navRow.push({
-      text: '➡️ Berikutnya',
-      callbackData: makePageCallback(params.page + 1),
-    });
-  }
-  if (navRow.length > 0) buttons.push(navRow);
 
   if (params.categoryId && params.brand) {
     const filterBackRow: TelegramInlineButton[] = [];
     if (hasDurationStep) {
-      filterBackRow.push({ text: '⏱️ Ganti Durasi', callbackData: 'BACK_DUR' });
+      filterBackRow.push({ text: '⏱️ Durasi', callbackData: 'BACK_DUR' });
     }
     if (hasSeriesStep) {
-      filterBackRow.push({ text: '📂 Ganti Seri', callbackData: 'BACK_SERIES' });
+      filterBackRow.push({ text: '📂 Seri', callbackData: 'BACK_SERIES' });
     }
     if (filterBackRow.length > 0) buttons.push(filterBackRow);
 
     buttons.push([
-      { text: '🔄 Ganti Operator / Brand', callbackData: `CAT_${params.categoryId}_1` },
-      { text: '🔍 Cari Produk', callbackData: 'CARI_SCOPE' },
+      { text: '🔄 Ganti Operator', callbackData: `CAT_${params.categoryId}_1` },
+      { text: '🔍 Cari', callbackData: 'CARI_SCOPE' },
     ]);
     buttons.push([
-      { text: '📂 Kategori Lain', callbackData: 'CAT_LIST' },
+      { text: '📂 Kategori', callbackData: 'CAT_LIST' },
       { text: '🏠 Menu Utama', callbackData: 'MAIN_MENU' },
     ]);
   } else {
     buttons.push([
       { text: '🔍 Cari Produk', callbackData: 'CARI_PRODUK' },
-      { text: '📂 Kategori Lain', callbackData: 'CAT_LIST' },
+      { text: '📂 Kategori', callbackData: 'CAT_LIST' },
     ]);
     buttons.push([{ text: '🏠 Menu Utama', callbackData: 'MAIN_MENU' }]);
   }
@@ -961,27 +1163,27 @@ export async function sendTelegramProductPage(
     filterLabels.push(DURATION_BUCKET_META[params.durationBucket].shortLabel);
   }
   if (params.search) filterLabels.push(`"${params.search}"`);
-  const filterSuffix = filterLabels.length > 0 ? ` · ${filterLabels.join(' · ')}` : '';
+  const filterSuffix = filterLabels.length > 0 ? ` • ${filterLabels.join(' • ')}` : '';
+  const pageLine = `📄 Halaman *${params.page}/${res.pagination.totalPages}* • ${res.pagination.total} produk`;
 
-  let header: string;
+  let titleBlock: string;
   if (params.detectedDestination) {
-    header =
-      `Nomor *${params.detectedDestination}* terdeteksi operator *${params.brand || params.detectedOperatorLabel}*${filterSuffix} (Hal ${params.page}/${res.pagination.totalPages}):\n` +
-      `${lines.join('\n')}\n\n` +
-      `Tap produk di bawah untuk langsung lanjut konfirmasi pesanan ya Kak!`;
+    titleBlock =
+      `🛒 *Daftar Produk*${filterSuffix}\n` +
+      `📱 Nomor *${params.detectedDestination}* terdeteksi operator *${params.brand || params.detectedOperatorLabel}*\n` +
+      pageLine;
   } else if (params.brand) {
-    header =
-      `Daftar *${params.brand}*${filterSuffix} (Hal ${params.page}/${res.pagination.totalPages}):\n` +
-      `${lines.join('\n')}\n\n` +
-      `Tap tombol produk di bawah untuk langsung memesan ya Kak!`;
+    titleBlock = `🛒 *Daftar ${params.brand}*${filterSuffix}\n${pageLine}`;
+  } else if (params.categoryName) {
+    titleBlock = `🛒 *${params.categoryName}*${filterSuffix}\n${pageLine}`;
   } else {
-    header =
-      `Daftar Produk${filterSuffix} (Hal ${params.page}/${res.pagination.totalPages}):\n` +
-      `${lines.join('\n')}\n\n` +
-      `Tap tombol produk di bawah untuk langsung memesan ya Kak!`;
+    titleBlock = `🛒 *Daftar Produk*${filterSuffix}\n${pageLine}`;
   }
 
-  await transport.reply(header, buttons);
+  await transport.reply(
+    `${titleBlock}\n\n${lines.join('\n')}\n\n💡 Tap tombol produk di bawah untuk memesan.`,
+    buttons
+  );
 }
 
 export async function promptTelegramProductDestination(
@@ -1016,15 +1218,16 @@ export async function promptTelegramProductDestination(
   const descBlock = rawDesc ? `${formatTelegramProductHighlightBlock(rawDesc)}\n\n` : '';
 
   await transport.reply(
-    `Siap Kak! Anda memilih:\n` +
-      `${product.name}\n` +
-      `Harga: Rp${product.selling_price.toLocaleString('id-ID')}\n\n` +
+    `📱 *Masukkan Nomor Tujuan*\n\n` +
+      `• Produk: *${product.name}*\n` +
+      `• Harga: *${formatRupiah(product.selling_price)}*\n\n` +
       descBlock +
-      `Silakan kirimkan nomor tujuan / ID pelanggan Anda sekarang (contoh: 081234567890, atau tambahkan kode kupon setelah spasi).`,
+      `Silakan kirimkan nomor tujuan / ID pelanggan Anda sekarang.\n` +
+      `💡 Contoh: \`081234567890\` (tambahkan kode kupon setelah spasi jika ada)`,
     [
       [
-        { text: '🛒 Pilih Produk Lain', callbackData: 'PROD_PAGE_1' },
-        { text: '❌ Batal / Menu Utama', callbackData: 'CANCEL_ORDER' },
+        { text: '🛒 Produk Lain', callbackData: 'PROD_PAGE_1' },
+        { text: '❌ Batal', callbackData: 'CANCEL_ORDER' },
       ],
     ]
   );
@@ -1091,40 +1294,44 @@ export async function promptTelegramOrderConfirmation(
 
   const productDescLine = productDesc
     ? productDesc.includes('\n')
-      ? `Keterangan:\n${productDesc}\n`
-      : `Keterangan: ${productDesc}\n`
+      ? `\nKeterangan:\n${productDesc}`
+      : `\n• Keterangan: ${productDesc}`
     : '';
+
+  const globalDescLine = globalDesc ? `\n• Catatan: ${globalDesc}` : '';
 
   const confirmButtons: TelegramInlineButton[][] = canPayWithBalance
     ? [
         [
-          { text: '💳 Bayar via Saldo', callbackData: 'CONFIRM_ORDER_BALANCE' },
-          { text: '✅ Bayar via QRIS', callbackData: 'CONFIRM_ORDER' },
+          { text: '💳 Bayar Saldo', callbackData: 'CONFIRM_ORDER_BALANCE' },
+          { text: '✅ Bayar QRIS', callbackData: 'CONFIRM_ORDER' },
         ],
-        [{ text: '❌ Batal', callbackData: 'CANCEL_CONFIRM_ORDER' }],
+        [{ text: '❌ Batal Pesanan', callbackData: 'CANCEL_CONFIRM_ORDER' }],
       ]
     : [
-        [
-          { text: '✅ Ya, Buat QRIS', callbackData: 'CONFIRM_ORDER' },
-          { text: '❌ Batal', callbackData: 'CANCEL_CONFIRM_ORDER' },
-        ],
+        [{ text: '✅ Buat QRIS Sekarang', callbackData: 'CONFIRM_ORDER' }],
+        [{ text: '❌ Batal Pesanan', callbackData: 'CANCEL_CONFIRM_ORDER' }],
       ];
 
   const promptLine = canPayWithBalance
     ? `Saldo Anda mencukupi. Pilih metode pembayaran di bawah (atau ketik *saldo* / *ya*):`
-    : `Apakah Anda yakin ingin membuat invoice QRIS sekarang?`;
+    : `Pastikan produk dan nomor tujuan sudah benar, lalu lanjutkan untuk membuat invoice QRIS:`;
 
   await transport.reply(
-    `Konfirmasi Pesanan Anda\n\n` +
-      `Produk: ${p.product_name_snapshot}\n` +
-      `Tujuan: ${params.destination.trim()}\n` +
-      `Harga: Rp${sellingPrice.toLocaleString('id-ID')}\n` +
-      (p.coupon_code_snapshot ? `Kupon: ${p.coupon_code_snapshot} (-Rp${p.discount_snapshot.toLocaleString('id-ID')})\n` : '') +
-      `Total Bayar: Rp${p.payment_amount.toLocaleString('id-ID')}\n` +
-      `Saldo Anda: Rp${customerBalance.toLocaleString('id-ID')}\n` +
+    `📝 *Konfirmasi Pesanan Anda*\n\n` +
+      `📋 *Rincian Pesanan*\n` +
+      `• Produk: *${p.product_name_snapshot}*\n` +
+      `• Nomor Tujuan: ${params.destination.trim()}\n` +
+      `• Harga Produk: ${formatRupiah(sellingPrice)}\n` +
+      (p.coupon_code_snapshot
+        ? `• Kupon: ${p.coupon_code_snapshot} (-${formatRupiah(p.discount_snapshot)})\n`
+        : '') +
+      `• *Total Bayar: ${formatRupiah(p.payment_amount)}*\n` +
+      `• Saldo Anda: ${formatRupiah(customerBalance)}` +
       productDescLine +
-      (globalDesc ? `Catatan: ${globalDesc}\n` : '') +
-      `\n${promptLine}`,
+      globalDescLine +
+      `\n\n💬 *Konfirmasi Pembayaran*\n` +
+      `${promptLine}`,
     confirmButtons
   );
 }
@@ -1152,7 +1359,7 @@ export async function executeTelegramOrder(
     ? await transport.sendStatusMessage(
         paymentMethod === 'BALANCE'
           ? '⏳ *Memproses pembayaran via saldo...*\nMohon tunggu sebentar ya Kak.'
-          : '⏳ *Sedang membuat QRIS pembayaran...*\nMohon tunggu sebentar ya Kak, gambar QRIS sedang disiapkan.'
+          : '⏳ *Sedang membuat QRIS pembayaran...*\nMohon tunggu sebentar ya Kak.'
       )
     : undefined;
 
@@ -1181,7 +1388,11 @@ export async function executeTelegramOrder(
       if (result.activeInvoice) {
         const a = result.activeInvoice;
         await transport.reply(
-          `Halo Kak, ${result.errorMessage}\n\nID: ${a.transaction_id}\nProduk: ${a.product_name_snapshot}\nNominal: Rp${a.payment_amount.toLocaleString('id-ID')}`,
+          `⏳ *Masih Ada Transaksi Menunggu Pembayaran*\n\n` +
+            `${result.errorMessage}\n\n` +
+            `• ID Transaksi: ${a.transaction_id}\n` +
+            `• Produk: ${a.product_name_snapshot}\n` +
+            `• Total Bayar: *${formatRupiah(a.payment_amount)}*`,
           [
             [
               { text: '🔍 Cek Status Invoice', callbackData: `STATUS_${a.transaction_id}` },
@@ -1208,13 +1419,13 @@ export async function executeTelegramOrder(
       const balanceAfter = result.balanceAfter ?? 0;
       await transport.reply(
         `✅ *Pembayaran via Saldo Berhasil!*\n\n` +
-          `ID Transaksi: ${tx.transaction_id}\n` +
-          `Produk: ${tx.product_name_snapshot}\n` +
-          `Tujuan: ${tx.destination}\n` +
-          (tx.discount_snapshot > 0 ? `Diskon: -Rp${tx.discount_snapshot.toLocaleString('id-ID')}\n` : '') +
-          `Total Dibayar (Saldo): Rp${tx.payment_amount.toLocaleString('id-ID')}\n` +
-          `Sisa Saldo: Rp${balanceAfter.toLocaleString('id-ID')}\n` +
-          `Status: ${tx.transaction_status}\n\n` +
+          `• Status: ⏳ Diproses Supplier\n` +
+          `• ID Transaksi: ${tx.transaction_id}\n` +
+          `• Produk: ${tx.product_name_snapshot}\n` +
+          `• Nomor Tujuan: ${tx.destination}\n` +
+          (tx.discount_snapshot > 0 ? `• Diskon: -${formatRupiah(tx.discount_snapshot)}\n` : '') +
+          `• *Total Dibayar (Saldo): ${formatRupiah(tx.payment_amount)}*\n` +
+          `• Sisa Saldo: ${formatRupiah(balanceAfter)}\n\n` +
           `Pesanan sedang diteruskan ke supplier untuk diproses otomatis ya Kak.` +
           (params.dryRun
             ? `\n\n[Mode Demo: pratinjau pembayaran saldo, saldo & transaksi tidak disimpan ke database]`
@@ -1229,18 +1440,26 @@ export async function executeTelegramOrder(
 
     const originalPaymentUrl =
       result.qris?.qrUrl && !result.qris.qrUrl.startsWith('data:') ? result.qris.qrUrl : undefined;
+    const expiryTime = tx.expired_at
+      ? formatBotTimeOnly(tx.expired_at, config.timezone)
+      : `${config.transaction.invoiceExpiryMinutes} menit`;
+    const totalRp = formatRupiah(tx.payment_amount);
     const caption =
-      `Terima kasih Kak! Pesanan siap dibayar:\n\n` +
-      `INVOICE PEMBAYARAN QRIS\n` +
-      `ID: ${tx.transaction_id}\n` +
-      `Produk: ${tx.product_name_snapshot}\n` +
-      `Tujuan: ${tx.destination}\n` +
-      (tx.discount_snapshot > 0 ? `Diskon: -Rp${tx.discount_snapshot.toLocaleString('id-ID')}\n` : '') +
-      `Total Bayar: Rp${tx.payment_amount.toLocaleString('id-ID')}\n` +
-      (originalPaymentUrl ? `Link Pembayaran: ${originalPaymentUrl}\n` : '') +
-      `Kedaluwarsa: ${new Date(tx.expired_at!).toLocaleTimeString('id-ID')} (${config.transaction.invoiceExpiryMinutes} menit)\n\n` +
-      `Scan QRIS atau klik Link Pembayaran di atas dengan nominal TEPAT Rp${tx.payment_amount.toLocaleString('id-ID')} ya Kak.\n` +
-      `Ketik /batal atau tekan Batalkan Pesanan untuk membatalkan (minimal 30 detik setelah pesanan dibuat).` +
+      `🧾 *INVOICE PEMBAYARAN QRIS*\n\n` +
+      `💳 *NOMINAL PEMBAYARAN*\n` +
+      `💰 *${totalRp}*\n\n` +
+      `• Status: ⏳ Menunggu Pembayaran\n` +
+      `• ID Transaksi: ${tx.transaction_id}\n` +
+      `• Produk: ${tx.product_name_snapshot}\n` +
+      `• Nomor Tujuan: ${tx.destination}\n` +
+      (tx.discount_snapshot > 0 ? `• Diskon: -${formatRupiah(tx.discount_snapshot)}\n` : '') +
+      `• Kedaluwarsa: ${expiryTime} (${config.transaction.invoiceExpiryMinutes} menit)\n` +
+      (originalPaymentUrl ? `• Tautan Bayar: ${originalPaymentUrl}\n` : '') +
+      `\n📌 *Instruksi Pembayaran*\n` +
+      `1. Scan QRIS di atas atau buka tautan bayar.\n` +
+      `2. Bayar nominal tepat *${totalRp}*.\n` +
+      `3. Pesanan diproses otomatis setelah lunas.\n` +
+      `💡 Pembatalan tersedia minimal 30 detik setelah invoice dibuat.` +
       (params.dryRun ? `\n\n[Mode Demo: pratinjau invoice & QRIS, transaksi tidak disimpan ke database]` : '');
 
     const qrisButtons: TelegramInlineButton[][] = [
@@ -1303,7 +1522,10 @@ export async function handleTelegramOrderCancellation(
   }
 
   await transport.reply(
-    `Pesanan ${res.transaction!.transaction_id} (${res.transaction!.product_name_snapshot}) telah DIBATALKAN.\n` +
+    `🚫 *Pesanan DIBATALKAN*\n\n` +
+      `• ID Transaksi: ${res.transaction!.transaction_id}\n` +
+      `• Produk: ${res.transaction!.product_name_snapshot}\n` +
+      `• Status: 🚫 Dibatalkan\n\n` +
       `Harap tunggu ${config.transaction.cooldownSeconds} detik sebelum membuat pesanan baru ya Kak.`,
     TG_NAV_BACK_BUTTONS
   );
@@ -1435,19 +1657,20 @@ export async function dispatchTelegramCommand(
       const fallbackButtons: TelegramInlineButton[][] = session.canPayWithBalance
         ? [
             [
-              { text: '💳 Bayar via Saldo', callbackData: 'CONFIRM_ORDER_BALANCE' },
-              { text: '✅ Bayar via QRIS', callbackData: 'CONFIRM_ORDER' },
+              { text: '💳 Bayar Saldo', callbackData: 'CONFIRM_ORDER_BALANCE' },
+              { text: '✅ Bayar QRIS', callbackData: 'CONFIRM_ORDER' },
             ],
-            [{ text: '❌ Batal', callbackData: 'CANCEL_CONFIRM_ORDER' }],
+            [{ text: '❌ Batal Pesanan', callbackData: 'CANCEL_CONFIRM_ORDER' }],
           ]
         : [
-            [
-              { text: '✅ Ya, Buat QRIS', callbackData: 'CONFIRM_ORDER' },
-              { text: '❌ Batal', callbackData: 'CANCEL_CONFIRM_ORDER' },
-            ],
+            [{ text: '✅ Buat QRIS Sekarang', callbackData: 'CONFIRM_ORDER' }],
+            [{ text: '❌ Batal Pesanan', callbackData: 'CANCEL_CONFIRM_ORDER' }],
           ];
       await transport.reply(
-        `Pesanan ${session.productName} (${session.destination}) menunggu konfirmasi Anda.\nPilih metode pembayaran atau tekan Batal di bawah ini:`,
+        `📝 *Pesanan Menunggu Konfirmasi*\n\n` +
+          `• Produk: *${session.productName}*\n` +
+          `• Nomor Tujuan: ${session.destination}\n\n` +
+          `Pilih metode pembayaran atau tekan Batal di bawah ini:`,
         fallbackButtons
       );
       return;
@@ -1615,12 +1838,13 @@ export async function dispatchTelegramCommand(
     if (cmd === 'bantuan' || cmd === 'help') {
       clearBotSession('TELEGRAM', input.userId, dryRun);
       await transport.reply(
-        `Panduan Belanja Praktis:\n` +
-          `1. Tekan tombol Daftar Produk atau Kategori Produk (lalu pilih operator / kirim nomor HP untuk deteksi otomatis).\n` +
-          `2. Pilih produk yang diinginkan, kirim nomor tujuan & konfirmasi (Ya/Batal).\n` +
-          `3. Bayar QRIS atau klik Link Pembayaran sesuai nominal tepat sebelum batas waktu.\n` +
-          `4. Ketik /batal untuk membatalkan transaksi PENDING (minimal 30 detik setelah dibuat).\n\n` +
-          `Atau ketik langsung: /order <SKU> <TUJUAN> [KUPON] bila sudah hafal SKU.`,
+        `📘 *Panduan Belanja — ${config.shopName}*\n\n` +
+          `1. Tap *Kategori Produk* atau *Daftar Produk* (kirim nomor HP untuk deteksi operator otomatis).\n` +
+          `2. Pilih paket yang diinginkan lalu kirim nomor tujuan & konfirmasi pesanan.\n` +
+          `3. Bayar QRIS atau Saldo sesuai nominal tepat sebelum batas waktu.\n` +
+          `4. Gunakan /status atau tombol *Cek Status Pembayaran* kapan saja.\n` +
+          `5. Ketik /batal untuk membatalkan pesanan pending (min. 30 detik setelah dibuat).\n\n` +
+          `💡 Pesan cepat: \`/order <SKU> <TUJUAN> [KUPON]\``,
         getTelegramMainMenuButtons()
       );
       return;
@@ -1719,8 +1943,8 @@ export async function dispatchTelegramCommand(
   if (cmd === 'order') {
     if (args.length < 2) {
       await transport.reply(
-        'Supaya lebih mudah, Kakak bisa tap tombol Daftar Produk lalu pilih produk tanpa mengetik format manual.\n' +
-          'Atau ketik: /order <SKU> <TUJUAN> [KUPON]',
+        '💡 Supaya lebih praktis, tap tombol *Daftar Produk* lalu pilih produk tanpa perlu mengetik format manual.\n\n' +
+          'Atau gunakan format cepat:\n`/order <SKU> <TUJUAN> [KUPON]`',
         TG_NAV_BACK_BUTTONS
       );
       return;
@@ -1748,91 +1972,40 @@ export async function dispatchTelegramCommand(
 
     const txId = args[0]?.trim();
     if (txId) {
-      const detail = resolved ? getTransactionDetail(txId) : null;
-      if (!detail || !resolved || detail.transaction.customer_id !== resolved.customer.id) {
-        await transport.reply('Maaf Kak, transaksi tersebut tidak ditemukan pada akun Anda.', TG_NAV_BACK_BUTTONS);
-        return;
-      }
-      const t = detail.transaction;
-      const canCancel = ['CREATED', 'PENDING_PAYMENT', 'PAYMENT_PROCESSING'].includes(t.transaction_status);
-      const buttons: TelegramInlineButton[][] = canCancel
-        ? [[{ text: '🚫 Batalkan Pesanan', callbackData: `CANCEL_TX_${t.transaction_id}` }], ...TG_NAV_BACK_BUTTONS]
-        : TG_NAV_BACK_BUTTONS;
-      const snLines = t.supplier_sn ? formatSerialNumberLines(t.supplier_sn) : [];
-      const snBlock =
-        snLines.length === 0
-          ? ''
-          : snLines.length === 1 && snLines[0].length <= 60
-            ? `\nSN / Token: ${snLines[0]}`
-            : `\n\n📋 Keterangan / SN Produk:\n${snLines.map((l) => (l.startsWith('  ') ? `  ${l.trim()}` : `• ${l}`)).join('\n')}`;
-      await transport.reply(
-        `Status Transaksi ${t.transaction_id}\n` +
-          `Produk: ${t.product_name_snapshot}\n` +
-          `Tujuan: ${t.destination}\n` +
-          `Nominal: Rp${t.payment_amount.toLocaleString('id-ID')}\n` +
-          `Status: ${t.transaction_status}` +
-          snBlock,
-        buttons
-      );
+      await sendTelegramTransactionDetail(transport, {
+        userId: input.userId,
+        transactionId: txId,
+        username: input.username,
+        dryRun,
+      });
       return;
     }
 
     const recent = resolved ? getCustomerTransactions(resolved.customer.id, 1) : [];
     if (recent.length === 0) {
       await transport.reply(
-        'Kakak belum memiliki riwayat transaksi saat ini. Yuk lihat daftar produk kami!',
+        '📜 *Status Transaksi*\n\nKakak belum memiliki riwayat transaksi saat ini. Yuk lihat daftar produk kami!',
         TG_NAV_BACK_BUTTONS
       );
       return;
     }
-    const latest = recent[0];
-    const canCancel = ['CREATED', 'PENDING_PAYMENT', 'PAYMENT_PROCESSING'].includes(latest.transaction_status);
-    const buttons: TelegramInlineButton[][] = [];
-    if (canCancel) {
-      buttons.push([{ text: '🚫 Batalkan Pesanan', callbackData: `CANCEL_TX_${latest.transaction_id}` }]);
-    }
-    buttons.push([
-      { text: '📜 Riwayat Lengkap', callbackData: 'MY_HISTORY' },
-      { text: '🏠 Menu Utama', callbackData: 'MAIN_MENU' },
-    ]);
-    await transport.reply(
-      `Transaksi Terakhir (${latest.transaction_id})\n` +
-        `Produk: ${latest.product_name_snapshot}\n` +
-        `Nominal: Rp${latest.payment_amount.toLocaleString('id-ID')}\n` +
-        `Status: ${latest.transaction_status}`,
-      buttons
-    );
+    await sendTelegramTransactionDetail(transport, {
+      userId: input.userId,
+      transactionId: recent[0].transaction_id,
+      username: input.username,
+      dryRun,
+    });
     return;
   }
 
   if (cmd === 'riwayat') {
-    const resolved = dryRun
-      ? findCustomerByPlatform({ platform: 'TELEGRAM', platformUserId: input.userId })
-      : resolveOrCreateCustomer({
-          platform: 'TELEGRAM',
-          platformUserId: input.userId,
-          platformUsername: input.username ?? null,
-        });
-    if (!resolved) {
-      await transport.reply(
-        `Riwayat Transaksi\nKredit Refund Internal: Rp0\n\nBelum ada riwayat transaksi ya Kak.`,
-        TG_NAV_BACK_BUTTONS
-      );
-      return;
-    }
-    const { customer } = resolved;
-    const txs = getCustomerTransactions(customer.id, 5);
-    const refundTotal = getCustomerRefundCreditTotal(customer.id);
-    const lines = txs.map(
-      (t) => `• ${t.transaction_id} — ${t.product_name_snapshot} (Rp${t.payment_amount.toLocaleString('id-ID')}) [${t.transaction_status}]`
-    );
-
-    await transport.reply(
-      `Riwayat Transaksi (${input.userId})\n` +
-        `Saldo: Rp${refundTotal.toLocaleString('id-ID')}\n\n` +
-        (lines.length > 0 ? lines.join('\n') : 'Belum ada riwayat transaksi ya Kak.'),
-      TG_NAV_BACK_BUTTONS
-    );
+    const pageArg = Number(args[0]) || 1;
+    await sendTelegramHistoryPage(transport, {
+      userId: input.userId,
+      username: input.username,
+      page: pageArg,
+      dryRun,
+    });
     return;
   }
 

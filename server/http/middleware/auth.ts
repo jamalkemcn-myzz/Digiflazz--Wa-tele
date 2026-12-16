@@ -259,6 +259,32 @@ export function requirePermission(permission: Permission) {
   };
 }
 
+export function requireAnyPermission(permissions: Permission[]) {
+  return (req: Request, res: Response, next: NextFunction): void => {
+    if (!req.admin) {
+      res.status(401).json({ ok: false, error: 'Autentikasi diperlukan' });
+      return;
+    }
+    const allowed = permissions.some((p) => hasPermission(req.admin!.role, req.admin!.permissions, p));
+    if (!allowed) {
+      recordAuditLog({
+        actorId: req.admin.username,
+        actorRole: req.admin.role,
+        action: 'PERMISSION_DENIED',
+        targetType: 'API',
+        targetId: req.originalUrl,
+        details: { requiredAnyPermission: permissions },
+      });
+      res.status(403).json({
+        ok: false,
+        error: `Akses ditolak: membutuhkan salah satu izin (${permissions.join(' / ')})`,
+      });
+      return;
+    }
+    next();
+  };
+}
+
 export function verifyInternalBearer(authHeader: string | undefined, expectedSecret: string): boolean {
   if (!authHeader?.startsWith('Bearer ') || !expectedSecret) return false;
   const provided = authHeader.slice(7).trim();

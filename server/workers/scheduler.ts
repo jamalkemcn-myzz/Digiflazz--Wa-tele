@@ -8,7 +8,7 @@ import { processPendingNotifications, emitServiceLogToGroups } from '../services
 import { digiflazzService } from '../integrations/digiflazz.service';
 import { runDatabaseBackup } from '../services/backup.service';
 import { runAutomaticMemoryCleanup } from '../services/memory-cleanup.service';
-import { checkOutboundIpChange } from '../services/outbound-ip-monitor.service';
+import { checkOutboundIpChange, isOutboundIpMonitorEnabled } from '../services/outbound-ip-monitor.service';
 import {
   formatProductAutoRefreshSummary,
   getProductAutoRefreshConfig,
@@ -125,10 +125,12 @@ class CentralScheduler {
     }, 5 * 60 * 1000);
     this.intervals.push(memoryCleanupTimer);
 
-    // 7. Outbound IP Monitor (detects dynamic outbound IP changes & notifies Telegram Admins)
-    if (config.scheduler.outboundIpMonitorEnabled && config.nodeEnv !== 'test') {
+    // 7. Outbound IP Monitor (detects dynamic outbound IP changes & notifies configured group/admins)
+    if (config.nodeEnv !== 'test') {
       const runIpCheck = () => {
+        if (!isOutboundIpMonitorEnabled()) return;
         void this.runGuarded('outboundIp', async () => {
+          if (!isOutboundIpMonitorEnabled()) return;
           const res = await checkOutboundIpChange({ source: 'POLL', notifyBaseline: true });
           this.status.lastOutboundIpCheckAt = res.state.lastCheckedAt || new Date().toISOString();
         });

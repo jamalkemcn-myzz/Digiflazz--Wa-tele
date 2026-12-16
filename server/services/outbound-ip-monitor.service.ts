@@ -2,6 +2,7 @@ import { isIP } from 'node:net';
 import { config } from '../config/env';
 import { getDb } from '../database/connection';
 import { logger } from '../logging/logger';
+import { recordAuditLog } from './audit.service';
 import {
   enqueueNotification,
   formatGroupLogTimestamp,
@@ -28,7 +29,22 @@ export interface OutboundIpMonitorState {
 
 const SETTING_KEY = 'outbound_ip_monitor_state';
 const TARGET_GROUP_SETTING_KEY = 'outbound_ip_target_group';
+const ENABLED_SETTING_KEY = 'outbound_ip_monitor_enabled';
 const MAX_KNOWN_IPS = 25;
+
+export interface OutboundIpMonitorSummary {
+  enabled: boolean;
+  intervalSeconds: number;
+  state: OutboundIpMonitorState;
+  target: {
+    mode: 'GROUP' | 'ADMIN_DM_FALLBACK';
+    platform: 'TELEGRAM' | 'WHATSAPP';
+    recipientId: string | null;
+    recipientCount: number;
+    source: 'OVERRIDE' | 'ENV_DEDICATED' | 'ENV_SERVICE_LOG' | 'ADMIN_DM_FALLBACK';
+    hasOverride: boolean;
+  };
+}
 
 export interface OutboundIpTargetGroupConfig {
   platform: 'TELEGRAM' | 'WHATSAPP';
@@ -626,7 +642,92 @@ export async function checkOutboundIpChange(options?: {
   };
 }
 
+export function isOutboundIpMonitorEnabled(): boolean {
+  try {
+    const db = getDb();
+    const row = db
+      .prepare('SELECT setting_value FROM settings WHERE setting_key = ?')
+      .get(ENABLED_SETTING_KEY) as { setting_value: string } | undefined;
+    if (row?.setting_value === 'true') return true;
+    if (row?.setting_value === 'false') return false;
+  } catch {
+    // Fallback to static env config
+  }
+  return config.scheduler.outboundIpMonitorEnabled;
+}
+
+export function getOutboundIpMonitorSummary(): OutboundIpMonitorSummary {
+  const state = getOutboundIpMonitorState();
+  const target = resolveOutboundIpTarget();
+  const override = getOutboundIpTargetGroupOverride();
+  return {
+    enabled: isOutboundIpMonitorEnabled(),
+    intervalSeconds: config.scheduler.outboundIpCheckIntervalSeconds,
+    state,
+    target: {
+      mode: target.mode,
+      platform: target.platform,
+      recipientId: target.mode === 'GROUP' ? target.recipientId : null,
+      recipientCount: target.mode === 'GROUP' ? 1 : target.recipientIds.length,
+      source: target.source,
+      hasOverride: Boolean(override),
+    },
+  };
+}
+
+export function setOutboundIpMonitorEnabled(
+  enabled: boolean,
+  actor?: { id: string; role: string }
+): OutboundIpMonitorSummary {
+  const db = getDb();
+  const nowIso = new Date().toISOString();
+  db.prepare(
+    `INSERT INTO settings (setting_key, setting_value, updated_at)
+     VALUES (?, ?, ?)
+     ON CONFLICT(setting_key) DO UPDATE SET setting_value = excluded.setting_value, updated_at = excluded.updated_at`
+  ).run(ENABLED_SETTING_KEY, enabled ? 'true' : 'false', nowIso);
+
+  if (actor) {
+    recordAuditLog({
+      actorId: actor.id,
+      actorRole: actor.role,
+      action: 'OUTBOUND_IP_MONITOR_TOGGLED',
+      targetType: 'SETTINGS',
+      details: { enabled },
+    });
+  }
+
+  return getOutboundIpMonitorSummary();
+}
+
+export function resetOutboundIpMonitorState(options?: {
+  resetTargetGroup?: boolean;
+  actor?: { id: string; role: string };
+}): OutboundIpMonitorSummary {
+  const db = getDb();
+  const nowIso = new Date().toISOString();
+  const fresh = defaultState();
+  saveOutboundIpMonitorState(fresh, nowIso);
+
+  if (options?.resetTargetGroup) {
+    db.prepare('DELETE FROM settings WHERE setting_key = ?').run(TARGET_GROUP_SETTING_KEY);
+  }
+
+  if (options?.actor) {
+    recordAuditLog({
+      actorId: options.actor.id,
+      actorRole: options.actor.role,
+      action: 'OUTBOUND_IP_MONITOR_RESET',
+      targetType: 'SETTINGS',
+      details: { resetTargetGroup: Boolean(options.resetTargetGroup) },
+    });
+  }
+
+  return getOutboundIpMonitorSummary();
+}
+
 export function reportDigiflazzIpRejection(rc?: string, message?: string | null): void {
+  if (!isOutboundIpMonitorEnabled()) return;
   if (String(rc || '').trim() !== '45') return;
   const rejectedIp = extractIpFromDigiflazzRejection(message);
   if (!rejectedIp) return;
@@ -642,6 +743,7 @@ export function formatOutboundIpStatusReport(
 ): string {
   const checked = state.lastCheckedAt ? formatGroupLogTimestamp(state.lastCheckedAt) : '-';
   const changedAt = state.lastChangedAt ? formatGroupLogTimestamp(state.lastChangedAt) : '-';
+  const enabled = isOutboundIpMonitorEnabled();
   const target = resolveOutboundIpTarget();
   const targetLabel =
     target.mode === 'GROUP'
@@ -657,7 +759,7 @@ export function formatOutboundIpStatusReport(
   const lines: string[] = [
     '🌐 *MONITOR IP KELUAR SERVER*',
     '',
-    `• Status Monitor : ${config.scheduler.outboundIpMonitorEnabled ? '🟢 AKTIF' : '🟡 NONAKTIF'} (tiap ${config.scheduler.outboundIpCheckIntervalSeconds} detik)`,
+    `• Status Monitor : ${enabled ? '🟢 AKTIF' : '🔴 NONAKTIF'} (tiap ${config.scheduler.outboundIpCheckIntervalSeconds} detik)`,
     `• Tujuan Log IP  : ${targetLabel}`,
     `• IP Aktif Kini  : ${state.currentIp ? `\`${state.currentIp}\`` : '_belum terdeteksi_'}`,
     `• IP Sebelumnya  : ${state.previousIp ? `\`${state.previousIp}\`` : '-'}`,

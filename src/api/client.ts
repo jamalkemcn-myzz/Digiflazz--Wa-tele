@@ -313,6 +313,7 @@ export const api = {
           warnings: string[];
         };
         outboundIp: string | null;
+        outboundIpMonitor?: import('../types/admin').OutboundIpMonitorSummary;
         balanceCheck: {
           ok: boolean;
           balance?: number;
@@ -320,6 +321,33 @@ export const api = {
         };
       };
     }>('/api/admin/settings/digiflazz-diagnostic', { method: 'POST' }),
+  setOutboundIpMonitorEnabled: (enabled: boolean) =>
+    requestJson<{ ok: true; data: import('../types/admin').OutboundIpMonitorSummary }>(
+      '/api/admin/settings/outbound-ip-monitor',
+      {
+        method: 'PUT',
+        body: JSON.stringify({ enabled }),
+      }
+    ),
+  checkOutboundIpNow: () =>
+    requestJson<{
+      ok: true;
+      data: {
+        checkOk: boolean;
+        ip: string | null;
+        changed: boolean;
+        error: string | null;
+        monitor: import('../types/admin').OutboundIpMonitorSummary;
+      };
+    }>('/api/admin/settings/outbound-ip-monitor/check', { method: 'POST' }),
+  resetOutboundIpMonitor: (resetTargetGroup = false) =>
+    requestJson<{ ok: true; data: import('../types/admin').OutboundIpMonitorSummary }>(
+      '/api/admin/settings/outbound-ip-monitor/reset',
+      {
+        method: 'POST',
+        body: JSON.stringify({ resetTargetGroup }),
+      }
+    ),
   setMaintenanceMode: (enabled: boolean, reason?: string) =>
     requestJson<{ ok: true; data: { maintenanceMode: boolean } }>('/api/admin/settings/maintenance', {
       method: 'PUT',
