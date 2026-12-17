@@ -1709,15 +1709,14 @@ test('PulsaSync Bot Revision: SHOP_NAME env, /start greeting & buttons, /profil 
   const { handleWhatsappCommand, clearWhatsappCooldown } = await import('../bots/whatsapp.command-handler');
   clearWhatsappCooldown();
 
-  // Verify 6 main menu buttons & absence of Deposit button on Telegram
+  // Verify 5 minimalist main menu buttons & absence of Deposit button on Telegram
   const tgButtonLabels = TG_MAIN_MENU_BUTTONS.flat().map((b) => b.text);
   assert.deepEqual(tgButtonLabels, [
-    '📂 Kategori Produk',
-    '🛒 Daftar Produk',
-    '👤 Profil & Saldo',
-    '🎟️ Redeem Voucher',
+    '🛍️ Beli Layanan',
     '📜 Riwayat Transaksi',
-    '👨‍💼 Hubungi Admin',
+    '👤 Profil Saya',
+    '🎫 Buat Tiket Bantuan',
+    '📖 Panduan',
   ]);
   assert.equal(tgButtonLabels.some((t) => /deposit/i.test(t)), false);
 
@@ -2121,11 +2120,17 @@ test('Telegram Hubungi Admin URL Button & Cek Status Callback Query Alert (show_
     process.env.OWNER_TELEGRAM_ID = '987654321';
     refreshConfig(process.env);
 
-    const { getTelegramMainMenuButtons } = await import('../bots/telegram.command-handler');
+    const { getTelegramAdminProfileUrl, sendTelegramGuide } = await import('../bots/telegram.command-handler');
     const { dispatchTelegramCallback } = await import('../bots/telegram.callback-handler');
 
-    const menuWithUsername = getTelegramMainMenuButtons().flat();
-    const adminBtnUser = menuWithUsername.find((b) => b.text === '👨‍💼 Hubungi Admin');
+    assert.equal(getTelegramAdminProfileUrl(), 'https://t.me/admin_pulsasync');
+    const guideWithUsername: Array<{ text: string; buttons?: Array<Array<{ text: string; url?: string; callbackData?: string }>> }> = [];
+    await sendTelegramGuide({
+      async reply(text, buttons) {
+        guideWithUsername.push({ text, buttons });
+      },
+    });
+    const adminBtnUser = (guideWithUsername[0].buttons || []).flat().find((b) => b.text === '👨‍💼 Hubungi Admin');
     assert.equal(adminBtnUser?.url, 'https://t.me/admin_pulsasync');
     assert.equal(adminBtnUser?.callbackData, undefined);
 
@@ -2133,18 +2138,20 @@ test('Telegram Hubungi Admin URL Button & Cek Status Callback Query Alert (show_
     process.env.OWNER_TELEGRAM_USERNAME = '';
     process.env.OWNER_TELEGRAM_ID = '987654321';
     refreshConfig(process.env);
-    const adminBtnId = getTelegramMainMenuButtons()
-      .flat()
-      .find((b) => b.text === '👨‍💼 Hubungi Admin');
-    assert.equal(adminBtnId?.url, 'tg://user?id=987654321');
+    assert.equal(getTelegramAdminProfileUrl(), 'tg://user?id=987654321');
 
     // 3. Without both -> fallback to CONTACT_ADMIN callback
     process.env.OWNER_TELEGRAM_USERNAME = '';
     process.env.OWNER_TELEGRAM_ID = '';
     refreshConfig(process.env);
-    const adminBtnFallback = getTelegramMainMenuButtons()
-      .flat()
-      .find((b) => b.text === '👨‍💼 Hubungi Admin');
+    assert.equal(getTelegramAdminProfileUrl(), null);
+    const guideFallback: Array<{ text: string; buttons?: Array<Array<{ text: string; url?: string; callbackData?: string }>> }> = [];
+    await sendTelegramGuide({
+      async reply(text, buttons) {
+        guideFallback.push({ text, buttons });
+      },
+    });
+    const adminBtnFallback = (guideFallback[0].buttons || []).flat().find((b) => b.text === '👨‍💼 Hubungi Admin');
     assert.equal(adminBtnFallback?.url, undefined);
     assert.equal(adminBtnFallback?.callbackData, 'CONTACT_ADMIN');
 
@@ -7494,22 +7501,20 @@ test('62. Telegram Customer UI/UX Overhaul: menu, catalog hierarchy, pagination,
     return { replies, qrisSent, alerts, statuses };
   };
 
-  // 1. Main Menu (/start) has 6 crisp buttons & clean layout
+  // 1. Main Menu (/start) has 5 minimalist buttons & clean layout
   const startRes = await recordRun((t) =>
     dispatchTelegramCommand(t, { userId: tgUserId, username, displayName, text: '/start' })
   );
   assert.equal(startRes.replies.length, 1);
-  assert.match(startRes.replies[0].text, /Info Akun/);
   assert.match(startRes.replies[0].text, /ID User:/);
   const flatMenuBtns = (startRes.replies[0].buttons || getTelegramMainMenuButtons()).flat().map((b) => b.text);
-  assert.equal(flatMenuBtns.length, 6);
+  assert.equal(flatMenuBtns.length, 5);
   for (const label of [
-    'Kategori Produk',
-    'Daftar Produk',
-    'Profil & Saldo',
-    'Redeem Voucher',
+    'Beli Layanan',
     'Riwayat Transaksi',
-    'Hubungi Admin',
+    'Profil Saya',
+    'Buat Tiket Bantuan',
+    'Panduan',
   ]) {
     assert.ok(flatMenuBtns.some((t) => t.includes(label)), `Missing main menu button ${label}`);
   }
@@ -7710,12 +7715,21 @@ test('62. Telegram Customer UI/UX Overhaul: menu, catalog hierarchy, pagination,
     );
     const profText = profileRes.replies[0].text;
     assert.match(profText, /Profil Pengguna/);
+    assert.match(profText, /Informasi Akun/);
     assert.match(profText, /• ID: 998877661/);
     assert.match(profText, /• Nama: Budi Santoso/);
     assert.match(profText, /• Username: @?ui_ux_tester/);
-    assert.match(profText, /• Status Akun: Aktif • Member/);
+    assert.match(profText, /• Status Akun: Aktif · Member/);
+    assert.match(profText, /• Tanggal Bergabung:/);
+    assert.match(profText, /Keuangan & Transaksi/);
     assert.match(profText, /• Saldo: Rp/);
-    assert.match(profText, /• Transaksi: \d+ berhasil dari 7 order/);
+    assert.match(profText, /• Total Belanja: Rp/);
+    assert.match(profText, /• Poin Loyalitas: \d+/);
+    assert.match(profText, /• Tier: (Bronze|Silver|Gold|Platinum)/);
+    const profBtns = profileRes.replies[0].buttons!.flat().map((b) => b.text);
+    for (const subLabel of ['Riwayat Saldo', 'Poin & Loyalitas', 'Program Referral', 'Pengaturan Akun']) {
+      assert.ok(profBtns.some((t) => t.includes(subLabel)), `Missing profile submenu ${subLabel}`);
+    }
 
     const histPage1 = await recordRun((t) =>
       dispatchTelegramCallback(t, { data: 'MY_HISTORY', userId: tgUserId, username })
@@ -7724,10 +7738,10 @@ test('62. Telegram Customer UI/UX Overhaul: menu, catalog hierarchy, pagination,
     assert.match(histPage1.replies[0].text, /Halaman \*1\/2\* \(7 transaksi\)/);
     assert.match(histPage1.replies[0].text, /✅ Berhasil|⏳ Pending|❌ Gagal|🚫 Dibatalkan/);
 
-    const histNext = histPage1.replies[0].buttons!.flat().find((b) => b.callbackData === 'HIST_PAGE_2');
+    const histNext = histPage1.replies[0].buttons!.flat().find((b) => b.callbackData === 'HIST_F_ALL_2');
     assert.ok(histNext);
     const histPage2 = await recordRun((t) =>
-      dispatchTelegramCallback(t, { data: 'HIST_PAGE_2', userId: tgUserId, username })
+      dispatchTelegramCallback(t, { data: 'HIST_F_ALL_2', userId: tgUserId, username })
     );
     assert.match(histPage2.replies[0].text, /Halaman \*2\/2\* \(7 transaksi\)/);
     assert.match(histPage2.replies[0].text, /🚫 Dibatalkan/);
@@ -7762,6 +7776,360 @@ test('62. Telegram Customer UI/UX Overhaul: menu, catalog hierarchy, pagination,
     else process.env.PAYMENT_GATEWAY_STATUS_PATH = prevGwStatus;
     refreshConfig(process.env);
   }
+});
+
+test('Telegram Profile Dashboard Submenus, History Status Filters, Guide, and Forum Topics Support Ticket Lifecycle', async () => {
+  const { createAdmin } = await import('./admin.service');
+  const { resolveOrCreateCustomer } = await import('./customer.service');
+  const { applyManualRefundOrAdjustment } = await import('./refund.service');
+  const { getSupportTicketById } = await import('./support-ticket.service');
+  const {
+    dispatchTelegramCommand,
+    toTelegramHtml,
+  } = await import('../bots/telegram.command-handler');
+  const { dispatchTelegramCallback } = await import('../bots/telegram.callback-handler');
+
+  type TestBtn = { text: string; callbackData?: string; url?: string };
+  type TestTransport = {
+    reply(text: string, buttons?: TestBtn[][]): Promise<void>;
+    answerCbQuery?(text?: string, showAlert?: boolean): Promise<void>;
+    sendToChat?(
+      chatId: string | number,
+      text: string,
+      opts?: { messageThreadId?: number; buttons?: TestBtn[][] }
+    ): Promise<number | null>;
+    sendPhoto?(
+      chatId: string | number,
+      photo: string,
+      opts?: { caption?: string; messageThreadId?: number; buttons?: TestBtn[][] }
+    ): Promise<number | null>;
+    createForumTopic?(chatId: string | number, name: string): Promise<{ messageThreadId: number } | null>;
+    closeForumTopic?(chatId: string | number, messageThreadId: number): Promise<boolean>;
+  };
+
+  const tgUserId = '998877661';
+  const username = '@ui_ux_tester';
+  const displayName = 'Budi Santoso';
+  const adminTgId = '777000111';
+  const forumGroupId = '-1003344556677';
+
+  createAdmin(
+    { name: 'CS Lead', role: 'ADMIN', platform: 'TELEGRAM', platformUserId: adminTgId },
+    { id: 'testowner', role: 'OWNER' }
+  );
+
+  // Add 5 extra balance ledger entries so Riwayat Saldo pagination is >1 page
+  const cust = resolveOrCreateCustomer({
+    platform: 'TELEGRAM',
+    platformUserId: tgUserId,
+    platformUsername: username,
+  });
+  for (let i = 1; i <= 5; i++) {
+    applyManualRefundOrAdjustment(
+      {
+        customerId: cust.customer.id,
+        entryType: 'MANUAL_ADJUSTMENT_CREDIT',
+        amount: 1000 * i,
+        reason: `Uji ledger mutasi #${i}`,
+      },
+      { id: 'owner:test', role: 'OWNER' }
+    );
+  }
+
+  const runAction = async (
+    fn: (t: TestTransport) => Promise<void>
+  ) => {
+    const replies: Array<{ text: string; buttons?: TestBtn[][] }> = [];
+    const alerts: Array<{ text?: string; showAlert?: boolean }> = [];
+    const sentChats: Array<{
+      chatId: string | number;
+      text: string;
+      threadId?: number;
+      buttons?: TestBtn[][];
+    }> = [];
+    const sentPhotos: Array<{
+      chatId: string | number;
+      photo: string;
+      caption?: string;
+      threadId?: number;
+      buttons?: TestBtn[][];
+    }> = [];
+    const createdTopics: Array<{ chatId: string | number; name: string; threadId: number }> = [];
+    const closedTopics: Array<{ chatId: string | number; threadId: number }> = [];
+
+    const transport: TestTransport = {
+      async reply(text, buttons) {
+        replies.push({ text, buttons });
+      },
+      async answerCbQuery(text, showAlert) {
+        alerts.push({ text, showAlert });
+      },
+      async sendToChat(chatId, text, opts) {
+        sentChats.push({ chatId, text, threadId: opts?.messageThreadId, buttons: opts?.buttons });
+        return sentChats.length + 500;
+      },
+      async sendPhoto(chatId, photo, opts) {
+        sentPhotos.push({
+          chatId,
+          photo,
+          caption: opts?.caption,
+          threadId: opts?.messageThreadId,
+          buttons: opts?.buttons,
+        });
+        return sentPhotos.length + 800;
+      },
+      async createForumTopic(chatId, name) {
+        const threadId = 4242;
+        createdTopics.push({ chatId, name, threadId });
+        return { messageThreadId: threadId };
+      },
+      async closeForumTopic(chatId, threadId) {
+        closedTopics.push({ chatId, threadId });
+        return true;
+      },
+    };
+    await fn(transport);
+    return { replies, alerts, sentChats, sentPhotos, createdTopics, closedTopics };
+  };
+
+  // 1. Profile Dashboard Submenus: Riwayat Saldo (paginated), Poin & Loyalitas, Program Referral (honest in-dev notice), Pengaturan Akun
+  const balHist1 = await runAction((t) =>
+    dispatchTelegramCallback(t, { data: 'PROF_BALANCE_HIST', userId: tgUserId, username })
+  );
+  assert.match(balHist1.replies[0].text, /Riwayat Saldo/);
+  assert.match(balHist1.replies[0].text, /Halaman \*1\/\d+\*/);
+  assert.ok(balHist1.replies[0].buttons!.flat().some((b) => b.callbackData === 'BAL_HIST_PAGE_2'));
+
+  const balHist2 = await runAction((t) =>
+    dispatchTelegramCallback(t, { data: 'BAL_HIST_PAGE_2', userId: tgUserId, username })
+  );
+  assert.match(balHist2.replies[0].text, /Halaman \*2\/\d+\*/);
+
+  const loyaltyRes = await runAction((t) =>
+    dispatchTelegramCallback(t, { data: 'PROF_LOYALTY', userId: tgUserId, username, displayName })
+  );
+  assert.match(loyaltyRes.replies[0].text, /Poin & Loyalitas/);
+  assert.match(loyaltyRes.replies[0].text, /Tier Saat Ini: \*(Bronze|Silver|Gold|Platinum)\*/);
+  assert.match(loyaltyRes.replies[0].text, /Total Belanja Sukses:/);
+
+  const referralRes = await runAction((t) =>
+    dispatchTelegramCallback(t, { data: 'PROF_REFERRAL', userId: tgUserId, username })
+  );
+  assert.match(referralRes.replies[0].text, /Program Referral/);
+  assert.match(referralRes.replies[0].text, /dalam tahap pengembangan/i);
+  assert.equal(/kode referral anda/i.test(referralRes.replies[0].text), false);
+
+  const settingsRes = await runAction((t) =>
+    dispatchTelegramCallback(t, { data: 'PROF_SETTINGS', userId: tgUserId, username, displayName })
+  );
+  assert.match(settingsRes.replies[0].text, /Pengaturan Akun/);
+  assert.match(settingsRes.replies[0].text, /ID Telegram: 998877661/);
+  assert.match(settingsRes.replies[0].text, /Tautan WhatsApp: Belum terhubung/);
+
+  // 2. Riwayat Transaksi Status Filters: Berhasil, Pending, Gagal
+  const histSuccess = await runAction((t) =>
+    dispatchTelegramCallback(t, { data: 'HIST_F_SUCCESS_1', userId: tgUserId, username })
+  );
+  assert.match(histSuccess.replies[0].text, /Filter: \*Berhasil\*/);
+  assert.match(histSuccess.replies[0].text, /✅ Berhasil/);
+  assert.equal(/❌ Gagal|🚫 Dibatalkan/.test(histSuccess.replies[0].text), false);
+
+  const histFailed = await runAction((t) =>
+    dispatchTelegramCallback(t, { data: 'HIST_F_FAILED_1', userId: tgUserId, username })
+  );
+  assert.match(histFailed.replies[0].text, /Filter: \*Gagal\*/);
+  assert.match(histFailed.replies[0].text, /❌ Gagal|↩️ Gagal|🚫 Dibatalkan/);
+
+  const histPending = await runAction((t) =>
+    dispatchTelegramCallback(t, { data: 'HIST_F_PENDING_1', userId: tgUserId, username })
+  );
+  assert.match(histPending.replies[0].text, /Filter: \*Pending\*/);
+  assert.match(histPending.replies[0].text, /⏳ Pending/);
+  assert.equal(/✅ Berhasil/.test(histPending.replies[0].text), false);
+
+  // 3. Panduan menu
+  const guideRes = await runAction((t) =>
+    dispatchTelegramCallback(t, { data: 'HELP', userId: tgUserId, username })
+  );
+  assert.match(guideRes.replies[0].text, /Panduan Layanan/);
+
+  // 4. Support Ticket System with Telegram Forum Topics
+  // 4a. Admin configures forum supergroup via /set_tiket_grup pakaisini
+  const setupGroupRes = await runAction((t) =>
+    dispatchTelegramCommand(t, {
+      userId: adminTgId,
+      displayName: 'CS Lead',
+      text: '/set_tiket_grup pakaisini',
+      chatId: forumGroupId,
+      chatType: 'supergroup',
+    })
+  );
+  assert.match(setupGroupRes.replies[0].text, /Grup Forum Tiket Bantuan Berhasil Disimpan/);
+  assert.ok(setupGroupRes.replies[0].text.includes(forumGroupId));
+
+  // 4b. Customer opens ticket hub & category selector (all 6 required categories)
+  const ticketHubRes = await runAction((t) =>
+    dispatchTelegramCallback(t, { data: 'TICKET_NEW', userId: tgUserId, username, displayName })
+  );
+  assert.match(ticketHubRes.replies[0].text, /Pusat Tiket Bantuan/);
+
+  const ticketCatRes = await runAction((t) =>
+    dispatchTelegramCallback(t, { data: 'TICKET_CREATE', userId: tgUserId, username, displayName })
+  );
+  const catLabels = ticketCatRes.replies[0].buttons!.flat().map((b) => b.text);
+  for (const requiredCat of [
+    'Kendala Transaksi',
+    'Pembayaran',
+    'Saldo',
+    'Produk',
+    'Pertanyaan Umum',
+    'Lainnya',
+  ]) {
+    assert.ok(catLabels.some((lbl) => lbl.includes(requiredCat)), `Missing ticket category ${requiredCat}`);
+  }
+
+  // 4c. Customer picks Kendala Transaksi -> sends text -> creates topic + forwards card + close button
+  const promptTicketRes = await runAction((t) =>
+    dispatchTelegramCallback(t, { data: 'TICKET_CAT_TRANSACTION', userId: tgUserId, username, displayName })
+  );
+  assert.match(promptTicketRes.replies[0].text, /Tiket Bantuan — Kendala Transaksi/);
+
+  const createTicketRes = await runAction((t) =>
+    dispatchTelegramCommand(t, {
+      userId: tgUserId,
+      username,
+      displayName,
+      text: 'Transaksi saya masih pending sejak tadi pagi',
+      chatId: tgUserId,
+      chatType: 'private',
+    })
+  );
+  assert.equal(createTicketRes.createdTopics.length, 1);
+  assert.equal(createTicketRes.createdTopics[0].chatId, forumGroupId);
+  assert.match(createTicketRes.replies[0].text, /Tiket Bantuan Berhasil Dibuat/);
+  assert.equal(createTicketRes.sentChats.length, 1);
+  assert.equal(createTicketRes.sentChats[0].chatId, forumGroupId);
+  assert.equal(createTicketRes.sentChats[0].threadId, 4242);
+  assert.match(createTicketRes.sentChats[0].text, /Transaksi saya masih pending sejak tadi pagi/);
+
+  const closeCb = createTicketRes.sentChats[0].buttons!.flat().find((b) => b.callbackData?.startsWith('ADMIN_TKT_CLOSE_'));
+  assert.ok(closeCb?.callbackData);
+  const ticketId = closeCb!.callbackData!.replace('ADMIN_TKT_CLOSE_', '');
+
+  // Verify TKT- ID wraps into <code> in Telegram HTML
+  assert.ok(toTelegramHtml(createTicketRes.replies[0].text).includes(`<code>${ticketId}</code>`));
+
+  // 4d. Customer sends a photo inside active ticket chat -> forwarded as photo into forum topic
+  const custPhotoRes = await runAction((t) =>
+    dispatchTelegramCommand(t, {
+      userId: tgUserId,
+      username,
+      displayName,
+      text: 'Ini bukti transfer saya',
+      mediaFileId: 'PHOTO_FILE_CUST_001',
+      chatId: tgUserId,
+      chatType: 'private',
+    })
+  );
+  assert.equal(custPhotoRes.sentPhotos.length, 1);
+  assert.equal(custPhotoRes.sentPhotos[0].chatId, forumGroupId);
+  assert.equal(custPhotoRes.sentPhotos[0].threadId, 4242);
+  assert.equal(custPhotoRes.sentPhotos[0].photo, 'PHOTO_FILE_CUST_001');
+
+  // 4e. Admin replies text & photo inside the forum topic -> forwarded back to customer DM
+  const adminTextReplyRes = await runAction((t) =>
+    dispatchTelegramCommand(t, {
+      userId: adminTgId,
+      displayName: 'CS Lead',
+      text: 'Baik Kak Budi, sedang kami cek ke supplier ya.',
+      chatId: forumGroupId,
+      chatType: 'supergroup',
+      messageThreadId: 4242,
+      isChatAdmin: true,
+    })
+  );
+  assert.equal(adminTextReplyRes.sentChats.length, 1);
+  assert.equal(adminTextReplyRes.sentChats[0].chatId, tgUserId);
+  assert.match(adminTextReplyRes.sentChats[0].text, /Balasan Admin/);
+  assert.match(adminTextReplyRes.sentChats[0].text, /sedang kami cek ke supplier/);
+
+  const adminPhotoReplyRes = await runAction((t) =>
+    dispatchTelegramCommand(t, {
+      userId: adminTgId,
+      displayName: 'CS Lead',
+      text: 'Berikut bukti sukses dari sistem',
+      mediaFileId: 'PHOTO_FILE_ADMIN_002',
+      chatId: forumGroupId,
+      chatType: 'supergroup',
+      messageThreadId: 4242,
+      isChatAdmin: true,
+    })
+  );
+  assert.equal(adminPhotoReplyRes.sentPhotos.length, 1);
+  assert.equal(adminPhotoReplyRes.sentPhotos[0].chatId, tgUserId);
+  assert.equal(adminPhotoReplyRes.sentPhotos[0].photo, 'PHOTO_FILE_ADMIN_002');
+
+  // 4f. Customer checks Tiket Saya & detail view
+  const myTicketsRes = await runAction((t) =>
+    dispatchTelegramCallback(t, { data: 'TICKET_LIST_1', userId: tgUserId, username })
+  );
+  assert.match(myTicketsRes.replies[0].text, /Tiket Saya/);
+  assert.ok(myTicketsRes.replies[0].text.includes(ticketId));
+
+  const viewTicketRes = await runAction((t) =>
+    dispatchTelegramCallback(t, { data: `TICKET_VIEW_${ticketId}`, userId: tgUserId, username })
+  );
+  assert.match(viewTicketRes.replies[0].text, /Detail Tiket Bantuan/);
+  assert.match(viewTicketRes.replies[0].text, /Status: 🟢 Terbuka/);
+  assert.ok(viewTicketRes.replies[0].buttons!.flat().some((b) => b.callbackData === `TICKET_REPLY_${ticketId}`));
+
+  // 4g. Admin permanently closes ticket -> closeForumTopic called, customer notified, cannot reopen or reply
+  const closeTicketRes = await runAction((t) =>
+    dispatchTelegramCallback(t, {
+      data: `ADMIN_TKT_CLOSE_${ticketId}`,
+      userId: adminTgId,
+      displayName: 'CS Lead',
+      isChatAdmin: true,
+    })
+  );
+  assert.equal(closeTicketRes.closedTopics.length, 1);
+  assert.deepEqual(closeTicketRes.closedTopics[0], { chatId: forumGroupId, threadId: 4242 });
+  assert.ok(closeTicketRes.sentChats.some((m) => m.chatId === tgUserId && /Ditutup/i.test(m.text)));
+  assert.equal(getSupportTicketById(ticketId)?.status, 'CLOSED');
+
+  // Attempt admin /buka, admin reply in closed topic, and customer reply -> all blocked permanently
+  const reopenAttempt = await runAction((t) =>
+    dispatchTelegramCommand(t, {
+      userId: adminTgId,
+      displayName: 'CS Lead',
+      text: '/buka',
+      chatId: forumGroupId,
+      chatType: 'supergroup',
+      messageThreadId: 4242,
+      isChatAdmin: true,
+    })
+  );
+  assert.match(reopenAttempt.replies[0].text, /permanen.*tidak dapat dibuka kembali/i);
+
+  const adminClosedReply = await runAction((t) =>
+    dispatchTelegramCommand(t, {
+      userId: adminTgId,
+      displayName: 'CS Lead',
+      text: 'Halo apakah masih bisa dibalas?',
+      chatId: forumGroupId,
+      chatType: 'supergroup',
+      messageThreadId: 4242,
+      isChatAdmin: true,
+    })
+  );
+  assert.equal(adminClosedReply.sentChats.length, 0);
+  assert.match(adminClosedReply.replies[0].text, /sudah ditutup secara permanen/i);
+
+  const custClosedReply = await runAction((t) =>
+    dispatchTelegramCallback(t, { data: `TICKET_REPLY_${ticketId}`, userId: tgUserId, username })
+  );
+  assert.match(custClosedReply.replies[0].text, /sudah ditutup secara permanen/i);
+  assert.equal(getSupportTicketById(ticketId)?.status, 'CLOSED');
 });
 
 test.after(() => {

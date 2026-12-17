@@ -87,6 +87,17 @@ export type BotConversationState =
   | {
       mode: 'AWAITING_VOUCHER_CODE';
       updatedAt: number;
+    }
+  | {
+      mode: 'AWAITING_TICKET_MESSAGE';
+      categoryCode: string;
+      categoryLabel: string;
+      updatedAt: number;
+    }
+  | {
+      mode: 'ACTIVE_TICKET_CHAT';
+      ticketId: string;
+      updatedAt: number;
     };
 
 export type TelegramAdminSessionState =

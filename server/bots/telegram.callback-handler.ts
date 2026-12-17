@@ -14,7 +14,9 @@ import {
   checkSupplierRetryEligibility,
   retryFailedSupplierTransaction,
   SupplierRetryError,
+  type CustomerHistoryStatusFilter,
 } from '../services/transaction.service';
+import { getSupportForumChatId } from '../services/support-ticket.service';
 import {
   submitBalanceAdjustment,
   decideBalanceAdjustmentRequest,
@@ -46,6 +48,13 @@ import {
 import {
   sendTelegramMainMenu,
   sendTelegramProfile,
+  sendTelegramBalanceHistoryPage,
+  sendTelegramLoyaltyPage,
+  sendTelegramReferralNotice,
+  sendTelegramAccountSettings,
+  sendTelegramAccountUnlinkPrompt,
+  confirmTelegramAccountUnlink,
+  sendTelegramGuide,
   sendTelegramHistoryPage,
   sendTelegramTransactionDetail,
   sendTelegramContactAdmin,
@@ -60,7 +69,7 @@ import {
   promptTelegramOrderConfirmation,
   executeTelegramOrder,
   handleTelegramOrderCancellation,
-  getTelegramMainMenuButtons,
+  createTelegrafForumTransportHelpers,
   toMarkupKeyboard,
   toTelegramHtml,
   extractTelegramUserMeta,
@@ -70,6 +79,15 @@ import {
   type TelegramReplyTransport,
 } from './telegram.command-handler';
 import { handleTelegramAdminConfigCallback } from './telegram.admin-config';
+import {
+  handleTelegramAdminCloseTicket,
+  promptTelegramTicketMessage,
+  sendTelegramCustomerTicketList,
+  sendTelegramTicketCategories,
+  sendTelegramTicketDetail,
+  sendTelegramTicketHub,
+  startTelegramTicketReply,
+} from './telegram.ticket-handler';
 import { deleteTelegramMessageSafely, sendTelegramQrisInvoice } from './telegram.notification.service';
 import {
   acquireOrderExecutionLock,
@@ -96,6 +114,7 @@ export async function dispatchTelegramCallback(
     username?: string | null;
     displayName?: string | null;
     sourceMessageId?: number | null;
+    isChatAdmin?: boolean;
   },
   options?: { dryRun?: boolean; demoAdmin?: { role: AdminRole; platformUserId: string } | null }
 ): Promise<void> {
@@ -195,7 +214,8 @@ export async function dispatchTelegramCallback(
     data.startsWith('CPN_ACC_') ||
     data.startsWith('CPN_REJ_') ||
     data.startsWith('GRP_RETRY_') ||
-    data.startsWith('GRP_ADJ_');
+    data.startsWith('GRP_ADJ_') ||
+    data.startsWith('ADMIN_TKT_CLOSE_');
   if (!isGroupOrApprovalCallback && !transport.supportsInPlaceEdit && transport.deleteSourceMessage) {
     await transport.deleteSourceMessage();
   }
@@ -219,6 +239,134 @@ export async function dispatchTelegramCallback(
       userId: input.userId || 'guest',
       displayName: input.displayName,
       username: input.username,
+      dryRun,
+    });
+    return;
+  }
+
+  if (data === 'PROF_BALANCE_HIST') {
+    if (transport.answerCbQuery) await transport.answerCbQuery();
+    await sendTelegramBalanceHistoryPage(transport, {
+      userId: input.userId || 'guest',
+      username: input.username,
+      page: 1,
+      dryRun,
+    });
+    return;
+  }
+
+  if (data.startsWith('BAL_HIST_PAGE_')) {
+    const page = Number(data.replace('BAL_HIST_PAGE_', '').trim()) || 1;
+    if (transport.answerCbQuery) await transport.answerCbQuery();
+    await sendTelegramBalanceHistoryPage(transport, {
+      userId: input.userId || 'guest',
+      username: input.username,
+      page,
+      dryRun,
+    });
+    return;
+  }
+
+  if (data === 'PROF_LOYALTY') {
+    if (transport.answerCbQuery) await transport.answerCbQuery();
+    await sendTelegramLoyaltyPage(transport, {
+      userId: input.userId || 'guest',
+      username: input.username,
+      displayName: input.displayName,
+      dryRun,
+    });
+    return;
+  }
+
+  if (data === 'PROF_REFERRAL') {
+    if (transport.answerCbQuery) await transport.answerCbQuery();
+    await sendTelegramReferralNotice(transport);
+    return;
+  }
+
+  if (data === 'PROF_SETTINGS') {
+    if (transport.answerCbQuery) await transport.answerCbQuery();
+    await sendTelegramAccountSettings(transport, {
+      userId: input.userId || 'guest',
+      username: input.username,
+      displayName: input.displayName,
+      dryRun,
+    });
+    return;
+  }
+
+  if (data === 'UNLINK_TG_ASK') {
+    if (transport.answerCbQuery) await transport.answerCbQuery();
+    await sendTelegramAccountUnlinkPrompt(transport);
+    return;
+  }
+
+  if (data === 'UNLINK_TG_CONFIRM') {
+    if (transport.answerCbQuery) await transport.answerCbQuery();
+    await confirmTelegramAccountUnlink(transport, {
+      userId: input.userId || 'guest',
+      dryRun,
+    });
+    return;
+  }
+
+  if (data === 'TICKET_NEW') {
+    if (transport.answerCbQuery) await transport.answerCbQuery();
+    await sendTelegramTicketHub(transport, {
+      userId: input.userId || 'guest',
+      dryRun,
+    });
+    return;
+  }
+
+  if (data === 'TICKET_CREATE') {
+    if (transport.answerCbQuery) await transport.answerCbQuery();
+    await sendTelegramTicketCategories(transport, {
+      userId: input.userId || 'guest',
+      dryRun,
+    });
+    return;
+  }
+
+  if (data.startsWith('TICKET_CAT_')) {
+    const categoryCode = data.replace('TICKET_CAT_', '').trim();
+    if (transport.answerCbQuery) await transport.answerCbQuery();
+    await promptTelegramTicketMessage(transport, {
+      userId: input.userId || 'guest',
+      categoryCode,
+      dryRun,
+    });
+    return;
+  }
+
+  if (data.startsWith('TICKET_LIST_')) {
+    const page = Number(data.replace('TICKET_LIST_', '').trim()) || 1;
+    if (transport.answerCbQuery) await transport.answerCbQuery();
+    await sendTelegramCustomerTicketList(transport, {
+      userId: input.userId || 'guest',
+      page,
+      dryRun,
+    });
+    return;
+  }
+
+  if (data.startsWith('TICKET_VIEW_')) {
+    const ticketId = data.replace('TICKET_VIEW_', '').trim();
+    if (transport.answerCbQuery) await transport.answerCbQuery();
+    await sendTelegramTicketDetail(transport, {
+      userId: input.userId || 'guest',
+      ticketId,
+      dryRun,
+    });
+    return;
+  }
+
+  if (data.startsWith('TICKET_REPLY_')) {
+    const ticketId = data.replace('TICKET_REPLY_', '').trim();
+    if (transport.answerCbQuery) await transport.answerCbQuery();
+    await startTelegramTicketReply(transport, {
+      userId: input.userId || 'guest',
+      ticketId,
       dryRun,
     });
     return;
@@ -590,6 +738,22 @@ export async function dispatchTelegramCallback(
       userId: input.userId,
       username: input.username,
       page: 1,
+      statusFilter: 'ALL',
+      dryRun,
+    });
+    return;
+  }
+
+  if (data.startsWith('HIST_F_') && input.userId) {
+    const match = data.match(/^HIST_F_(ALL|SUCCESS|PENDING|FAILED)_(\d+)$/);
+    const statusFilter = (match?.[1] || 'ALL') as CustomerHistoryStatusFilter;
+    const page = Number(match?.[2] || 1) || 1;
+    if (transport.answerCbQuery) await transport.answerCbQuery();
+    await sendTelegramHistoryPage(transport, {
+      userId: input.userId,
+      username: input.username,
+      page,
+      statusFilter,
       dryRun,
     });
     return;
@@ -602,6 +766,7 @@ export async function dispatchTelegramCallback(
       userId: input.userId,
       username: input.username,
       page,
+      statusFilter: 'ALL',
       dryRun,
     });
     return;
@@ -795,15 +960,39 @@ export async function dispatchTelegramCallback(
 
   if (data === 'HELP') {
     if (transport.answerCbQuery) await transport.answerCbQuery();
-    await transport.reply(
-      `📘 *Panduan Belanja — ${config.shopName}*\n\n` +
-        `1. Tap *Kategori Produk* atau *Daftar Produk* (kirim nomor HP untuk deteksi operator otomatis).\n` +
-        `2. Pilih paket yang diinginkan lalu kirim nomor tujuan & konfirmasi pesanan.\n` +
-        `3. Bayar QRIS atau Saldo sesuai nominal tepat sebelum batas waktu.\n` +
-        `4. Gunakan /status atau tombol *Cek Status Pembayaran* kapan saja.\n` +
-        `5. Ketik /batal untuk membatalkan pesanan pending (min. 30 detik setelah dibuat).`,
-      getTelegramMainMenuButtons()
-    );
+    await sendTelegramGuide(transport);
+    return;
+  }
+
+  if (data.startsWith('ADMIN_TKT_CLOSE_')) {
+    const ticketId = data.replace('ADMIN_TKT_CLOSE_', '').trim();
+    const resolveAdmin = (): ResolvedAdmin | null =>
+      dryRun
+        ? options?.demoAdmin
+          ? {
+              id: 0,
+              name: 'Demo Admin',
+              role: options.demoAdmin.role,
+              permissions: getEffectivePermissions(options.demoAdmin.role, []),
+              platformUserId: options.demoAdmin.platformUserId,
+            }
+          : null
+        : input.userId
+          ? resolveAdminByPlatform('TELEGRAM', input.userId)
+          : null;
+    const admin = resolveAdmin();
+    const isAuthorized = Boolean(admin || input.isChatAdmin);
+    const adminLabel = admin
+      ? `${admin.name} (${admin.role})`
+      : input.displayName || input.username || `Admin ${input.userId || '-'}`;
+
+    await handleTelegramAdminCloseTicket(transport, {
+      ticketId,
+      adminUserId: input.userId || 'unknown',
+      adminLabel,
+      isAuthorized,
+      dryRun,
+    });
     return;
   }
 
@@ -1253,7 +1442,25 @@ export function registerTelegramCallbacks(bot: Telegraf): void {
       data.startsWith('CPN_ACC_') ||
       data.startsWith('CPN_REJ_') ||
       data.startsWith('GRP_RETRY_') ||
-      data.startsWith('GRP_ADJ_');
+      data.startsWith('GRP_ADJ_') ||
+      data.startsWith('ADMIN_TKT_CLOSE_');
+
+    let isChatAdmin = false;
+    if (data.startsWith('ADMIN_TKT_CLOSE_') && ctx.from && chatId !== undefined) {
+      const supportForumId = getSupportForumChatId();
+      if (supportForumId && String(chatId) === supportForumId) {
+        if (resolveAdminByPlatform('TELEGRAM', String(ctx.from.id))) {
+          isChatAdmin = true;
+        } else {
+          try {
+            const member = await ctx.telegram.getChatMember(chatId, ctx.from.id);
+            isChatAdmin = member.status === 'creator' || member.status === 'administrator';
+          } catch {
+            isChatAdmin = false;
+          }
+        }
+      }
+    }
 
     let answered = false;
     let deleted = false;
@@ -1279,6 +1486,7 @@ export function registerTelegramCallbacks(bot: Telegraf): void {
 
     let cleanupPromise: Promise<void> | null = null;
     const transport: TelegramReplyTransport = {
+      ...createTelegrafForumTransportHelpers(bot),
       supportsInPlaceEdit: true,
       async reply(text: string, buttons?: TelegramInlineButton[][]) {
         const keyboard = toMarkupKeyboard(buttons);
@@ -1383,6 +1591,7 @@ export function registerTelegramCallbacks(bot: Telegraf): void {
       username,
       displayName,
       sourceMessageId,
+      isChatAdmin,
     });
     if (cleanupPromise) {
       await cleanupPromise;

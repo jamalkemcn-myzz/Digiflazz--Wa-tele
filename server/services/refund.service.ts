@@ -933,3 +933,64 @@ export function listRefundLedger(page = 1, limit = 30) {
     },
   };
 }
+
+export interface CustomerBalanceLedgerEntry {
+  ledger_id: string;
+  transaction_id: string | null;
+  entry_type:
+    | 'REFUND_CREDIT'
+    | 'MANUAL_ADJUSTMENT_CREDIT'
+    | 'MANUAL_ADJUSTMENT_DEBIT'
+    | 'ORDER_PAYMENT_DEBIT';
+  amount: number;
+  description: string;
+  created_at: string;
+}
+
+export function getCustomerBalanceLedgerPaginated(
+  customerId: number,
+  page = 1,
+  limit = 5
+): {
+  balance: number;
+  items: CustomerBalanceLedgerEntry[];
+  pagination: {
+    page: number;
+    limit: number;
+    total: number;
+    totalPages: number;
+  };
+} {
+  const db = getDb();
+  const safeLimit = Math.max(1, Math.min(20, Math.floor(limit)));
+  const totalRow = db
+    .prepare('SELECT COUNT(*) as cnt FROM refund_ledger WHERE customer_id = ?')
+    .get(customerId) as { cnt: number };
+  const total = Number(totalRow?.cnt || 0);
+  const totalPages = Math.max(1, Math.ceil(total / safeLimit));
+  const safePage = Math.max(1, Math.min(totalPages, Math.floor(page)));
+  const offset = (safePage - 1) * safeLimit;
+
+  const items = db
+    .prepare(
+      `SELECT ledger_id, transaction_id, entry_type, amount, description, created_at
+       FROM refund_ledger
+       WHERE customer_id = ?
+       ORDER BY id DESC
+       LIMIT ? OFFSET ?`
+    )
+    .all(customerId, safeLimit, offset) as CustomerBalanceLedgerEntry[];
+
+  const balance = getCustomerRefundCreditTotal(customerId);
+
+  return {
+    balance,
+    items,
+    pagination: {
+      page: safePage,
+      limit: safeLimit,
+      total,
+      totalPages,
+    },
+  };
+}

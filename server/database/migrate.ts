@@ -709,6 +709,48 @@ const MIGRATIONS: Migration[] = [
       `);
     },
   },
+  {
+    id: '012',
+    name: 'add_support_tickets',
+    up: (db) => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS support_tickets (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          ticket_id TEXT NOT NULL UNIQUE,
+          customer_id INTEGER NOT NULL REFERENCES customers(id) ON DELETE RESTRICT,
+          telegram_user_id TEXT NOT NULL,
+          customer_display_name TEXT,
+          category TEXT NOT NULL,
+          subject TEXT NOT NULL,
+          status TEXT NOT NULL DEFAULT 'OPEN' CHECK(status IN ('OPEN', 'CLOSED')),
+          forum_chat_id TEXT,
+          forum_thread_id INTEGER,
+          closed_by TEXT,
+          closed_at TEXT,
+          last_message_at TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_support_tickets_customer ON support_tickets(customer_id, status, id DESC);
+        CREATE INDEX IF NOT EXISTS idx_support_tickets_tg_user ON support_tickets(telegram_user_id, status, id DESC);
+        CREATE INDEX IF NOT EXISTS idx_support_tickets_forum_thread ON support_tickets(forum_chat_id, forum_thread_id);
+
+        CREATE TABLE IF NOT EXISTS support_ticket_messages (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          ticket_id TEXT NOT NULL REFERENCES support_tickets(ticket_id) ON DELETE CASCADE,
+          sender_role TEXT NOT NULL CHECK(sender_role IN ('CUSTOMER', 'ADMIN', 'SYSTEM')),
+          sender_id TEXT NOT NULL,
+          sender_name TEXT,
+          message_type TEXT NOT NULL DEFAULT 'TEXT' CHECK(message_type IN ('TEXT', 'PHOTO')),
+          message_text TEXT,
+          media_file_id TEXT,
+          telegram_message_id INTEGER,
+          created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_support_ticket_msgs_ticket ON support_ticket_messages(ticket_id, id ASC);
+      `);
+    },
+  },
 ];
 
 export function runMigrations(customDb?: Database.Database): void {

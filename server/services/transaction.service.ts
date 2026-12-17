@@ -1995,10 +1995,13 @@ export function getCustomerTransactions(customerId: number, limit = 10) {
   }>;
 }
 
+export type CustomerHistoryStatusFilter = 'ALL' | 'SUCCESS' | 'PENDING' | 'FAILED';
+
 export function getCustomerTransactionsPaginated(
   customerId: number,
   page = 1,
-  limit = 5
+  limit = 5,
+  statusFilter: CustomerHistoryStatusFilter = 'ALL'
 ): {
   items: Array<{
     transaction_id: string;
@@ -2017,11 +2020,22 @@ export function getCustomerTransactionsPaginated(
     total: number;
     totalPages: number;
   };
+  statusFilter: CustomerHistoryStatusFilter;
 } {
   const db = getDb();
   const safeLimit = Math.max(1, Math.min(20, Math.floor(limit)));
+
+  let statusClause = '';
+  if (statusFilter === 'SUCCESS') {
+    statusClause = ` AND transaction_status = 'SUCCESS'`;
+  } else if (statusFilter === 'PENDING') {
+    statusClause = ` AND transaction_status IN ('CREATED','PENDING_PAYMENT','PAYMENT_PROCESSING','PAID','PAID_PROCESSING','SUPPLIER_PENDING','SUPPLIER_PROCESSING')`;
+  } else if (statusFilter === 'FAILED') {
+    statusClause = ` AND transaction_status IN ('FAILED','CANCELLED','EXPIRED','REFUNDED','REFUND_PENDING','UNKNOWN')`;
+  }
+
   const totalRow = db
-    .prepare('SELECT COUNT(*) as cnt FROM transactions WHERE customer_id = ?')
+    .prepare(`SELECT COUNT(*) as cnt FROM transactions WHERE customer_id = ?${statusClause}`)
     .get(customerId) as { cnt: number };
   const total = Number(totalRow?.cnt || 0);
   const totalPages = Math.max(1, Math.ceil(total / safeLimit));
@@ -2032,7 +2046,7 @@ export function getCustomerTransactionsPaginated(
     .prepare(
       `SELECT transaction_id, product_name_snapshot, payment_amount, transaction_status, payment_status, supplier_status, destination, created_at, completed_at
        FROM transactions
-       WHERE customer_id = ?
+       WHERE customer_id = ?${statusClause}
        ORDER BY id DESC LIMIT ? OFFSET ?`
     )
     .all(customerId, safeLimit, offset) as Array<{
@@ -2055,6 +2069,7 @@ export function getCustomerTransactionsPaginated(
       total,
       totalPages,
     },
+    statusFilter,
   };
 }
 

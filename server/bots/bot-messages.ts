@@ -111,10 +111,9 @@ export function formatStartMessage(params: {
       ? 'Silakan pilih menu dengan membalas angka atau ketik perintah di bawah ini:'
       : 'Silakan pilih menu lewat tombol praktis di bawah tanpa perlu mengetik perintah manual:';
   return (
-    `⚡ *${params.shopName}*\n\n` +
-    `Halo Kak ${name}! 👋\n` +
+    `*${params.shopName}*\n\n` +
+    `Halo Kak ${name}!\n` +
     `Selamat datang di ${params.shopName} — Layanan Pelanggan.\n\n` +
-    `📋 *Info Akun*\n` +
     `• ID User: ${params.userId}\n` +
     `• Status: ${params.isAdmin ? 'Admin' : 'Member'}\n\n` +
     `${subtitle}`
@@ -124,28 +123,27 @@ export function formatStartMessage(params: {
 export function formatProfileMessage(
   summary: CustomerProfileSummary,
   timezone = 'Asia/Jakarta',
-  extra?: { displayName?: string | null; isAdmin?: boolean; totalTransactions?: number }
+  extra?: { displayName?: string | null; isAdmin?: boolean }
 ): string {
   const joinedDate = formatRegistrationDate(summary.joinedAt, timezone);
   const cleanDisplayName = resolveDisplayName(extra?.displayName, summary.username, summary.userId);
-  const accountStatus = extra?.isAdmin ? 'Admin' : 'Aktif • Member';
-  const txSummaryLine =
-    typeof extra?.totalTransactions === 'number'
-      ? `• Transaksi: ${summary.successCount.toLocaleString('id-ID')} berhasil dari ${extra.totalTransactions.toLocaleString('id-ID')} order`
-      : `• Transaksi Sukses: ${summary.successCount.toLocaleString('id-ID')}x`;
+  const accountStatus = extra?.isAdmin
+    ? 'Admin'
+    : summary.accountStatus === 'SUSPENDED'
+      ? 'Nonaktif (Suspended)'
+      : 'Aktif · Member';
 
   return (
     `👤 *Profil Pengguna*\n\n` +
-    `📋 *Informasi Akun*\n` +
+    `*Informasi Akun*\n` +
     `• ID: ${summary.userId}\n` +
     `• Nama: ${cleanDisplayName}\n` +
     `• Username: ${summary.username}\n` +
     `• Status Akun: ${accountStatus}\n` +
-    `• Bergabung: ${joinedDate}\n\n` +
-    `💳 *Keuangan & Transaksi*\n` +
+    `• Tanggal Bergabung: ${joinedDate}\n\n` +
+    `*Keuangan & Transaksi*\n` +
     `• Saldo: ${formatRupiah(summary.balance)}\n` +
     `• Total Belanja: ${formatRupiah(summary.totalSpent)}\n` +
-    `${txSummaryLine}\n` +
     `• Poin Loyalitas: ${summary.loyaltyPoints.toLocaleString('id-ID')}\n` +
     `• Tier: ${summary.tier}`
   );
@@ -381,7 +379,7 @@ export function toTelegramHtml(raw: string): string {
       .map((seg, idx) => {
         if (idx % 2 === 1) return seg;
         return seg.replace(
-          /\b((?:TRX|REQ|CPN|DEP|LDG|LINK)-[A-Z0-9]{4,}(?:-[A-Z0-9]+)*)\b/g,
+          /\b((?:TRX|REQ|CPN|DEP|LDG|LINK|TKT)-[A-Z0-9]{4,}(?:-[A-Z0-9]+)*)\b/g,
           (_m, refId: string) => holdCode(refId)
         );
       })

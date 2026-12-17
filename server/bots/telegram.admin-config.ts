@@ -327,12 +327,15 @@ export async function sendTelegramAdminConfigMenu(
   const globalDesc = getConfirmationDescription();
   const waStatus = whatsappService.getStatus();
   const maintenance = isMaintenanceMode();
+  const { getSupportForumConfig } = await import('../services/support-ticket.service');
+  const ticketForum = getSupportForumConfig();
 
   await transport.reply(
     `⚙️ *Kategori Konfigurasi (${admin.role})*\n\n` +
       `• Deskripsi Global: ${globalDesc ? `"${globalDesc}"` : '_Tidak diatur_'}\n` +
       `• Margin Global: *${formatCurrentMarginLabel()}*\n` +
       `• Bot WhatsApp: *${waStatus.state}*${waStatus.enabled ? '' : ' (Nonaktif)'}\n` +
+      `• Grup Tiket Forum: ${ticketForum.chatId ? `🟢 \`${ticketForum.chatId}\`` : '_Belum diatur (/set_tiket_grup)_'}\n` +
       `• Maintenance Mode: ${maintenance ? '🟡 AKTIF' : '🟢 NONAKTIF'}\n\n` +
       `Pilih pengaturan sistem di bawah ini:`,
     TG_ADMIN_CONFIG_BUTTONS
@@ -361,7 +364,7 @@ export async function sendTelegramAdminNavigationMenu(
       `• Menu Sebelumnya: *${prevLabel}*\n\n` +
       `Pintasan perintah cepat:\n` +
       `• /admin · /transaksi · /riwayat_hari_ini · /cari <TRX>\n` +
-      `• /status_bot · /cekip · /maintenance on|off · /konfigurasi\n` +
+      `• /status_bot · /cekip · /set_tiket_grup · /maintenance on|off\n` +
       `• /set_saldo · /buat_voucher · /saldo_digiflazz · /topup_digiflazz\n\n` +
       `Pilih tujuan perpindahan di bawah ini:`,
     TG_ADMIN_NAVIGATION_BUTTONS

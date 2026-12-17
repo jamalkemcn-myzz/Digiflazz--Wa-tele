@@ -618,6 +618,7 @@ export interface CustomerProfileSummary {
   customerId: number | null;
   userId: string;
   username: string;
+  accountStatus: 'ACTIVE' | 'SUSPENDED';
   joinedAt: string;
   balance: number;
   loyaltyPoints: number;
@@ -656,6 +657,7 @@ export function getCustomerProfileSummary(params: {
       customerId: null,
       userId: fallbackId || '-',
       username: cleanUsername || cleanDisplay || fallbackId || '-',
+      accountStatus: 'ACTIVE',
       joinedAt: new Date().toISOString(),
       balance: 0,
       loyaltyPoints: 0,
@@ -693,6 +695,7 @@ export function getCustomerProfileSummary(params: {
     customerId: resolved.customer.id,
     userId: platformUserDisplayId || fallbackId || `User#${resolved.customer.id}`,
     username: resolvedUsername,
+    accountStatus: resolved.customer.status,
     joinedAt: resolved.customer.created_at,
     balance,
     loyaltyPoints,
