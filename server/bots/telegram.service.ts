@@ -13,6 +13,11 @@ import {
   setTelegramBotUsernameForLogs,
 } from '../services/notification.service';
 import { registerQrMessageDeleter } from '../services/payment.service';
+import {
+  registerSupportTicketSessionCleaner,
+  registerSupportTicketTelegramPurger,
+} from '../services/support-ticket.service';
+import { clearBotSession, getBotSession } from './bot-session';
 
 export type TelegramState = 'DISABLED' | 'STOPPED' | 'STARTING' | 'CONNECTED' | 'ERROR';
 export type TelegramMode = 'WEBHOOK' | 'POLLING' | 'NONE';
@@ -197,6 +202,29 @@ class TelegramService {
         }
       });
 
+      registerSupportTicketTelegramPurger(async (ticket, dmMessageIds) => {
+        if (!this.bot || this.state !== 'CONNECTED') return;
+        if (ticket.forum_chat_id && ticket.forum_thread_id) {
+          await this.bot.telegram
+            .deleteForumTopic(ticket.forum_chat_id, ticket.forum_thread_id)
+            .catch(() => undefined);
+        }
+        if (dmMessageIds.length > 0) {
+          await Promise.allSettled(
+            dmMessageIds.map((msgId) =>
+              deleteTelegramMessageSafely(this.bot!, ticket.telegram_user_id, msgId)
+            )
+          );
+        }
+      });
+
+      registerSupportTicketSessionCleaner((telegramUserId, ticketId) => {
+        const session = getBotSession('TELEGRAM', telegramUserId, false);
+        if (session?.mode === 'ACTIVE_TICKET_CHAT' && session.ticketId === ticketId) {
+          clearBotSession('TELEGRAM', telegramUserId, false);
+        }
+      });
+
       logger.info(`Telegram bot started in ${this.activeMode} mode`, {
         service: 'telegram',
         details: {
@@ -230,6 +258,8 @@ class TelegramService {
   async stop(): Promise<void> {
     registerNotificationSender('TELEGRAM', null);
     registerQrMessageDeleter('TELEGRAM', null);
+    registerSupportTicketTelegramPurger(null);
+    registerSupportTicketSessionCleaner(null);
     setTelegramBotUsernameForLogs(null);
     if (this.bot) {
       if (this.activeMode === 'POLLING') {

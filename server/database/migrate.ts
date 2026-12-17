@@ -751,6 +751,116 @@ const MIGRATIONS: Migration[] = [
       `);
     },
   },
+  {
+    id: '013',
+    name: 'add_guides_and_ticket_dm_refs',
+    up: (db) => {
+      const now = new Date().toISOString();
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS guides (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          slug TEXT NOT NULL UNIQUE,
+          title TEXT NOT NULL,
+          summary TEXT NOT NULL,
+          content TEXT NOT NULL,
+          icon TEXT NOT NULL DEFAULT '📘',
+          sort_order INTEGER NOT NULL DEFAULT 100,
+          is_active INTEGER NOT NULL DEFAULT 1 CHECK(is_active IN (0, 1)),
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_guides_active_order ON guides(is_active, sort_order ASC, id ASC);
+      `);
+
+      const ticketCols = (
+        db.prepare('PRAGMA table_info(support_tickets)').all() as Array<{ name: string }>
+      ).map((c) => c.name);
+      if (!ticketCols.includes('dm_message_ids_json')) {
+        db.exec(`ALTER TABLE support_tickets ADD COLUMN dm_message_ids_json TEXT NOT NULL DEFAULT '[]'`);
+      }
+
+      const defaultGuides = [
+        {
+          slug: 'cara-pembelian',
+          title: 'Cara Pembelian Layanan',
+          summary: 'Alur memilih kategori, operator/brand, seri paket, durasi, hingga checkout.',
+          icon: '📘',
+          sortOrder: 10,
+          content:
+            `*1. Pilih Layanan*\n` +
+            `Buka menu *Beli Layanan* lalu pilih kategori produk (misal Pulsa, Paket Data, Token PLN, atau E-Wallet).\n\n` +
+            `*2. Deteksi Otomatis & Filter Paket*\n` +
+            `Untuk kategori Pulsa/Data, kirim langsung nomor HP tujuan agar operator terdeteksi otomatis, atau pilih operator, seri paket, dan masa aktif secara bertahap.\n\n` +
+            `*3. Konfirmasi & Pembayaran*\n` +
+            `Periksa rincian produk, nomor tujuan, serta total bayar lalu selesaikan pembayaran via *QRIS* atau *Saldo Akun*.`,
+        },
+        {
+          slug: 'pembayaran-saldo',
+          title: 'Pembayaran QRIS & Saldo',
+          summary: 'Informasi invoice QRIS, batas waktu, pembayaran saldo, dan refund otomatis.',
+          icon: '🏦',
+          sortOrder: 20,
+          content:
+            `*Pembayaran QRIS*\n` +
+            `Setiap invoice QRIS menampilkan nominal tepat beserta batas waktu kedaluwarsa. Pesanan diproses otomatis sesaat setelah pembayaran terverifikasi.\n\n` +
+            `*Pembayaran Saldo*\n` +
+            `Jika saldo akun mencukupi, opsi *Bayar Saldo* muncul pada layar konfirmasi tanpa perlu scan QRIS.\n\n` +
+            `*Pengembalian Dana (Refund)*\n` +
+            `Apabila transaksi gagal setelah pembayaran berhasil, dana otomatis dikembalikan ke saldo akun dan tercatat di *Riwayat Saldo*.`,
+        },
+        {
+          slug: 'poin-loyalitas',
+          title: 'Poin Loyalitas & Tier',
+          summary: 'Cara pengumpulan poin loyalitas dan tingkatan tier pelanggan.',
+          icon: '💠',
+          sortOrder: 30,
+          content:
+            `*Perolehan Poin*\n` +
+            `Setiap Rp1.000 dari transaksi berstatus *Berhasil* menghasilkan *1 poin loyalitas*.\n\n` +
+            `*Tingkatan Tier Pelanggan*\n` +
+            `• *Bronze*: Rp0 – Rp249.999\n` +
+            `• *Silver*: Total belanja mulai Rp250.000\n` +
+            `• *Gold*: Total belanja mulai Rp1.000.000\n` +
+            `• *Platinum*: Total belanja mulai Rp5.000.000\n\n` +
+            `Progres poin dan tier aktual dapat dipantau kapan saja melalui menu *Profil Saya → Poin & Loyalitas*.`,
+        },
+        {
+          slug: 'voucher-promo',
+          title: 'Penggunaan Voucher',
+          summary: 'Cara memasang kode kupon diskon sebelum melakukan pemesanan.',
+          icon: '🗒️',
+          sortOrder: 40,
+          content:
+            `*Cara Redeem Voucher*\n` +
+            `1. Buka *Profil Saya → Pengaturan Akun → Redeem Voucher*, atau ketik perintah \`/voucher KODE\`.\n` +
+            `2. Setelah valid, voucher otomatis tersimpan dan langsung memotong nominal pesanan berikutnya yang memenuhi syarat.\n\n` +
+            `*Alternatif Order Cepat*\n` +
+            `Gunakan format \`/order <SKU> <TUJUAN> <KUPON>\` untuk langsung memasang kode promo pada pesanan.`,
+        },
+        {
+          slug: 'tiket-bantuan',
+          title: 'Ketentuan Tiket Bantuan',
+          summary: 'Cara mengajukan tiket keluhan teks/foto serta masa retensi 7 hari.',
+          icon: '💬',
+          sortOrder: 50,
+          content:
+            `*Membuat & Membalas Tiket*\n` +
+            `1. Pilih menu *Tiket Bantuan → Buat Tiket Baru*, tentukan kategori kendala, lalu kirim pesan teks atau lampiran foto.\n` +
+            `2. Balasan tim admin akan langsung masuk ke chat pribadi Anda dan tercatat di menu *Tiket Saya*.\n\n` +
+            `*Masa Retensi Otomatis*\n` +
+            `Demi menjaga privasi dan kerapian data, tiket bantuan akan terhapus permanen secara otomatis setelah *7 hari* tanpa aktivitas atau *7 hari* setelah tiket ditutup.`,
+        },
+      ];
+
+      const insertGuide = db.prepare(`
+        INSERT OR IGNORE INTO guides (slug, title, summary, content, icon, sort_order, is_active, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)
+      `);
+      for (const g of defaultGuides) {
+        insertGuide.run(g.slug, g.title, g.summary, g.content, g.icon, g.sortOrder, now, now);
+      }
+    },
+  },
 ];
 
 export function runMigrations(customDb?: Database.Database): void {
@@ -817,6 +927,9 @@ export function verifyDatabaseIntegrity(customDb?: Database.Database): boolean {
     'backup_logs',
     'digiflazz_deposits',
     'bot_receipt_usage_events',
+    'support_tickets',
+    'support_ticket_messages',
+    'guides',
   ];
 
   const rows = db

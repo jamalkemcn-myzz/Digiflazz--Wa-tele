@@ -9,6 +9,7 @@ import { digiflazzService } from '../integrations/digiflazz.service';
 import { runDatabaseBackup } from '../services/backup.service';
 import { runAutomaticMemoryCleanup } from '../services/memory-cleanup.service';
 import { checkOutboundIpChange, isOutboundIpMonitorEnabled } from '../services/outbound-ip-monitor.service';
+import { purgeExpiredSupportTickets } from '../services/support-ticket.service';
 import {
   formatProductAutoRefreshSummary,
   getProductAutoRefreshConfig,
@@ -108,13 +109,22 @@ class CentralScheduler {
     }, config.scheduler.notificationRetryIntervalSeconds * 1000);
     this.intervals.push(notifyTimer);
 
-    // 5. Temporary database record cleanup every 30 minutes (NEVER deletes transactions, audit_logs, or refund_ledger)
+    // 5. Temporary database record cleanup & 7-day ticket purge every 30 minutes
     const cleanupTimer = setInterval(() => {
       void this.runGuarded('cleanup', async () => {
-        this.cleanupTemporaryRecords();
+        await this.cleanupTemporaryRecords();
       });
     }, 30 * 60 * 1000);
     this.intervals.push(cleanupTimer);
+
+    if (config.nodeEnv !== 'test') {
+      const ticketPurgeStartup = setTimeout(() => {
+        void this.runGuarded('cleanup', async () => {
+          await purgeExpiredSupportTickets();
+        });
+      }, 15_000);
+      this.startupTimeouts.push(ticketPurgeStartup);
+    }
 
     // 6. Automatic RAM, in-memory cache & SQLite memory cleanup every 5 minutes
     const memoryCleanupTimer = setInterval(() => {
@@ -234,7 +244,7 @@ class CentralScheduler {
     }
   }
 
-  private cleanupTemporaryRecords(): void {
+  private async cleanupTemporaryRecords(): Promise<void> {
     const db = getDb();
     const linkCutoff = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
     const cooldownCutoff = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString();
@@ -250,10 +260,17 @@ class CentralScheduler {
       .prepare('DELETE FROM service_logs WHERE created_at < ?')
       .run(svcLogCutoff).changes;
 
-    if (deletedLinks > 0 || deletedCooldowns > 0 || deletedServiceLogs > 0) {
+    const purgedTickets = await purgeExpiredSupportTickets().catch(() => ({ purgedCount: 0, ticketIds: [] }));
+
+    if (deletedLinks > 0 || deletedCooldowns > 0 || deletedServiceLogs > 0 || purgedTickets.purgedCount > 0) {
       logger.info('Temporary data retention cleanup executed', {
         service: 'cleanup',
-        details: { deletedLinks, deletedCooldowns, deletedServiceLogs },
+        details: {
+          deletedLinks,
+          deletedCooldowns,
+          deletedServiceLogs,
+          purgedTickets: purgedTickets.purgedCount,
+        },
       });
     }
   }

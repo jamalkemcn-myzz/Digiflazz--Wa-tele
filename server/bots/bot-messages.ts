@@ -120,6 +120,22 @@ export function formatStartMessage(params: {
   );
 }
 
+export function formatTelegramStartMessage(params: {
+  displayName?: string | null;
+  username?: string | null;
+  shopName: string;
+  userId: string;
+  isAdmin: boolean;
+}): string {
+  return (
+    `💠 *${params.shopName}*\n` +
+    `*Pusat Layanan Produk Digital & PPOB*\n\n` +
+    `Kelola pembelian pulsa, paket data, token PLN, e-wallet, saldo, riwayat transaksi, dan bantuan dalam satu dashboard.\n\n` +
+    `Silakan pilih layanan yang kamu perlukan di bawah ini.\n\n` +
+    `⚙️ Akun: ID ${params.userId} · ${params.isAdmin ? 'Admin' : 'Member'}`
+  );
+}
+
 export function formatProfileMessage(
   summary: CustomerProfileSummary,
   timezone = 'Asia/Jakarta',
@@ -362,7 +378,7 @@ export function toTelegramHtml(raw: string): string {
     }
 
     // 3h. Riwayat Transaksi (<userId>) header
-    const riwayatHdrMatch = current.match(/^((?:📜[ \t]*)?\*?Riwayat Transaksi\*?[ \t]*\()([^\)*\s\u0001]+)(\)\*?)$/);
+    const riwayatHdrMatch = current.match(/^((?:(?:📜|🗂️)[ \t]*)?\*?Riwayat Transaksi\*?[ \t]*\()([^\)*\s\u0001]+)(\)\*?)$/);
     if (riwayatHdrMatch && canWrapValue(riwayatHdrMatch[2])) {
       current = `${riwayatHdrMatch[1]}${holdCode(riwayatHdrMatch[2])}${riwayatHdrMatch[3]}`;
     }

@@ -18,12 +18,12 @@ export interface SupportTicketCategoryMeta {
 }
 
 export const SUPPORT_TICKET_CATEGORIES: SupportTicketCategoryMeta[] = [
-  { code: 'TRANSACTION', label: 'Kendala Transaksi', emoji: '🧾' },
+  { code: 'TRANSACTION', label: 'Kendala Transaksi', emoji: '🗒️' },
   { code: 'PAYMENT', label: 'Pembayaran', emoji: '💳' },
-  { code: 'BALANCE', label: 'Saldo', emoji: '💰' },
-  { code: 'PRODUCT', label: 'Produk', emoji: '📦' },
+  { code: 'BALANCE', label: 'Saldo', emoji: '🏦' },
+  { code: 'PRODUCT', label: 'Produk', emoji: '💠' },
   { code: 'GENERAL', label: 'Pertanyaan Umum', emoji: '💬' },
-  { code: 'OTHER', label: 'Lainnya', emoji: '📝' },
+  { code: 'OTHER', label: 'Lainnya', emoji: '⚙️' },
 ];
 
 export function resolveSupportCategoryMeta(codeOrLabel?: string | null): SupportTicketCategoryMeta | null {
@@ -154,6 +154,8 @@ export function setSupportForumChatId(params: {
 
 export type SupportTicketStatus = 'OPEN' | 'CLOSED';
 
+export const SUPPORT_TICKET_RETENTION_DAYS = 7;
+
 export interface SupportTicketRow {
   id: number;
   ticket_id: string;
@@ -167,9 +169,67 @@ export interface SupportTicketRow {
   forum_thread_id: number | null;
   closed_by: string | null;
   closed_at: string | null;
+  dm_message_ids_json?: string | null;
   last_message_at: string;
   created_at: string;
   updated_at: string;
+}
+
+export type SupportTicketTelegramPurger = (
+  ticket: SupportTicketRow,
+  dmMessageIds: number[]
+) => Promise<void>;
+
+let registeredTicketPurger: SupportTicketTelegramPurger | null = null;
+
+export function registerSupportTicketTelegramPurger(purger: SupportTicketTelegramPurger | null): void {
+  registeredTicketPurger = purger;
+}
+
+export type SupportTicketSessionCleaner = (telegramUserId: string, ticketId: string) => void;
+
+let registeredTicketSessionCleaner: SupportTicketSessionCleaner | null = null;
+
+export function registerSupportTicketSessionCleaner(cleaner: SupportTicketSessionCleaner | null): void {
+  registeredTicketSessionCleaner = cleaner;
+}
+
+function parseDmMessageIds(rawJson?: string | null): number[] {
+  if (!rawJson) return [];
+  try {
+    const parsed = JSON.parse(rawJson);
+    if (!Array.isArray(parsed)) return [];
+    return Array.from(
+      new Set(
+        parsed
+          .map((n) => Number(n))
+          .filter((n) => Number.isFinite(n) && n > 0)
+      )
+    );
+  } catch {
+    return [];
+  }
+}
+
+export function recordTicketDmMessageId(ticketId: string, messageId?: number | null): void {
+  const numId = Number(messageId);
+  if (!Number.isFinite(numId) || numId <= 0) return;
+  try {
+    withTransaction((txDb) => {
+      const row = txDb
+        .prepare('SELECT dm_message_ids_json FROM support_tickets WHERE ticket_id = ?')
+        .get(ticketId.trim()) as { dm_message_ids_json?: string | null } | undefined;
+      if (!row) return;
+      const existing = parseDmMessageIds(row.dm_message_ids_json);
+      if (existing.includes(numId)) return;
+      existing.push(numId);
+      txDb
+        .prepare('UPDATE support_tickets SET dm_message_ids_json = ? WHERE ticket_id = ?')
+        .run(JSON.stringify(existing.slice(-100)), ticketId.trim());
+    });
+  } catch {
+    // Non-fatal: ignore if column unavailable
+  }
 }
 
 export interface SupportTicketMessageRow {
@@ -497,12 +557,11 @@ export function closeSupportTicket(params: {
       .prepare(
         `INSERT INTO support_ticket_messages (
            ticket_id, sender_role, sender_id, sender_name, message_type, message_text, created_at
-         ) VALUES (?, 'SYSTEM', ?, 'Sistem', 'TEXT', ?, ?)`
+         ) VALUES (?, 'SYSTEM', 'SYSTEM', 'Sistem', 'TEXT', ?, ?)`
       )
       .run(
         existing.ticket_id,
-        params.closedBy.trim(),
-        `Tiket ditutup secara permanen oleh admin (${params.closedBy.trim()}).`,
+        'Tiket ditutup secara permanen.',
         now
       );
 
@@ -513,20 +572,79 @@ export function closeSupportTicket(params: {
     return { ok: true as const, ticket: updated };
   });
 
-  if (outcome.ok) {
-    recordAuditLog({
-      actorId: params.closedBy,
-      actorRole: 'ADMIN',
-      action: 'SUPPORT_TICKET_CLOSED',
-      targetType: 'SUPPORT_TICKET',
-      targetId: outcome.ticket.ticket_id,
-      details: {
-        customerId: outcome.ticket.customer_id,
-        telegramUserId: outcome.ticket.telegram_user_id,
-        category: outcome.ticket.category,
-      },
-    });
+  return outcome;
+}
+
+export function listExpiredSupportTickets(
+  nowMs = Date.now(),
+  retentionDays = SUPPORT_TICKET_RETENTION_DAYS
+): SupportTicketRow[] {
+  const db = getDb();
+  const cutoffIso = new Date(nowMs - retentionDays * 24 * 60 * 60 * 1000).toISOString();
+  return db
+    .prepare(
+      `SELECT * FROM support_tickets
+       WHERE (status = 'OPEN' AND last_message_at < ?)
+          OR (status = 'CLOSED' AND COALESCE(closed_at, updated_at, last_message_at) < ?)
+       ORDER BY id ASC`
+    )
+    .all(cutoffIso, cutoffIso) as SupportTicketRow[];
+}
+
+export async function purgeExpiredSupportTickets(
+  nowMs = Date.now(),
+  overridePurger?: SupportTicketTelegramPurger
+): Promise<{ purgedCount: number; ticketIds: string[] }> {
+  const expired = listExpiredSupportTickets(nowMs);
+  if (expired.length === 0) {
+    return { purgedCount: 0, ticketIds: [] };
   }
 
-  return outcome;
+  const purger = overridePurger ?? registeredTicketPurger;
+  const db = getDb();
+  const purgedIds: string[] = [];
+
+  for (const ticket of expired) {
+    const custMsgRows = db
+      .prepare(
+        `SELECT telegram_message_id FROM support_ticket_messages
+         WHERE ticket_id = ? AND sender_role = 'CUSTOMER' AND telegram_message_id IS NOT NULL`
+      )
+      .all(ticket.ticket_id) as Array<{ telegram_message_id: number }>;
+
+    const dmMessageIds = Array.from(
+      new Set([
+        ...parseDmMessageIds(ticket.dm_message_ids_json),
+        ...custMsgRows.map((r) => Number(r.telegram_message_id)).filter((n) => Number.isFinite(n) && n > 0),
+      ])
+    );
+
+    if (purger) {
+      try {
+        await purger(ticket, dmMessageIds);
+      } catch {
+        // Best-effort cleanup on Telegram side; still hard-delete from DB
+      }
+    }
+
+    if (registeredTicketSessionCleaner) {
+      try {
+        registeredTicketSessionCleaner(ticket.telegram_user_id, ticket.ticket_id);
+      } catch {
+        // Ignore session clear errors
+      }
+    }
+
+    withTransaction((txDb) => {
+      txDb.prepare('DELETE FROM support_ticket_messages WHERE ticket_id = ?').run(ticket.ticket_id);
+      txDb.prepare('DELETE FROM support_tickets WHERE ticket_id = ?').run(ticket.ticket_id);
+    }, db);
+
+    purgedIds.push(ticket.ticket_id);
+  }
+
+  return {
+    purgedCount: purgedIds.length,
+    ticketIds: purgedIds,
+  };
 }

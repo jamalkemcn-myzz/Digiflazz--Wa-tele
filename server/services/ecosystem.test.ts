@@ -1709,18 +1709,17 @@ test('PulsaSync Bot Revision: SHOP_NAME env, /start greeting & buttons, /profil 
   const { handleWhatsappCommand, clearWhatsappCooldown } = await import('../bots/whatsapp.command-handler');
   clearWhatsappCooldown();
 
-  // Verify 5 minimalist main menu buttons & absence of Deposit button on Telegram
+  // Verify 4 minimalist 1-2-1 main menu buttons & absence of Deposit/Riwayat button on Telegram main menu
   const tgButtonLabels = TG_MAIN_MENU_BUTTONS.flat().map((b) => b.text);
   assert.deepEqual(tgButtonLabels, [
-    '🛍️ Beli Layanan',
-    '📜 Riwayat Transaksi',
+    '💠 Beli Layanan',
     '👤 Profil Saya',
-    '🎫 Buat Tiket Bantuan',
-    '📖 Panduan',
+    '💬 Tiket Bantuan',
+    '📘 Panduan',
   ]);
-  assert.equal(tgButtonLabels.some((t) => /deposit/i.test(t)), false);
+  assert.equal(tgButtonLabels.some((t) => /deposit|riwayat/i.test(t)), false);
 
-  // Telegram /start renders exact greeting, SHOP_NAME, user summary & buttons (without Total Pengguna Bot)
+  // Telegram /start renders sleek dark-blue dashboard layout, SHOP_NAME, user summary & buttons
   const tgStartReplies: Array<{ text: string; buttons?: unknown }> = [];
   await dispatchTelegramCommand(
     {
@@ -1731,13 +1730,10 @@ test('PulsaSync Bot Revision: SHOP_NAME env, /start greeting & buttons, /profil 
     { userId: '910001', username: '@nadia_tg', displayName: 'Nadia Putri', text: '/start' }
   );
   const startMsg = tgStartReplies[0].text;
-  assert.ok(startMsg.includes('Halo Kak Nadia Putri!'));
-  assert.ok(startMsg.includes('Selamat datang di Toko PulsaSync Jaya — Layanan Pelanggan.'));
-  assert.ok(
-    startMsg.includes('Silakan pilih menu lewat tombol praktis di bawah tanpa perlu mengetik perintah manual:')
-  );
-  assert.ok(startMsg.includes('ID User: 910001'));
-  assert.match(startMsg, /Status:\s*Member/);
+  assert.ok(startMsg.includes('Toko PulsaSync Jaya'));
+  assert.ok(startMsg.includes('Pusat Layanan Produk Digital & PPOB'));
+  assert.ok(startMsg.includes('ID 910001'));
+  assert.match(startMsg, /Member/);
   assert.equal(/Total Pengguna Bot/i.test(startMsg), false);
 
   // Telegram /profil renders Akun & Keuangan sections cleanly
@@ -2120,17 +2116,17 @@ test('Telegram Hubungi Admin URL Button & Cek Status Callback Query Alert (show_
     process.env.OWNER_TELEGRAM_ID = '987654321';
     refreshConfig(process.env);
 
-    const { getTelegramAdminProfileUrl, sendTelegramGuide } = await import('../bots/telegram.command-handler');
+    const { getTelegramAdminProfileUrl, sendTelegramContactAdmin } = await import('../bots/telegram.command-handler');
     const { dispatchTelegramCallback } = await import('../bots/telegram.callback-handler');
 
     assert.equal(getTelegramAdminProfileUrl(), 'https://t.me/admin_pulsasync');
-    const guideWithUsername: Array<{ text: string; buttons?: Array<Array<{ text: string; url?: string; callbackData?: string }>> }> = [];
-    await sendTelegramGuide({
+    const contactWithUsername: Array<{ text: string; buttons?: Array<Array<{ text: string; url?: string; callbackData?: string }>> }> = [];
+    await sendTelegramContactAdmin({
       async reply(text, buttons) {
-        guideWithUsername.push({ text, buttons });
+        contactWithUsername.push({ text, buttons });
       },
     });
-    const adminBtnUser = (guideWithUsername[0].buttons || []).flat().find((b) => b.text === '👨‍💼 Hubungi Admin');
+    const adminBtnUser = (contactWithUsername[0].buttons || []).flat().find((b) => b.text === '👤 Hubungi Admin');
     assert.equal(adminBtnUser?.url, 'https://t.me/admin_pulsasync');
     assert.equal(adminBtnUser?.callbackData, undefined);
 
@@ -2145,13 +2141,13 @@ test('Telegram Hubungi Admin URL Button & Cek Status Callback Query Alert (show_
     process.env.OWNER_TELEGRAM_ID = '';
     refreshConfig(process.env);
     assert.equal(getTelegramAdminProfileUrl(), null);
-    const guideFallback: Array<{ text: string; buttons?: Array<Array<{ text: string; url?: string; callbackData?: string }>> }> = [];
-    await sendTelegramGuide({
+    const contactFallback: Array<{ text: string; buttons?: Array<Array<{ text: string; url?: string; callbackData?: string }>> }> = [];
+    await sendTelegramContactAdmin({
       async reply(text, buttons) {
-        guideFallback.push({ text, buttons });
+        contactFallback.push({ text, buttons });
       },
     });
-    const adminBtnFallback = (guideFallback[0].buttons || []).flat().find((b) => b.text === '👨‍💼 Hubungi Admin');
+    const adminBtnFallback = (contactFallback[0].buttons || []).flat().find((b) => b.text === '👤 Hubungi Admin');
     assert.equal(adminBtnFallback?.url, undefined);
     assert.equal(adminBtnFallback?.callbackData, 'CONTACT_ADMIN');
 
@@ -2977,7 +2973,7 @@ test('Hierarchical Brand -> Series -> Duration Filtering (Tri Happy/Combo/GetMor
       assert.equal(/\(\d+\)/.test(b.text), false, `Series button should not show count: ${b.text}`);
     }
   });
-  const happyBtn = tgSeriesBtns.find((b) => b.text === '📦 Happy');
+  const happyBtn = tgSeriesBtns.find((b) => b.text === '🔹 Happy');
   assert.ok(happyBtn?.callbackData?.startsWith('SELSER_'));
 
   // Tap Happy -> should show Duration Picker (Harian, Pekanan, Bulanan)
@@ -5845,7 +5841,7 @@ test('45. Telegram callback transport edits inline text messages in-place via ed
   });
   assert.equal(photoEditAttempts, 0);
   assert.equal(replies.length, 1);
-  assert.match(String(replies[0].text), /Selamat datang/i);
+  assert.match(String(replies[0].text), /Pusat Layanan Produk Digital/i);
   assert.equal(deleteCalls, 0);
 });
 
@@ -7501,23 +7497,23 @@ test('62. Telegram Customer UI/UX Overhaul: menu, catalog hierarchy, pagination,
     return { replies, qrisSent, alerts, statuses };
   };
 
-  // 1. Main Menu (/start) has 5 minimalist buttons & clean layout
+  // 1. Main Menu (/start) has 4 minimalist 1-2-1 buttons & Riwayat Transaksi inside Profil Saya
   const startRes = await recordRun((t) =>
     dispatchTelegramCommand(t, { userId: tgUserId, username, displayName, text: '/start' })
   );
   assert.equal(startRes.replies.length, 1);
-  assert.match(startRes.replies[0].text, /ID User:/);
+  assert.match(startRes.replies[0].text, /ID 998877661/);
   const flatMenuBtns = (startRes.replies[0].buttons || getTelegramMainMenuButtons()).flat().map((b) => b.text);
-  assert.equal(flatMenuBtns.length, 5);
+  assert.equal(flatMenuBtns.length, 4);
   for (const label of [
     'Beli Layanan',
-    'Riwayat Transaksi',
     'Profil Saya',
-    'Buat Tiket Bantuan',
+    'Tiket Bantuan',
     'Panduan',
   ]) {
     assert.ok(flatMenuBtns.some((t) => t.includes(label)), `Missing main menu button ${label}`);
   }
+  assert.equal(flatMenuBtns.some((t) => t.includes('Riwayat Transaksi')), false);
 
   // 2. Category -> Operator -> Series (shows count & mulai Rp) -> Duration (shows durasi & paket) -> Paginated List (Halaman 1/2)
   const catRes = await recordRun((t) => dispatchTelegramCallback(t, { data: 'CAT_LIST', userId: tgUserId, username }));
@@ -7727,7 +7723,7 @@ test('62. Telegram Customer UI/UX Overhaul: menu, catalog hierarchy, pagination,
     assert.match(profText, /• Poin Loyalitas: \d+/);
     assert.match(profText, /• Tier: (Bronze|Silver|Gold|Platinum)/);
     const profBtns = profileRes.replies[0].buttons!.flat().map((b) => b.text);
-    for (const subLabel of ['Riwayat Saldo', 'Poin & Loyalitas', 'Program Referral', 'Pengaturan Akun']) {
+    for (const subLabel of ['Riwayat Transaksi', 'Riwayat Saldo', 'Poin & Loyalitas', 'Program Referral', 'Pengaturan Akun']) {
       assert.ok(profBtns.some((t) => t.includes(subLabel)), `Missing profile submenu ${subLabel}`);
     }
 
@@ -7947,11 +7943,53 @@ test('Telegram Profile Dashboard Submenus, History Status Filters, Guide, and Fo
   assert.match(histPending.replies[0].text, /⏳ Pending/);
   assert.equal(/✅ Berhasil/.test(histPending.replies[0].text), false);
 
-  // 3. Panduan menu
+  // 3. Panduan menu uses dedicated guides database without Beli Layanan / Hubungi Admin / Tiket CTA buttons
+  const { upsertGuide, deleteGuide } = await import('./guide.service');
   const guideRes = await runAction((t) =>
     dispatchTelegramCallback(t, { data: 'HELP', userId: tgUserId, username })
   );
-  assert.match(guideRes.replies[0].text, /Panduan Layanan/);
+  assert.match(guideRes.replies[0].text, /Pusat Panduan/);
+  const guideBtnList = guideRes.replies[0].buttons!.flat();
+  assert.ok(guideBtnList.some((b) => b.callbackData === 'GUIDE_cara-pembelian'));
+  assert.equal(
+    guideBtnList.some(
+      (b) =>
+        ['CAT_LIST', 'CONTACT_ADMIN', 'TICKET_NEW', 'TICKET_CREATE'].includes(b.callbackData || '') ||
+        /Beli Layanan|Hubungi Admin|Buat Tiket/i.test(b.text)
+    ),
+    false
+  );
+
+  // Dynamically adding a new guide (e.g. Panduan Program Referral) appears in Panduan menu & opens cleanly
+  upsertGuide({
+    slug: 'program-referral-uji',
+    title: 'Panduan Program Referral',
+    summary: 'Penjelasan program referral saat ini.',
+    content: 'Program referral sedang dalam tahap pengembangan dan akan diumumkan resmi setelah aktif.',
+    icon: '📘',
+    sortOrder: 99,
+    isActive: true,
+  });
+  const guideResUpdated = await runAction((t) =>
+    dispatchTelegramCallback(t, { data: 'HELP', userId: tgUserId, username })
+  );
+  assert.ok(
+    guideResUpdated.replies[0].buttons!.flat().some((b) => b.callbackData === 'GUIDE_program-referral-uji')
+  );
+  const guideDetailRes = await runAction((t) =>
+    dispatchTelegramCallback(t, { data: 'GUIDE_program-referral-uji', userId: tgUserId, username })
+  );
+  assert.match(guideDetailRes.replies[0].text, /Panduan Program Referral/);
+  assert.match(guideDetailRes.replies[0].text, /tahap pengembangan/i);
+  assert.equal(
+    guideDetailRes.replies[0].buttons!.flat().some(
+      (b) =>
+        ['CAT_LIST', 'CONTACT_ADMIN', 'TICKET_NEW', 'TICKET_CREATE'].includes(b.callbackData || '') ||
+        /Beli Layanan|Hubungi Admin|Buat Tiket/i.test(b.text)
+    ),
+    false
+  );
+  deleteGuide('program-referral-uji');
 
   // 4. Support Ticket System with Telegram Forum Topics
   // 4a. Admin configures forum supergroup via /set_tiket_grup pakaisini
@@ -8050,7 +8088,7 @@ test('Telegram Profile Dashboard Submenus, History Status Filters, Guide, and Fo
   );
   assert.equal(adminTextReplyRes.sentChats.length, 1);
   assert.equal(adminTextReplyRes.sentChats[0].chatId, tgUserId);
-  assert.match(adminTextReplyRes.sentChats[0].text, /Balasan Admin/);
+  assert.match(adminTextReplyRes.sentChats[0].text, /Balasan Tiket/);
   assert.match(adminTextReplyRes.sentChats[0].text, /sedang kami cek ke supplier/);
 
   const adminPhotoReplyRes = await runAction((t) =>
@@ -8080,10 +8118,10 @@ test('Telegram Profile Dashboard Submenus, History Status Filters, Guide, and Fo
     dispatchTelegramCallback(t, { data: `TICKET_VIEW_${ticketId}`, userId: tgUserId, username })
   );
   assert.match(viewTicketRes.replies[0].text, /Detail Tiket Bantuan/);
-  assert.match(viewTicketRes.replies[0].text, /Status: 🟢 Terbuka/);
+  assert.match(viewTicketRes.replies[0].text, /Status: 🔹 Terbuka/);
   assert.ok(viewTicketRes.replies[0].buttons!.flat().some((b) => b.callbackData === `TICKET_REPLY_${ticketId}`));
 
-  // 4g. Admin permanently closes ticket -> closeForumTopic called, customer notified, cannot reopen or reply
+  // 4g. Admin permanently closes ticket -> closeForumTopic called, customer notified WITHOUT closer identity, cannot reopen or reply
   const closeTicketRes = await runAction((t) =>
     dispatchTelegramCallback(t, {
       data: `ADMIN_TKT_CLOSE_${ticketId}`,
@@ -8094,8 +8132,16 @@ test('Telegram Profile Dashboard Submenus, History Status Filters, Guide, and Fo
   );
   assert.equal(closeTicketRes.closedTopics.length, 1);
   assert.deepEqual(closeTicketRes.closedTopics[0], { chatId: forumGroupId, threadId: 4242 });
-  assert.ok(closeTicketRes.sentChats.some((m) => m.chatId === tgUserId && /Ditutup/i.test(m.text)));
+  const custCloseDm = closeTicketRes.sentChats.find((m) => m.chatId === tgUserId && /Ditutup/i.test(m.text));
+  assert.ok(custCloseDm);
+  assert.equal(/CS Lead|777000111|Ditutup Oleh/i.test(custCloseDm!.text), false);
   assert.equal(getSupportTicketById(ticketId)?.status, 'CLOSED');
+
+  // Customer viewing closed ticket detail also NEVER sees who closed the ticket
+  const closedDetailRes = await runAction((t) =>
+    dispatchTelegramCallback(t, { data: `TICKET_VIEW_${ticketId}`, userId: tgUserId, username })
+  );
+  assert.equal(/CS Lead|777000111|Ditutup Oleh/i.test(closedDetailRes.replies[0].text), false);
 
   // Attempt admin /buka, admin reply in closed topic, and customer reply -> all blocked permanently
   const reopenAttempt = await runAction((t) =>
@@ -8130,6 +8176,58 @@ test('Telegram Profile Dashboard Submenus, History Status Filters, Guide, and Fo
   );
   assert.match(custClosedReply.replies[0].text, /sudah ditutup secara permanen/i);
   assert.equal(getSupportTicketById(ticketId)?.status, 'CLOSED');
+
+  // 4h. 7-day auto-purge permanently deletes both closed tickets (>7d) and inactive open tickets (>7d) everywhere
+  const { createSupportTicket, attachForumTopicToTicket, purgeExpiredSupportTickets, listSupportTicketMessages } =
+    await import('./support-ticket.service');
+  const staleOpen = createSupportTicket({
+    customerId: cust.customer.id,
+    telegramUserId: tgUserId,
+    customerDisplayName: displayName,
+    category: 'Lainnya',
+    initialText: 'Tiket lama tidak ada aktivitas > 7 hari',
+    telegramMessageId: 9101,
+  });
+  attachForumTopicToTicket(staleOpen.ticket.ticket_id, { forumChatId: forumGroupId, forumThreadId: 4243 });
+
+  const recentOpen = createSupportTicket({
+    customerId: cust.customer.id,
+    telegramUserId: tgUserId,
+    customerDisplayName: displayName,
+    category: 'Produk',
+    initialText: 'Tiket masih aktif baru 1 hari',
+    telegramMessageId: 9102,
+  });
+  attachForumTopicToTicket(recentOpen.ticket.ticket_id, { forumChatId: forumGroupId, forumThreadId: 4244 });
+
+  const db = getDb();
+  const eightDaysAgo = new Date(Date.now() - 8 * 24 * 60 * 60 * 1000).toISOString();
+  db.prepare(`UPDATE support_tickets SET closed_at = ?, updated_at = ?, last_message_at = ? WHERE ticket_id = ?`).run(
+    eightDaysAgo,
+    eightDaysAgo,
+    eightDaysAgo,
+    ticketId
+  );
+  db.prepare(`UPDATE support_tickets SET last_message_at = ?, updated_at = ? WHERE ticket_id = ?`).run(
+    eightDaysAgo,
+    eightDaysAgo,
+    staleOpen.ticket.ticket_id
+  );
+
+  const purgedTopics: Array<{ chatId: string | null; threadId: number | null; dmCount: number }> = [];
+  const purgeRes = await purgeExpiredSupportTickets(Date.now(), async (t, dmIds) => {
+    purgedTopics.push({ chatId: t.forum_chat_id, threadId: t.forum_thread_id, dmCount: dmIds.length });
+  });
+  assert.ok(purgeRes.ticketIds.includes(ticketId));
+  assert.ok(purgeRes.ticketIds.includes(staleOpen.ticket.ticket_id));
+  assert.equal(purgeRes.ticketIds.includes(recentOpen.ticket.ticket_id), false);
+  assert.equal(purgedTopics.length, 2);
+
+  assert.equal(getSupportTicketById(ticketId), null);
+  assert.equal(listSupportTicketMessages(ticketId).length, 0);
+  assert.equal(getSupportTicketById(staleOpen.ticket.ticket_id), null);
+  assert.equal(listSupportTicketMessages(staleOpen.ticket.ticket_id).length, 0);
+  assert.ok(getSupportTicketById(recentOpen.ticket.ticket_id));
 });
 
 test.after(() => {

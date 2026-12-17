@@ -55,6 +55,7 @@ import {
   sendTelegramAccountUnlinkPrompt,
   confirmTelegramAccountUnlink,
   sendTelegramGuide,
+  sendTelegramGuideDetail,
   sendTelegramHistoryPage,
   sendTelegramTransactionDetail,
   sendTelegramContactAdmin,
@@ -718,7 +719,7 @@ export async function dispatchTelegramCallback(
     if (transport.answerCbQuery) await transport.answerCbQuery();
     if (recent.length === 0) {
       await transport.reply(
-        '📜 *Status Transaksi*\n\nKakak belum memiliki riwayat transaksi saat ini. Yuk lihat daftar produk kami!',
+        '🗂️ *Status Transaksi*\n\nKakak belum memiliki riwayat transaksi saat ini. Yuk lihat daftar produk kami!',
         TG_NAV_BACK_BUTTONS
       );
       return;
@@ -791,7 +792,7 @@ export async function dispatchTelegramCallback(
         `Kode Penghubung Akun (Simulasi Demo, berlaku ${config.accountLinking.codeExpiryMinutes} menit):\n\n` +
           `hubungkan DEMO-123456\n\n` +
           `Kirim perintah di atas ke Bot WhatsApp kami.\n[Mode Demo: token tidak dibuat di database]`,
-        [[{ text: '🏠 Menu Utama', callbackData: 'MAIN_MENU' }]]
+        [[{ text: '◀️ Menu Utama', callbackData: 'MAIN_MENU' }]]
       );
       return;
     }
@@ -803,7 +804,7 @@ export async function dispatchTelegramCallback(
     if (!res.ok) {
       await transport.reply(
         res.errorMessage || 'Maaf Kak, gagal membuat kode penghubung.',
-        [[{ text: '🏠 Menu Utama', callbackData: 'MAIN_MENU' }]]
+        [[{ text: '◀️ Menu Utama', callbackData: 'MAIN_MENU' }]]
       );
       return;
     }
@@ -811,7 +812,7 @@ export async function dispatchTelegramCallback(
       `Kode Penghubung Akun (berlaku ${config.accountLinking.codeExpiryMinutes} menit):\n\n` +
         `hubungkan ${res.code}\n\n` +
         `Kirim perintah di atas ke Bot WhatsApp kami. Jangan bagikan kode ini kepada siapa pun ya Kak.`,
-      [[{ text: '🏠 Menu Utama', callbackData: 'MAIN_MENU' }]]
+      [[{ text: '◀️ Menu Utama', callbackData: 'MAIN_MENU' }]]
     );
     return;
   }
@@ -964,6 +965,13 @@ export async function dispatchTelegramCallback(
     return;
   }
 
+  if (data.startsWith('GUIDE_')) {
+    const slugOrId = data.replace('GUIDE_', '').trim();
+    if (transport.answerCbQuery) await transport.answerCbQuery();
+    await sendTelegramGuideDetail(transport, slugOrId);
+    return;
+  }
+
   if (data.startsWith('ADMIN_TKT_CLOSE_')) {
     const ticketId = data.replace('ADMIN_TKT_CLOSE_', '').trim();
     const resolveAdmin = (): ResolvedAdmin | null =>
@@ -1016,7 +1024,7 @@ export async function dispatchTelegramCallback(
 
     const admin = resolveAdmin();
     if (!admin) {
-      await transport.reply('Maaf, akses admin ditolak.', [[{ text: '🏠 Menu Pelanggan', callbackData: 'MAIN_MENU' }]]);
+      await transport.reply('Maaf, akses admin ditolak.', [[{ text: '◀️ Menu Pelanggan', callbackData: 'MAIN_MENU' }]]);
       return;
     }
 
