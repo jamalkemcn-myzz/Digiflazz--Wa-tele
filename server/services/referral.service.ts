@@ -801,6 +801,74 @@ export function getCustomerReferralCommissionsPaginated(
   };
 }
 
+export function getCustomerReferredFriendsPaginated(
+  customerId: number,
+  page = 1,
+  limit = 5
+) {
+  const db = getDb();
+  const safeLimit = Math.max(1, Math.min(20, Math.floor(limit)));
+  const total = (
+    db
+      .prepare('SELECT COUNT(*) as cnt FROM customers WHERE referred_by_customer_id = ?')
+      .get(customerId) as { cnt: number }
+  ).cnt;
+  const totalPages = Math.max(1, Math.ceil(total / safeLimit));
+  const safePage = Math.max(1, Math.min(totalPages, Math.floor(page)));
+  const offset = (safePage - 1) * safeLimit;
+
+  const rows = db
+    .prepare(
+      `SELECT
+         c.id as customer_id,
+         COALESCE(c.referred_at, c.created_at) as joined_at,
+         (
+           SELECT COUNT(*)
+           FROM transactions t
+           WHERE t.customer_id = c.id AND t.transaction_status = 'SUCCESS'
+         ) as success_tx_count,
+         (
+           SELECT COUNT(*)
+           FROM referral_commissions rc
+           WHERE rc.referrer_customer_id = ? AND rc.referred_customer_id = c.id
+         ) as rewarded_tx_count,
+         (
+           SELECT COALESCE(SUM(rc.commission_amount), 0)
+           FROM referral_commissions rc
+           WHERE rc.referrer_customer_id = ? AND rc.referred_customer_id = c.id
+         ) as total_commission_earned
+       FROM customers c
+       WHERE c.referred_by_customer_id = ?
+       ORDER BY COALESCE(c.referred_at, c.created_at) DESC, c.id DESC
+       LIMIT ? OFFSET ?`
+    )
+    .all(customerId, customerId, customerId, safeLimit, offset) as Array<{
+    customer_id: number;
+    joined_at: string;
+    success_tx_count: number;
+    rewarded_tx_count: number;
+    total_commission_earned: number;
+  }>;
+
+  const items = rows.map((row) => ({
+    ...row,
+    display_id: resolveCustomerDisplayId(row.customer_id),
+    success_tx_count: Number(row.success_tx_count || 0),
+    rewarded_tx_count: Number(row.rewarded_tx_count || 0),
+    total_commission_earned: Number(row.total_commission_earned || 0),
+  }));
+
+  return {
+    items,
+    pagination: {
+      page: safePage,
+      limit: safeLimit,
+      total,
+      totalPages,
+    },
+  };
+}
+
 export function getReferralAdminOverview(recentLimit = 25) {
   const db = getDb();
   const cfg = getReferralConfig();

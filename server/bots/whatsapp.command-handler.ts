@@ -36,7 +36,9 @@ import { previewVoucherRedeem } from '../services/coupon.service';
 import {
   claimReferralCode,
   formatReferralRuleSummary,
+  getCustomerReferralCommissionsPaginated,
   getCustomerReferralSummary,
+  getCustomerReferredFriendsPaginated,
   getReferralConfig,
 } from '../services/referral.service';
 import {
@@ -1598,7 +1600,19 @@ export async function handleWhatsappCommand(
 
   if (cmd === 'referral' || cmd === 'reff' || cmd === 'ref') {
     clearBotSession('WHATSAPP', jid, dryRun);
-    if (args[0]) {
+    const subArg = (args[0] || '').trim().toLowerCase();
+    const isSubView =
+      subArg === 'link' ||
+      subArg === 'tautan' ||
+      subArg === 'teman' ||
+      subArg === 'friends' ||
+      subArg === 'komisi' ||
+      subArg === 'riwayat' ||
+      subArg === 'history' ||
+      subArg === 'aturan' ||
+      subArg === 'rules';
+
+    if (args[0] && !isSubView) {
       if (dryRun) {
         await sock.sendMessage(jid, {
           text: `_[Mode Demo: pratinjau klaim kode referral \`${args[0].toUpperCase()}\` tidak menyimpan perubahan]_`,
@@ -1645,21 +1659,110 @@ export async function handleWhatsappCommand(
     }
 
     const summary = getCustomerReferralSummary(resolved.customer.id);
+    const refButtons: WhatsappQuickButton[][] = [
+      [
+        { text: '🔗 Link Referral', replyText: '!reff link' },
+        { text: '👥 Daftar Teman', replyText: '!reff teman' },
+      ],
+      [
+        { text: '🗒️ Riwayat Komisi', replyText: '!reff komisi' },
+        { text: '📘 Skema & Aturan', replyText: '!reff aturan' },
+      ],
+      NAV_BACK_BUTTONS[0],
+    ];
+
+    if (subArg === 'link' || subArg === 'tautan') {
+      const shareTemplate = summary.shareLink
+        ? `Yuk belanja pulsa & produk digital praktis di ${config.shopName}! Daftar lewat tautan referral saya: ${summary.shareLink}`
+        : `Yuk belanja pulsa & produk digital praktis di ${config.shopName}! Gunakan kode referral saya: ${summary.referralCode}`;
+      await sock.sendMessage(jid, {
+        text:
+          `🔗 *Link & Kode Referral*\n\n` +
+          `*Kode Referral Anda*\n` +
+          `\`\`\`${summary.referralCode}\`\`\`\n\n` +
+          (summary.shareLink ? `*Tautan Undangan Telegram*\n\`\`\`${summary.shareLink}\`\`\`\n\n` : '') +
+          `*Pesan Ajakan Siap Salin*\n` +
+          `\`\`\`${shareTemplate}\`\`\``,
+        quickReplies: refButtons,
+      });
+      return;
+    }
+
+    if (subArg === 'teman' || subArg === 'friends') {
+      const page = Number(args[1]) || 1;
+      const friends = getCustomerReferredFriendsPaginated(resolved.customer.id, page, 5);
+      const lines =
+        friends.items.length === 0
+          ? 'Belum ada teman yang terdaftar melalui undangan Anda.'
+          : friends.items
+              .map((item, idx) => {
+                const statusLabel = item.success_tx_count > 0 ? 'Aktif' : 'Belum Transaksi';
+                return (
+                  `${(friends.pagination.page - 1) * friends.pagination.limit + idx + 1}. *${item.display_id}* (${statusLabel})\n` +
+                  `   • Sukses: ${item.success_tx_count}x · Komisi: Rp${item.total_commission_earned.toLocaleString('id-ID')}`
+                );
+              })
+              .join('\n');
+      await sock.sendMessage(jid, {
+        text:
+          `👥 *Daftar Teman Terundang* (${friends.pagination.page}/${friends.pagination.totalPages})\n\n` +
+          lines,
+        quickReplies: refButtons,
+      });
+      return;
+    }
+
+    if (subArg === 'komisi' || subArg === 'riwayat' || subArg === 'history') {
+      const page = Number(args[1]) || 1;
+      const history = getCustomerReferralCommissionsPaginated(resolved.customer.id, page, 5);
+      const lines =
+        history.items.length === 0
+          ? 'Belum ada komisi referral yang masuk.'
+          : history.items
+              .map(
+                (item, idx) =>
+                  `${(history.pagination.page - 1) * history.pagination.limit + idx + 1}. +*Rp${item.commission_amount.toLocaleString('id-ID')}* (${item.referred_display_id})\n` +
+                  `   • ${item.product_name_snapshot || '-'} · ${item.transaction_id}`
+              )
+              .join('\n');
+      await sock.sendMessage(jid, {
+        text:
+          `🗒️ *Riwayat Komisi Referral* (${history.pagination.page}/${history.pagination.totalPages})\n\n` +
+          lines,
+        quickReplies: refButtons,
+      });
+      return;
+    }
+
+    if (subArg === 'aturan' || subArg === 'rules') {
+      const cfg = summary.config;
+      await sock.sendMessage(jid, {
+        text:
+          `📘 *Skema & Aturan Referral*\n\n` +
+          `• Status: *${cfg.enabled ? 'Aktif' : 'Nonaktif'}*\n` +
+          `• Skema: *${formatReferralRuleSummary(cfg)}*\n` +
+          `• Min. Margin: Rp${cfg.minMargin.toLocaleString('id-ID')}\n` +
+          `• Maks. Komisi/Tx: ${cfg.maxCommissionPerTx > 0 ? `Rp${cfg.maxCommissionPerTx.toLocaleString('id-ID')}` : 'Tanpa batas'}\n` +
+          `• Kuota/Teman: ${cfg.maxRewardedTxPerInvitee > 0 ? `${cfg.maxRewardedTxPerInvitee}x sukses` : 'Tanpa batas'}\n` +
+          `• Batas Klaim: ${cfg.claimWindowHours > 0 ? `${cfg.claimWindowHours} jam setelah gabung` : 'Sebelum transaksi pertama'}`,
+        quickReplies: refButtons,
+      });
+      return;
+    }
+
     await sock.sendMessage(jid, {
       text:
         `🤝 *Program Referral*\n\n` +
-        `• Kode Referral Anda: *${summary.referralCode}*\n` +
-        (summary.shareLink ? `• Link Telegram: \`\`\`${summary.shareLink}\`\`\`\n` : '') +
-        `• Skema: ${formatReferralRuleSummary(summary.config)}\n\n` +
-        `*Statistik Anda*\n` +
+        `• Status Program: *${summary.config.enabled ? 'Aktif' : 'Nonaktif'}*\n` +
+        `• Skema: *${formatReferralRuleSummary(summary.config)}*\n` +
         `• Teman Terundang: *${summary.stats.totalInvited}* (${summary.stats.activeInvited} aktif)\n` +
-        `• Komisi Masuk Saldo: *Rp${summary.stats.totalCommissionEarned.toLocaleString('id-ID')}* (${summary.stats.totalCommissionCount}x)\n\n` +
+        `• Total Komisi: *Rp${summary.stats.totalCommissionEarned.toLocaleString('id-ID')}* (${summary.stats.totalCommissionCount}x)\n` +
         (summary.referredBy
-          ? `• Pengundang Anda: ${summary.referredBy.displayId} (${summary.referredBy.referralCode || '-'})`
+          ? `• Pengundang: ${summary.referredBy.displayId} (${summary.referredBy.referralCode || '-'})`
           : summary.canClaimCode
-            ? `Jika punya kode pengundang, ketik: *referral KODE*`
+            ? `• Pengundang: Belum terhubung (klaim: *!reff KODE*)`
             : `• Status Klaim: ${summary.claimBlockedReason || '-'}`),
-      quickReplies: NAV_BACK_BUTTONS,
+      quickReplies: refButtons,
     });
     return;
   }

@@ -7912,9 +7912,14 @@ test('Telegram Profile Dashboard Submenus, History Status Filters, Guide, and Fo
     dispatchTelegramCallback(t, { data: 'PROF_REFERRAL', userId: tgUserId, username })
   );
   assert.match(referralRes.replies[0].text, /Program Referral/);
-  assert.match(referralRes.replies[0].text, /Kode Referral Anda:/);
-  assert.match(referralRes.replies[0].text, /Statistik Anda/);
+  assert.match(referralRes.replies[0].text, /Teman Terundang:/);
+  assert.match(referralRes.replies[0].text, /Total Komisi:/);
   assert.equal(/dalam tahap pengembangan/i.test(referralRes.replies[0].text), false);
+
+  const referralLinkRes = await runAction((t) =>
+    dispatchTelegramCallback(t, { data: 'PROF_REFERRAL_LINK', userId: tgUserId, username })
+  );
+  assert.match(referralLinkRes.replies[0].text, /Kode Referral Anda/);
 
   const settingsRes = await runAction((t) =>
     dispatchTelegramCallback(t, { data: 'PROF_SETTINGS', userId: tgUserId, username, displayName })
@@ -8493,7 +8498,7 @@ test('64. Referral program: deep-link claim, anti-self-referral, margin guard, S
   assert.equal(ok3Res.awarded, false);
   assert.equal(ok3Res.reason, 'INVITEE_CAP_REACHED');
 
-  // Verify Telegram referral dashboard, commission history, balance history, and admin overview
+  // Verify Telegram referral hub, sub-menus (Link, Daftar Teman, Skema & Aturan, Riwayat Komisi), balance history, and admin overview
   const refUiReplies: Array<{ text: string; buttons?: any[][] }> = [];
   await dispatchTelegramCallback(
     {
@@ -8504,32 +8509,72 @@ test('64. Referral program: deep-link claim, anti-self-referral, margin guard, S
     },
     { data: 'PROF_REFERRAL', userId: referrerTgId, username: 'referrer_boss' }
   );
-  assert.match(refUiReplies[0].text, new RegExp(refCode));
+  assert.match(refUiReplies[0].text, /Program Referral/);
   assert.match(refUiReplies[0].text, /Teman Terundang: \*2\* orang \(1 aktif transaksi\)/);
-  assert.match(refUiReplies[0].text, /Total Komisi Diterima: \*Rp3\.500\*/);
+  assert.match(refUiReplies[0].text, /Total Komisi: \*Rp3\.500\* \(2x\)/);
+  const hubFlatButtons = (refUiReplies[0].buttons || []).flat().map((b: any) => b.callbackData);
+  assert.ok(hubFlatButtons.includes('PROF_REFERRAL_LINK'));
+  assert.ok(hubFlatButtons.includes('PROF_REFERRAL_FRIENDS_1'));
+  assert.ok(hubFlatButtons.includes('PROF_REFERRAL_HIST_1'));
+  assert.ok(hubFlatButtons.includes('PROF_REFERRAL_RULES'));
 
-  // Verify share link is formatted as copy-pasteable <code> in Telegram HTML (not clickable plain link)
+  // Verify Link & Kode Referral sub-menu formats code, invite link, and copyable message as <code>
   const { setTelegramBotUsernameForLogs } = await import('./notification.service');
   const { toTelegramHtml } = await import('../bots/bot-messages');
   setTelegramBotUsernameForLogs('PulsaSyncTestBot');
-  const refUiWithLink: Array<{ text: string }> = [];
+  const refLinkReplies: Array<{ text: string; buttons?: any[][] }> = [];
   await dispatchTelegramCallback(
     {
-      async reply(text) {
-        refUiWithLink.push({ text });
+      async reply(text, buttons) {
+        refLinkReplies.push({ text, buttons });
       },
       async answerCbQuery() {},
     },
-    { data: 'PROF_REFERRAL', userId: referrerTgId, username: 'referrer_boss' }
+    { data: 'PROF_REFERRAL_LINK', userId: referrerTgId, username: 'referrer_boss' }
   );
   setTelegramBotUsernameForLogs(null);
+  assert.match(refLinkReplies[0].text, /Link & Kode Referral/);
   assert.ok(
-    refUiWithLink[0].text.includes(`\`https://t.me/PulsaSyncTestBot?start=REF_${refCode}\``)
+    refLinkReplies[0].text.includes(`\`${refCode}\``) &&
+      refLinkReplies[0].text.includes(`\`https://t.me/PulsaSyncTestBot?start=REF_${refCode}\``)
   );
-  const renderedHtml = toTelegramHtml(refUiWithLink[0].text);
+  const renderedHtml = toTelegramHtml(refLinkReplies[0].text);
   assert.ok(
     renderedHtml.includes(`<code>https://t.me/PulsaSyncTestBot?start=REF_${refCode}</code>`)
   );
+
+  // Verify Daftar Teman Terundang sub-menu
+  const refFriendsReplies: Array<{ text: string }> = [];
+  await dispatchTelegramCallback(
+    {
+      async reply(text) {
+        refFriendsReplies.push({ text });
+      },
+      async answerCbQuery() {},
+    },
+    { data: 'PROF_REFERRAL_FRIENDS_1', userId: referrerTgId, username: 'referrer_boss' }
+  );
+  assert.match(refFriendsReplies[0].text, /Daftar Teman Terundang/);
+  assert.match(refFriendsReplies[0].text, /2 teman · 1 aktif/);
+  assert.match(refFriendsReplies[0].text, /Aktif Transaksi/);
+  assert.match(refFriendsReplies[0].text, /Belum Transaksi/);
+  assert.match(refFriendsReplies[0].text, /Rp3\.500/);
+
+  // Verify Skema & Aturan sub-menu
+  const refRulesReplies: Array<{ text: string }> = [];
+  await dispatchTelegramCallback(
+    {
+      async reply(text) {
+        refRulesReplies.push({ text });
+      },
+      async answerCbQuery() {},
+    },
+    { data: 'PROF_REFERRAL_RULES', userId: referrerTgId, username: 'referrer_boss' }
+  );
+  assert.match(refRulesReplies[0].text, /Skema & Aturan Referral/);
+  assert.match(refRulesReplies[0].text, /20% dari margin/);
+  assert.match(refRulesReplies[0].text, /Rp500/);
+  assert.match(refRulesReplies[0].text, /Rp2\.500/);
 
   const refHistReplies: Array<{ text: string }> = [];
   await dispatchTelegramCallback(

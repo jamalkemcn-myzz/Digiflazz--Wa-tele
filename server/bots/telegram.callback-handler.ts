@@ -51,6 +51,9 @@ import {
   sendTelegramBalanceHistoryPage,
   sendTelegramLoyaltyPage,
   sendTelegramReferralNotice,
+  sendTelegramReferralLinkPage,
+  sendTelegramReferralFriendsPage,
+  sendTelegramReferralRulesPage,
   promptTelegramReferralClaim,
   sendTelegramReferralHistoryPage,
   sendTelegramAccountSettings,
@@ -284,6 +287,38 @@ export async function dispatchTelegramCallback(
   if (data === 'PROF_REFERRAL') {
     if (transport.answerCbQuery) await transport.answerCbQuery();
     await sendTelegramReferralNotice(transport, {
+      userId: input.userId || 'guest',
+      username: input.username,
+      dryRun,
+    });
+    return;
+  }
+
+  if (data === 'PROF_REFERRAL_LINK') {
+    if (transport.answerCbQuery) await transport.answerCbQuery();
+    await sendTelegramReferralLinkPage(transport, {
+      userId: input.userId || 'guest',
+      username: input.username,
+      dryRun,
+    });
+    return;
+  }
+
+  if (data.startsWith('PROF_REFERRAL_FRIENDS_')) {
+    const page = Number(data.replace('PROF_REFERRAL_FRIENDS_', '').trim()) || 1;
+    if (transport.answerCbQuery) await transport.answerCbQuery();
+    await sendTelegramReferralFriendsPage(transport, {
+      userId: input.userId || 'guest',
+      username: input.username,
+      page,
+      dryRun,
+    });
+    return;
+  }
+
+  if (data === 'PROF_REFERRAL_RULES') {
+    if (transport.answerCbQuery) await transport.answerCbQuery();
+    await sendTelegramReferralRulesPage(transport, {
       userId: input.userId || 'guest',
       username: input.username,
       dryRun,

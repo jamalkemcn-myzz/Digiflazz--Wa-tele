@@ -73,6 +73,7 @@ import {
   formatReferralRuleSummary,
   getCustomerReferralCommissionsPaginated,
   getCustomerReferralSummary,
+  getCustomerReferredFriendsPaginated,
   getReferralConfig,
 } from '../services/referral.service';
 import { sendTelegramQrisInvoice, deleteTelegramMessageSafely } from './telegram.notification.service';
@@ -710,24 +711,26 @@ export async function sendTelegramReferralNotice(
   const summary = getCustomerReferralSummary(resolved.customer.id);
   const cfg = summary.config;
 
-  const inviterSection = summary.referredBy
-    ? `• Pengundang Anda: *${summary.referredBy.displayId}*` +
+  const inviterLine = summary.referredBy
+    ? `• Pengundang: *${summary.referredBy.displayId}*` +
       (summary.referredBy.referralCode ? ` (\`${summary.referredBy.referralCode}\`)` : '')
     : summary.canClaimCode
-      ? `• Pengundang: Belum terhubung` +
-        (summary.claimDeadlineAt
-          ? ` (dapat klaim s/d ${formatBotTimestamp(summary.claimDeadlineAt, config.timezone)} & sebelum transaksi pertama)`
-          : ' (sebelum transaksi pertama)')
+      ? `• Pengundang: Belum terhubung`
       : `• Status Klaim: ${summary.claimBlockedReason || 'Tidak tersedia'}`;
 
-  const buttons: TelegramInlineButton[][] = [];
+  const buttons: TelegramInlineButton[][] = [
+    [
+      { text: '🔗 Link Referral', callbackData: 'PROF_REFERRAL_LINK' },
+      { text: '👥 Daftar Teman', callbackData: 'PROF_REFERRAL_FRIENDS_1' },
+    ],
+    [
+      { text: '🗒️ Riwayat Komisi', callbackData: 'PROF_REFERRAL_HIST_1' },
+      { text: '📘 Skema & Aturan', callbackData: 'PROF_REFERRAL_RULES' },
+    ],
+  ];
   if (summary.canClaimCode && !params.dryRun) {
     buttons.push([{ text: '🎁 Masukkan Kode Pengundang', callbackData: 'PROF_REFERRAL_CLAIM' }]);
   }
-  buttons.push([
-    { text: '🗒️ Riwayat Komisi', callbackData: 'PROF_REFERRAL_HIST_1' },
-    { text: '📘 Panduan Referral', callbackData: 'GUIDE_program-referral' },
-  ]);
   buttons.push([
     { text: '👤 Kembali ke Profil', callbackData: 'MY_PROFILE' },
     { text: '🏛️ Menu Utama', callbackData: 'MAIN_MENU' },
@@ -735,18 +738,232 @@ export async function sendTelegramReferralNotice(
 
   await transport.reply(
     `🤝 *Program Referral*\n\n` +
-      `*Kode & Tautan Undangan Anda*\n` +
-      `• Kode Referral Anda: \`${summary.referralCode}\`\n` +
-      (summary.shareLink ? `• Tautan Undangan: \`${summary.shareLink}\`\n` : '') +
-      `🔹 Tap kode atau tautan di atas untuk menyalin. Bagikan ke teman baru agar komisi masuk otomatis ke *Saldo Akun* tiap teman menyelesaikan transaksi sukses.\n\n` +
-      `*Ketentuan Aktif*\n` +
-      `• Status: ${cfg.enabled ? 'Aktif' : 'Nonaktif Sementara'}\n` +
-      `• Skema: ${formatReferralRuleSummary(cfg)}\n\n` +
-      `*Statistik Anda*\n` +
+      `• Status Program: *${cfg.enabled ? 'Aktif' : 'Nonaktif Sementara'}*\n` +
+      `• Skema Komisi: *${formatReferralRuleSummary(cfg)}*\n` +
       `• Teman Terundang: *${summary.stats.totalInvited}* orang (${summary.stats.activeInvited} aktif transaksi)\n` +
-      `• Total Transaksi Berkomisi: *${summary.stats.totalCommissionCount}x*\n` +
-      `• Total Komisi Diterima: *${formatRupiah(summary.stats.totalCommissionEarned)}*\n\n` +
-      `*Status Pengundang*\n` +
+      `• Total Komisi: *${formatRupiah(summary.stats.totalCommissionEarned)}* (${summary.stats.totalCommissionCount}x)\n` +
+      `${inviterLine}\n\n` +
+      `🔹 Pilih menu di bawah untuk menyalin link undangan, memantau teman terundang, atau melihat riwayat komisi.`,
+    buttons
+  );
+}
+
+export async function sendTelegramReferralLinkPage(
+  transport: TelegramReplyTransport,
+  params: { userId: string; username?: string | null; dryRun?: boolean }
+): Promise<void> {
+  clearBotSession('TELEGRAM', params.userId, params.dryRun);
+  const resolved = params.dryRun
+    ? findCustomerByPlatform({ platform: 'TELEGRAM', platformUserId: params.userId })
+    : resolveOrCreateCustomer({
+        platform: 'TELEGRAM',
+        platformUserId: params.userId,
+        platformUsername: params.username ?? null,
+      });
+
+  if (!resolved) {
+    await transport.reply(
+      `🔗 *Link & Kode Referral*\n\n_[Mode Demo: akun uji belum memiliki kode referral tersimpan]_`,
+      [
+        [
+          { text: '◀️ Kembali ke Referral', callbackData: 'PROF_REFERRAL' },
+          { text: '🏛️ Menu Utama', callbackData: 'MAIN_MENU' },
+        ],
+      ]
+    );
+    return;
+  }
+
+  const summary = getCustomerReferralSummary(resolved.customer.id);
+  const shareTemplate = summary.shareLink
+    ? `Yuk belanja pulsa & produk digital praktis di ${config.shopName}! Daftar lewat tautan referral saya: ${summary.shareLink}`
+    : `Yuk belanja pulsa & produk digital praktis di ${config.shopName}! Gunakan kode referral saya: ${summary.referralCode}`;
+
+  const buttons: TelegramInlineButton[][] = [
+    [
+      { text: '👥 Daftar Teman', callbackData: 'PROF_REFERRAL_FRIENDS_1' },
+      { text: '📘 Skema & Aturan', callbackData: 'PROF_REFERRAL_RULES' },
+    ],
+    [
+      { text: '◀️ Kembali ke Referral', callbackData: 'PROF_REFERRAL' },
+      { text: '🏛️ Menu Utama', callbackData: 'MAIN_MENU' },
+    ],
+  ];
+
+  await transport.reply(
+    `🔗 *Link & Kode Referral*\n\n` +
+      `*Kode Referral Anda*\n` +
+      `\`${summary.referralCode}\`\n\n` +
+      (summary.shareLink
+        ? `*Tautan Undangan Telegram*\n` +
+          `\`${summary.shareLink}\`\n\n`
+        : '') +
+      `*Pesan Ajakan Siap Salin*\n` +
+      `\`${shareTemplate}\`\n\n` +
+      `🔹 Tap kode, tautan, atau teks ajakan di atas untuk menyalin. Komisi masuk otomatis ke *Saldo Akun* tiap teman menyelesaikan transaksi sukses.`,
+    buttons
+  );
+}
+
+export async function sendTelegramReferralFriendsPage(
+  transport: TelegramReplyTransport,
+  params: { userId: string; username?: string | null; page?: number; dryRun?: boolean }
+): Promise<void> {
+  clearBotSession('TELEGRAM', params.userId, params.dryRun);
+  const resolved = params.dryRun
+    ? findCustomerByPlatform({ platform: 'TELEGRAM', platformUserId: params.userId })
+    : resolveOrCreateCustomer({
+        platform: 'TELEGRAM',
+        platformUserId: params.userId,
+        platformUsername: params.username ?? null,
+      });
+
+  if (!resolved) {
+    await transport.reply(
+      `👥 *Daftar Teman Terundang*\n\nBelum ada teman yang terdaftar melalui undangan Anda.`,
+      [
+        [
+          { text: '🔗 Link Referral', callbackData: 'PROF_REFERRAL_LINK' },
+          { text: '◀️ Kembali ke Referral', callbackData: 'PROF_REFERRAL' },
+        ],
+        [{ text: '🏛️ Menu Utama', callbackData: 'MAIN_MENU' }],
+      ]
+    );
+    return;
+  }
+
+  const friends = getCustomerReferredFriendsPaginated(resolved.customer.id, params.page ?? 1, 5);
+  if (friends.items.length === 0) {
+    await transport.reply(
+      `👥 *Daftar Teman Terundang*\n\nBelum ada teman yang mendaftar menggunakan kode atau tautan referral Anda.\n\n🔹 Buka menu *Link Referral* untuk menyalin dan membagikan tautan undangan.`,
+      [
+        [
+          { text: '🔗 Link Referral', callbackData: 'PROF_REFERRAL_LINK' },
+          { text: '◀️ Kembali ke Referral', callbackData: 'PROF_REFERRAL' },
+        ],
+        [{ text: '🏛️ Menu Utama', callbackData: 'MAIN_MENU' }],
+      ]
+    );
+    return;
+  }
+
+  const summary = getCustomerReferralSummary(resolved.customer.id);
+  const startNum = (friends.pagination.page - 1) * friends.pagination.limit;
+  const blocks = friends.items.map((item, idx) => {
+    const statusLabel = item.success_tx_count > 0 ? '🔹 Aktif Transaksi' : '▫️ Belum Transaksi';
+    const joinedStr = formatBotTimestamp(item.joined_at, config.timezone);
+    return (
+      `*${startNum + idx + 1}.* *${item.display_id}* — ${statusLabel}\n` +
+      `   • Gabung: ${joinedStr}\n` +
+      `   • Transaksi Sukses: ${item.success_tx_count}x\n` +
+      `   • Komisi untuk Anda: *${formatRupiah(item.total_commission_earned)}*`
+    );
+  });
+
+  const buttons: TelegramInlineButton[][] = [];
+  if (friends.pagination.totalPages > 1) {
+    const navRow: TelegramInlineButton[] = [];
+    if (friends.pagination.page > 1) {
+      navRow.push({
+        text: '◀️ Prev',
+        callbackData: `PROF_REFERRAL_FRIENDS_${friends.pagination.page - 1}`,
+      });
+    }
+    navRow.push({
+      text: `👥 ${friends.pagination.page}/${friends.pagination.totalPages}`,
+      callbackData: `PROF_REFERRAL_FRIENDS_${friends.pagination.page}`,
+    });
+    if (friends.pagination.page < friends.pagination.totalPages) {
+      navRow.push({
+        text: 'Next ▶️',
+        callbackData: `PROF_REFERRAL_FRIENDS_${friends.pagination.page + 1}`,
+      });
+    }
+    buttons.push(navRow);
+  }
+  buttons.push([
+    { text: '🔗 Link Referral', callbackData: 'PROF_REFERRAL_LINK' },
+    { text: '🗒️ Riwayat Komisi', callbackData: 'PROF_REFERRAL_HIST_1' },
+  ]);
+  buttons.push([
+    { text: '◀️ Kembali ke Referral', callbackData: 'PROF_REFERRAL' },
+    { text: '🏛️ Menu Utama', callbackData: 'MAIN_MENU' },
+  ]);
+
+  await transport.reply(
+    `👥 *Daftar Teman Terundang*\n\n` +
+      `• Halaman *${friends.pagination.page}/${friends.pagination.totalPages}* (${summary.stats.totalInvited} teman · ${summary.stats.activeInvited} aktif)\n\n` +
+      `${blocks.join('\n\n')}`,
+    buttons
+  );
+}
+
+export async function sendTelegramReferralRulesPage(
+  transport: TelegramReplyTransport,
+  params: { userId: string; username?: string | null; dryRun?: boolean }
+): Promise<void> {
+  clearBotSession('TELEGRAM', params.userId, params.dryRun);
+  const resolved = params.dryRun
+    ? findCustomerByPlatform({ platform: 'TELEGRAM', platformUserId: params.userId })
+    : resolveOrCreateCustomer({
+        platform: 'TELEGRAM',
+        platformUserId: params.userId,
+        platformUsername: params.username ?? null,
+      });
+
+  const cfg = resolved ? getCustomerReferralSummary(resolved.customer.id).config : getReferralConfig();
+  const summary = resolved ? getCustomerReferralSummary(resolved.customer.id) : null;
+
+  const maxPerTxLine =
+    cfg.maxCommissionPerTx > 0
+      ? `Maksimal *${formatRupiah(cfg.maxCommissionPerTx)}* per transaksi`
+      : 'Tanpa batas nominal per transaksi';
+  const maxTxPerFriendLine =
+    cfg.maxRewardedTxPerInvitee > 0
+      ? `Maksimal *${cfg.maxRewardedTxPerInvitee} transaksi sukses* per teman`
+      : 'Berlaku untuk seluruh transaksi sukses teman';
+  const claimWindowLine =
+    cfg.claimWindowHours > 0
+      ? `Klaim maksimal *${cfg.claimWindowHours} jam* setelah bergabung & sebelum transaksi pertama`
+      : 'Klaim berlaku kapan saja sebelum transaksi pertama';
+
+  const inviterSection = !summary
+    ? `• Buka menu ini dengan akun aktif untuk memeriksa status klaim Anda.`
+    : summary.referredBy
+      ? `• Pengundang Anda: *${summary.referredBy.displayId}*` +
+        (summary.referredBy.referralCode ? ` (\`${summary.referredBy.referralCode}\`)` : '')
+      : summary.canClaimCode
+        ? `• Anda masih dapat menautkan kode pengundang` +
+          (summary.claimDeadlineAt
+            ? ` s/d *${formatBotTimestamp(summary.claimDeadlineAt, config.timezone)}*`
+            : '') +
+          `.`
+        : `• Status Klaim: ${summary.claimBlockedReason || 'Tidak tersedia'}`;
+
+  const buttons: TelegramInlineButton[][] = [];
+  if (summary?.canClaimCode && !params.dryRun) {
+    buttons.push([{ text: '🎁 Masukkan Kode Pengundang', callbackData: 'PROF_REFERRAL_CLAIM' }]);
+  }
+  buttons.push([
+    { text: '📘 Panduan Lengkap', callbackData: 'GUIDE_program-referral' },
+    { text: '🔗 Link Referral', callbackData: 'PROF_REFERRAL_LINK' },
+  ]);
+  buttons.push([
+    { text: '◀️ Kembali ke Referral', callbackData: 'PROF_REFERRAL' },
+    { text: '🏛️ Menu Utama', callbackData: 'MAIN_MENU' },
+  ]);
+
+  await transport.reply(
+    `📘 *Skema & Aturan Referral*\n\n` +
+      `*Ketentuan Aktif*\n` +
+      `• Status Program: *${cfg.enabled ? 'Aktif' : 'Nonaktif Sementara'}*\n` +
+      `• Skema Komisi: *${formatReferralRuleSummary(cfg)}*\n` +
+      `• Minimal Margin Produk: *${formatRupiah(cfg.minMargin)}*\n` +
+      `• Batas Komisi: ${maxPerTxLine}\n` +
+      `• Kuota per Teman: ${maxTxPerFriendLine}\n` +
+      `• Batas Waktu Klaim: ${claimWindowLine}\n` +
+      `• Pencairan: Otomatis masuk ke *Saldo Akun* saat transaksi teman berstatus sukses\n\n` +
+      `*Status Akun Anda*\n` +
       `${inviterSection}`,
     buttons
   );
