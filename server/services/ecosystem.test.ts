@@ -7919,7 +7919,9 @@ test('Telegram Profile Dashboard Submenus, History Status Filters, Guide, and Fo
   const referralLinkRes = await runAction((t) =>
     dispatchTelegramCallback(t, { data: 'PROF_REFERRAL_LINK', userId: tgUserId, username })
   );
-  assert.match(referralLinkRes.replies[0].text, /Kode Referral Anda/);
+  assert.match(referralLinkRes.replies[0].text, /Link Referral/);
+  assert.match(referralLinkRes.replies[0].text, /Tekan lama .* untuk menyalin:/);
+  assert.equal(/Skema Komisi:/i.test(referralRes.replies[0].text), false);
 
   const settingsRes = await runAction((t) =>
     dispatchTelegramCallback(t, { data: 'PROF_SETTINGS', userId: tgUserId, username, displayName })
@@ -8518,7 +8520,7 @@ test('64. Referral program: deep-link claim, anti-self-referral, margin guard, S
   assert.ok(hubFlatButtons.includes('PROF_REFERRAL_HIST_1'));
   assert.ok(hubFlatButtons.includes('PROF_REFERRAL_RULES'));
 
-  // Verify Link & Kode Referral sub-menu formats code, invite link, and copyable message as <code>
+  // Verify Link Referral sub-menu matches ultra-clean copy-paste style with back button
   const { setTelegramBotUsernameForLogs } = await import('./notification.service');
   const { toTelegramHtml } = await import('../bots/bot-messages');
   setTelegramBotUsernameForLogs('PulsaSyncTestBot');
@@ -8533,11 +8535,14 @@ test('64. Referral program: deep-link claim, anti-self-referral, margin guard, S
     { data: 'PROF_REFERRAL_LINK', userId: referrerTgId, username: 'referrer_boss' }
   );
   setTelegramBotUsernameForLogs(null);
-  assert.match(refLinkReplies[0].text, /Link & Kode Referral/);
+  assert.match(refLinkReplies[0].text, /🔗 \*Link Referral\*/);
+  assert.match(refLinkReplies[0].text, /Tekan lama link di bawah untuk menyalin:/);
   assert.ok(
-    refLinkReplies[0].text.includes(`\`${refCode}\``) &&
-      refLinkReplies[0].text.includes(`\`https://t.me/PulsaSyncTestBot?start=REF_${refCode}\``)
+    refLinkReplies[0].text.includes(`\`https://t.me/PulsaSyncTestBot?start=REF_${refCode}\``)
   );
+  const linkButtons = (refLinkReplies[0].buttons || []).flat();
+  assert.equal(linkButtons.length, 1);
+  assert.equal(linkButtons[0].callbackData, 'PROF_REFERRAL');
   const renderedHtml = toTelegramHtml(refLinkReplies[0].text);
   assert.ok(
     renderedHtml.includes(`<code>https://t.me/PulsaSyncTestBot?start=REF_${refCode}</code>`)
@@ -8560,7 +8565,7 @@ test('64. Referral program: deep-link claim, anti-self-referral, margin guard, S
   assert.match(refFriendsReplies[0].text, /Belum Transaksi/);
   assert.match(refFriendsReplies[0].text, /Rp3\.500/);
 
-  // Verify Skema & Aturan sub-menu
+  // Verify Aturan Program sub-menu hides internal commission margin formula
   const refRulesReplies: Array<{ text: string }> = [];
   await dispatchTelegramCallback(
     {
@@ -8571,10 +8576,9 @@ test('64. Referral program: deep-link claim, anti-self-referral, margin guard, S
     },
     { data: 'PROF_REFERRAL_RULES', userId: referrerTgId, username: 'referrer_boss' }
   );
-  assert.match(refRulesReplies[0].text, /Skema & Aturan Referral/);
-  assert.match(refRulesReplies[0].text, /20% dari margin/);
-  assert.match(refRulesReplies[0].text, /Rp500/);
-  assert.match(refRulesReplies[0].text, /Rp2\.500/);
+  assert.match(refRulesReplies[0].text, /Aturan Program Referral/);
+  assert.equal(/Skema Komisi:|dari margin|Minimal Margin/i.test(refRulesReplies[0].text), false);
+  assert.equal(/Skema Komisi:/i.test(refUiReplies[0].text), false);
 
   const refHistReplies: Array<{ text: string }> = [];
   await dispatchTelegramCallback(

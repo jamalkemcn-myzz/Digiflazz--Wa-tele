@@ -70,7 +70,6 @@ import { getGuideBySlugOrId, listGuides } from '../services/guide.service';
 import {
   claimReferralCode,
   extractReferralStartPayload,
-  formatReferralRuleSummary,
   getCustomerReferralCommissionsPaginated,
   getCustomerReferralSummary,
   getCustomerReferredFriendsPaginated,
@@ -669,9 +668,8 @@ export async function sendTelegramReferralNotice(
     const cfg = getReferralConfig();
     await transport.reply(
       `🤝 *Program Referral*\n\n` +
-        `• Status: ${cfg.enabled ? 'Aktif' : 'Nonaktif Sementara'}\n` +
-        `• Skema: ${formatReferralRuleSummary(cfg)}\n\n` +
-        `Buka menu ini melalui akun Anda untuk melihat kode undangan pribadi.`,
+        `• Status: ${cfg.enabled ? 'Aktif' : 'Nonaktif Sementara'}\n\n` +
+        `Buka menu ini melalui akun Anda untuk melihat program referral pribadi.`,
       [
         [
           { text: '👤 Kembali ke Profil', callbackData: 'MY_PROFILE' },
@@ -695,8 +693,7 @@ export async function sendTelegramReferralNotice(
     const cfg = getReferralConfig();
     await transport.reply(
       `🤝 *Program Referral*\n\n` +
-        `• Status Program: ${cfg.enabled ? 'Aktif' : 'Nonaktif Sementara'}\n` +
-        `• Skema Komisi: ${formatReferralRuleSummary(cfg)}\n\n` +
+        `• Status Program: ${cfg.enabled ? 'Aktif' : 'Nonaktif Sementara'}\n\n` +
         `_[Mode Demo: akun uji belum memiliki data referral tersimpan]_`,
       [
         [
@@ -725,7 +722,7 @@ export async function sendTelegramReferralNotice(
     ],
     [
       { text: '🗒️ Riwayat Komisi', callbackData: 'PROF_REFERRAL_HIST_1' },
-      { text: '📘 Skema & Aturan', callbackData: 'PROF_REFERRAL_RULES' },
+      { text: '📘 Aturan Program', callbackData: 'PROF_REFERRAL_RULES' },
     ],
   ];
   if (summary.canClaimCode && !params.dryRun) {
@@ -739,7 +736,6 @@ export async function sendTelegramReferralNotice(
   await transport.reply(
     `🤝 *Program Referral*\n\n` +
       `• Status Program: *${cfg.enabled ? 'Aktif' : 'Nonaktif Sementara'}*\n` +
-      `• Skema Komisi: *${formatReferralRuleSummary(cfg)}*\n` +
       `• Teman Terundang: *${summary.stats.totalInvited}* orang (${summary.stats.activeInvited} aktif transaksi)\n` +
       `• Total Komisi: *${formatRupiah(summary.stats.totalCommissionEarned)}* (${summary.stats.totalCommissionCount}x)\n` +
       `${inviterLine}\n\n` +
@@ -763,45 +759,23 @@ export async function sendTelegramReferralLinkPage(
 
   if (!resolved) {
     await transport.reply(
-      `🔗 *Link & Kode Referral*\n\n_[Mode Demo: akun uji belum memiliki kode referral tersimpan]_`,
-      [
-        [
-          { text: '◀️ Kembali ke Referral', callbackData: 'PROF_REFERRAL' },
-          { text: '🏛️ Menu Utama', callbackData: 'MAIN_MENU' },
-        ],
-      ]
+      `🔗 *Link Referral*\n\n_[Mode Demo: akun uji belum memiliki link referral tersimpan]_`,
+      [[{ text: '⬅️ Referral Saya', callbackData: 'PROF_REFERRAL' }]]
     );
     return;
   }
 
   const summary = getCustomerReferralSummary(resolved.customer.id);
-  const shareTemplate = summary.shareLink
-    ? `Yuk belanja pulsa & produk digital praktis di ${config.shopName}! Daftar lewat tautan referral saya: ${summary.shareLink}`
-    : `Yuk belanja pulsa & produk digital praktis di ${config.shopName}! Gunakan kode referral saya: ${summary.referralCode}`;
-
-  const buttons: TelegramInlineButton[][] = [
-    [
-      { text: '👥 Daftar Teman', callbackData: 'PROF_REFERRAL_FRIENDS_1' },
-      { text: '📘 Skema & Aturan', callbackData: 'PROF_REFERRAL_RULES' },
-    ],
-    [
-      { text: '◀️ Kembali ke Referral', callbackData: 'PROF_REFERRAL' },
-      { text: '🏛️ Menu Utama', callbackData: 'MAIN_MENU' },
-    ],
-  ];
+  const copyTarget = summary.shareLink || summary.referralCode;
+  const copyHint = summary.shareLink
+    ? 'Tekan lama link di bawah untuk menyalin:'
+    : 'Tekan lama kode di bawah untuk menyalin:';
 
   await transport.reply(
-    `🔗 *Link & Kode Referral*\n\n` +
-      `*Kode Referral Anda*\n` +
-      `\`${summary.referralCode}\`\n\n` +
-      (summary.shareLink
-        ? `*Tautan Undangan Telegram*\n` +
-          `\`${summary.shareLink}\`\n\n`
-        : '') +
-      `*Pesan Ajakan Siap Salin*\n` +
-      `\`${shareTemplate}\`\n\n` +
-      `🔹 Tap kode, tautan, atau teks ajakan di atas untuk menyalin. Komisi masuk otomatis ke *Saldo Akun* tiap teman menyelesaikan transaksi sukses.`,
-    buttons
+    `🔗 *Link Referral*\n\n` +
+      `${copyHint}\n\n` +
+      `\`${copyTarget}\``,
+    [[{ text: '⬅️ Referral Saya', callbackData: 'PROF_REFERRAL' }]]
   );
 }
 
@@ -914,18 +888,10 @@ export async function sendTelegramReferralRulesPage(
   const cfg = resolved ? getCustomerReferralSummary(resolved.customer.id).config : getReferralConfig();
   const summary = resolved ? getCustomerReferralSummary(resolved.customer.id) : null;
 
-  const maxPerTxLine =
-    cfg.maxCommissionPerTx > 0
-      ? `Maksimal *${formatRupiah(cfg.maxCommissionPerTx)}* per transaksi`
-      : 'Tanpa batas nominal per transaksi';
-  const maxTxPerFriendLine =
-    cfg.maxRewardedTxPerInvitee > 0
-      ? `Maksimal *${cfg.maxRewardedTxPerInvitee} transaksi sukses* per teman`
-      : 'Berlaku untuk seluruh transaksi sukses teman';
   const claimWindowLine =
     cfg.claimWindowHours > 0
-      ? `Klaim maksimal *${cfg.claimWindowHours} jam* setelah bergabung & sebelum transaksi pertama`
-      : 'Klaim berlaku kapan saja sebelum transaksi pertama';
+      ? `Klaim kode pengundang maksimal *${cfg.claimWindowHours} jam* setelah bergabung & sebelum transaksi pertama`
+      : 'Klaim kode pengundang berlaku sebelum transaksi pertama';
 
   const inviterSection = !summary
     ? `• Buka menu ini dengan akun aktif untuk memeriksa status klaim Anda.`
@@ -949,20 +915,18 @@ export async function sendTelegramReferralRulesPage(
     { text: '🔗 Link Referral', callbackData: 'PROF_REFERRAL_LINK' },
   ]);
   buttons.push([
-    { text: '◀️ Kembali ke Referral', callbackData: 'PROF_REFERRAL' },
+    { text: '⬅️ Referral Saya', callbackData: 'PROF_REFERRAL' },
     { text: '🏛️ Menu Utama', callbackData: 'MAIN_MENU' },
   ]);
 
   await transport.reply(
-    `📘 *Skema & Aturan Referral*\n\n` +
-      `*Ketentuan Aktif*\n` +
+    `📘 *Aturan Program Referral*\n\n` +
+      `*Ketentuan Umum*\n` +
       `• Status Program: *${cfg.enabled ? 'Aktif' : 'Nonaktif Sementara'}*\n` +
-      `• Skema Komisi: *${formatReferralRuleSummary(cfg)}*\n` +
-      `• Minimal Margin Produk: *${formatRupiah(cfg.minMargin)}*\n` +
-      `• Batas Komisi: ${maxPerTxLine}\n` +
-      `• Kuota per Teman: ${maxTxPerFriendLine}\n` +
+      `• Cara Kerja: Bagikan link referral Anda ke pengguna baru sebelum transaksi pertamanya\n` +
       `• Batas Waktu Klaim: ${claimWindowLine}\n` +
-      `• Pencairan: Otomatis masuk ke *Saldo Akun* saat transaksi teman berstatus sukses\n\n` +
+      `• Pencairan Komisi: Otomatis masuk ke *Saldo Akun* saat transaksi teman berstatus sukses & memenuhi syarat\n` +
+      `• Keamanan: Tidak diperbolehkan mengundang akun milik sendiri\n\n` +
       `*Status Akun Anda*\n` +
       `${inviterSection}`,
     buttons

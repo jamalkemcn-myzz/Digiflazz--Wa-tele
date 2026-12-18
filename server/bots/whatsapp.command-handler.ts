@@ -35,7 +35,6 @@ import {
 import { previewVoucherRedeem } from '../services/coupon.service';
 import {
   claimReferralCode,
-  formatReferralRuleSummary,
   getCustomerReferralCommissionsPaginated,
   getCustomerReferralSummary,
   getCustomerReferredFriendsPaginated,
@@ -1650,8 +1649,7 @@ export async function handleWhatsappCommand(
       await sock.sendMessage(jid, {
         text:
           `🤝 *Program Referral*\n` +
-          `• Status: ${cfg.enabled ? 'Aktif' : 'Nonaktif'}\n` +
-          `• Skema: ${formatReferralRuleSummary(cfg)}\n\n` +
+          `• Status: ${cfg.enabled ? 'Aktif' : 'Nonaktif'}\n\n` +
           `_[Mode Demo: akun uji belum memiliki data referral tersimpan]_`,
         quickReplies: NAV_BACK_BUTTONS,
       });
@@ -1666,24 +1664,22 @@ export async function handleWhatsappCommand(
       ],
       [
         { text: '🗒️ Riwayat Komisi', replyText: '!reff komisi' },
-        { text: '📘 Skema & Aturan', replyText: '!reff aturan' },
+        { text: '📘 Aturan Program', replyText: '!reff aturan' },
       ],
       NAV_BACK_BUTTONS[0],
     ];
 
     if (subArg === 'link' || subArg === 'tautan') {
-      const shareTemplate = summary.shareLink
-        ? `Yuk belanja pulsa & produk digital praktis di ${config.shopName}! Daftar lewat tautan referral saya: ${summary.shareLink}`
-        : `Yuk belanja pulsa & produk digital praktis di ${config.shopName}! Gunakan kode referral saya: ${summary.referralCode}`;
+      const copyTarget = summary.shareLink || summary.referralCode;
+      const copyHint = summary.shareLink
+        ? 'Tekan lama link di bawah untuk menyalin:'
+        : 'Tekan lama kode di bawah untuk menyalin:';
       await sock.sendMessage(jid, {
         text:
-          `🔗 *Link & Kode Referral*\n\n` +
-          `*Kode Referral Anda*\n` +
-          `\`\`\`${summary.referralCode}\`\`\`\n\n` +
-          (summary.shareLink ? `*Tautan Undangan Telegram*\n\`\`\`${summary.shareLink}\`\`\`\n\n` : '') +
-          `*Pesan Ajakan Siap Salin*\n` +
-          `\`\`\`${shareTemplate}\`\`\``,
-        quickReplies: refButtons,
+          `🔗 *Link Referral*\n\n` +
+          `${copyHint}\n\n` +
+          `\`\`\`${copyTarget}\`\`\``,
+        quickReplies: [[{ text: '⬅️ Referral Saya', replyText: '!reff' }], NAV_BACK_BUTTONS[0]],
       });
       return;
     }
@@ -1738,13 +1734,11 @@ export async function handleWhatsappCommand(
       const cfg = summary.config;
       await sock.sendMessage(jid, {
         text:
-          `📘 *Skema & Aturan Referral*\n\n` +
+          `📘 *Aturan Program Referral*\n\n` +
           `• Status: *${cfg.enabled ? 'Aktif' : 'Nonaktif'}*\n` +
-          `• Skema: *${formatReferralRuleSummary(cfg)}*\n` +
-          `• Min. Margin: Rp${cfg.minMargin.toLocaleString('id-ID')}\n` +
-          `• Maks. Komisi/Tx: ${cfg.maxCommissionPerTx > 0 ? `Rp${cfg.maxCommissionPerTx.toLocaleString('id-ID')}` : 'Tanpa batas'}\n` +
-          `• Kuota/Teman: ${cfg.maxRewardedTxPerInvitee > 0 ? `${cfg.maxRewardedTxPerInvitee}x sukses` : 'Tanpa batas'}\n` +
-          `• Batas Klaim: ${cfg.claimWindowHours > 0 ? `${cfg.claimWindowHours} jam setelah gabung` : 'Sebelum transaksi pertama'}`,
+          `• Cara Kerja: Bagikan link referral ke pengguna baru sebelum transaksi pertamanya\n` +
+          `• Batas Klaim: ${cfg.claimWindowHours > 0 ? `${cfg.claimWindowHours} jam setelah gabung` : 'Sebelum transaksi pertama'}\n` +
+          `• Pencairan: Otomatis masuk ke *Saldo Akun* saat transaksi teman sukses & memenuhi syarat`,
         quickReplies: refButtons,
       });
       return;
@@ -1754,7 +1748,6 @@ export async function handleWhatsappCommand(
       text:
         `🤝 *Program Referral*\n\n` +
         `• Status Program: *${summary.config.enabled ? 'Aktif' : 'Nonaktif'}*\n` +
-        `• Skema: *${formatReferralRuleSummary(summary.config)}*\n` +
         `• Teman Terundang: *${summary.stats.totalInvited}* (${summary.stats.activeInvited} aktif)\n` +
         `• Total Komisi: *Rp${summary.stats.totalCommissionEarned.toLocaleString('id-ID')}* (${summary.stats.totalCommissionCount}x)\n` +
         (summary.referredBy
