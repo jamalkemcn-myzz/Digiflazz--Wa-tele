@@ -737,8 +737,8 @@ export async function sendTelegramReferralNotice(
     `🤝 *Program Referral*\n\n` +
       `*Kode & Tautan Undangan Anda*\n` +
       `• Kode Referral Anda: \`${summary.referralCode}\`\n` +
-      (summary.shareLink ? `• Tautan Undangan: ${summary.shareLink}\n` : '') +
-      `🔹 Bagikan kode/tautan ini ke teman baru. Komisi masuk otomatis ke *Saldo Akun* tiap teman menyelesaikan transaksi sukses.\n\n` +
+      (summary.shareLink ? `• Tautan Undangan: \`${summary.shareLink}\`\n` : '') +
+      `🔹 Tap kode atau tautan di atas untuk menyalin. Bagikan ke teman baru agar komisi masuk otomatis ke *Saldo Akun* tiap teman menyelesaikan transaksi sukses.\n\n` +
       `*Ketentuan Aktif*\n` +
       `• Status: ${cfg.enabled ? 'Aktif' : 'Nonaktif Sementara'}\n` +
       `• Skema: ${formatReferralRuleSummary(cfg)}\n\n` +

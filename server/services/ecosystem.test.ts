@@ -8508,6 +8508,29 @@ test('64. Referral program: deep-link claim, anti-self-referral, margin guard, S
   assert.match(refUiReplies[0].text, /Teman Terundang: \*2\* orang \(1 aktif transaksi\)/);
   assert.match(refUiReplies[0].text, /Total Komisi Diterima: \*Rp3\.500\*/);
 
+  // Verify share link is formatted as copy-pasteable <code> in Telegram HTML (not clickable plain link)
+  const { setTelegramBotUsernameForLogs } = await import('./notification.service');
+  const { toTelegramHtml } = await import('../bots/bot-messages');
+  setTelegramBotUsernameForLogs('PulsaSyncTestBot');
+  const refUiWithLink: Array<{ text: string }> = [];
+  await dispatchTelegramCallback(
+    {
+      async reply(text) {
+        refUiWithLink.push({ text });
+      },
+      async answerCbQuery() {},
+    },
+    { data: 'PROF_REFERRAL', userId: referrerTgId, username: 'referrer_boss' }
+  );
+  setTelegramBotUsernameForLogs(null);
+  assert.ok(
+    refUiWithLink[0].text.includes(`\`https://t.me/PulsaSyncTestBot?start=REF_${refCode}\``)
+  );
+  const renderedHtml = toTelegramHtml(refUiWithLink[0].text);
+  assert.ok(
+    renderedHtml.includes(`<code>https://t.me/PulsaSyncTestBot?start=REF_${refCode}</code>`)
+  );
+
   const refHistReplies: Array<{ text: string }> = [];
   await dispatchTelegramCallback(
     {

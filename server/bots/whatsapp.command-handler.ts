@@ -1649,7 +1649,7 @@ export async function handleWhatsappCommand(
       text:
         `🤝 *Program Referral*\n\n` +
         `• Kode Referral Anda: *${summary.referralCode}*\n` +
-        (summary.shareLink ? `• Link Telegram: ${summary.shareLink}\n` : '') +
+        (summary.shareLink ? `• Link Telegram: \`\`\`${summary.shareLink}\`\`\`\n` : '') +
         `• Skema: ${formatReferralRuleSummary(summary.config)}\n\n` +
         `*Statistik Anda*\n` +
         `• Teman Terundang: *${summary.stats.totalInvited}* (${summary.stats.activeInvited} aktif)\n` +
