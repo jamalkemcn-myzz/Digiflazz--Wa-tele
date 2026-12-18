@@ -89,6 +89,10 @@ export type BotConversationState =
       updatedAt: number;
     }
   | {
+      mode: 'AWAITING_REFERRAL_CODE';
+      updatedAt: number;
+    }
+  | {
       mode: 'AWAITING_TICKET_MESSAGE';
       categoryCode: string;
       categoryLabel: string;

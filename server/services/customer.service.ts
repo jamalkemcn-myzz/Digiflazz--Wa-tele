@@ -11,6 +11,9 @@ export interface CustomerRow {
   id: number;
   customer_code: string;
   status: 'ACTIVE' | 'SUSPENDED';
+  referral_code?: string | null;
+  referred_by_customer_id?: number | null;
+  referred_at?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -62,12 +65,33 @@ export function resolveOrCreateCustomer(params: {
     }
 
     const customerCode = `CUS-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+    const referralAlphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    let referralCode = '';
+    for (let attempt = 0; attempt < 10; attempt++) {
+      const bytes = crypto.randomBytes(6);
+      let suffix = '';
+      for (let i = 0; i < 6; i++) {
+        suffix += referralAlphabet[bytes[i] % referralAlphabet.length];
+      }
+      const candidate = `REF${suffix}`;
+      const exists = txDb
+        .prepare('SELECT 1 FROM customers WHERE UPPER(referral_code) = ?')
+        .get(candidate);
+      if (!exists) {
+        referralCode = candidate;
+        break;
+      }
+    }
+    if (!referralCode) {
+      referralCode = `REF${crypto.randomBytes(5).toString('hex').toUpperCase()}`;
+    }
+
     const cusRes = txDb
       .prepare(
-        `INSERT INTO customers (customer_code, status, created_at, updated_at)
-         VALUES (?, 'ACTIVE', ?, ?)`
+        `INSERT INTO customers (customer_code, status, referral_code, created_at, updated_at)
+         VALUES (?, 'ACTIVE', ?, ?, ?)`
       )
-      .run(customerCode, now, now);
+      .run(customerCode, referralCode, now, now);
     const customerId = Number(cusRes.lastInsertRowid);
 
     const idRes = txDb
@@ -393,6 +417,23 @@ export function verifyAndLinkAccount(params: {
         };
       }
 
+      const targetCusRef = txDb
+        .prepare('SELECT referred_by_customer_id FROM customers WHERE id = ?')
+        .get(existingTargetIdentity.customer_id) as { referred_by_customer_id: number | null } | undefined;
+      const sourceCusRef = txDb
+        .prepare('SELECT referred_by_customer_id FROM customers WHERE id = ?')
+        .get(codeRow.customer_id) as { referred_by_customer_id: number | null } | undefined;
+      if (
+        targetCusRef?.referred_by_customer_id === codeRow.customer_id ||
+        sourceCusRef?.referred_by_customer_id === existingTargetIdentity.customer_id
+      ) {
+        return {
+          ok: false,
+          errorMessage:
+            'Akun yang saling terhubung lewat referral tidak dapat ditautkan untuk mencegah referral mandiri.',
+        };
+      }
+
       txDb
         .prepare('UPDATE customer_identities SET customer_id = ?, linked_at = ? WHERE id = ?')
         .run(codeRow.customer_id, now, existingTargetIdentity.id);
@@ -498,7 +539,7 @@ export function getCustomerRefundCreditTotal(customerId: number): number {
     .prepare(
       `SELECT COALESCE(SUM(
          CASE
-           WHEN entry_type IN ('REFUND_CREDIT', 'MANUAL_ADJUSTMENT_CREDIT') THEN amount
+           WHEN entry_type IN ('REFUND_CREDIT', 'MANUAL_ADJUSTMENT_CREDIT', 'REFERRAL_COMMISSION_CREDIT') THEN amount
            WHEN entry_type IN ('MANUAL_ADJUSTMENT_DEBIT', 'ORDER_PAYMENT_DEBIT') THEN -amount
            ELSE 0
          END
@@ -551,7 +592,7 @@ export function listCustomersDetailed(params: { page?: number; limit?: number; s
          (SELECT MAX(t.created_at) FROM transactions t WHERE t.customer_id = c.id) as last_transaction_at,
          (SELECT COALESCE(SUM(
             CASE
-              WHEN rl.entry_type IN ('REFUND_CREDIT', 'MANUAL_ADJUSTMENT_CREDIT') THEN rl.amount
+              WHEN rl.entry_type IN ('REFUND_CREDIT', 'MANUAL_ADJUSTMENT_CREDIT', 'REFERRAL_COMMISSION_CREDIT') THEN rl.amount
               WHEN rl.entry_type IN ('MANUAL_ADJUSTMENT_DEBIT', 'ORDER_PAYMENT_DEBIT') THEN -rl.amount
               ELSE 0
             END

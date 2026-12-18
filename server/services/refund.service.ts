@@ -687,7 +687,7 @@ export function decideBalanceAdjustmentRequest(params: {
       .prepare(
         `SELECT COALESCE(SUM(
            CASE
-             WHEN entry_type IN ('REFUND_CREDIT', 'MANUAL_ADJUSTMENT_CREDIT') THEN amount
+             WHEN entry_type IN ('REFUND_CREDIT', 'MANUAL_ADJUSTMENT_CREDIT', 'REFERRAL_COMMISSION_CREDIT') THEN amount
              WHEN entry_type IN ('MANUAL_ADJUSTMENT_DEBIT', 'ORDER_PAYMENT_DEBIT') THEN -amount
              ELSE 0
            END
@@ -941,7 +941,8 @@ export interface CustomerBalanceLedgerEntry {
     | 'REFUND_CREDIT'
     | 'MANUAL_ADJUSTMENT_CREDIT'
     | 'MANUAL_ADJUSTMENT_DEBIT'
-    | 'ORDER_PAYMENT_DEBIT';
+    | 'ORDER_PAYMENT_DEBIT'
+    | 'REFERRAL_COMMISSION_CREDIT';
   amount: number;
   description: string;
   created_at: string;

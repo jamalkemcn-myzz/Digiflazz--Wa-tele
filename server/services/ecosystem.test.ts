@@ -7912,8 +7912,9 @@ test('Telegram Profile Dashboard Submenus, History Status Filters, Guide, and Fo
     dispatchTelegramCallback(t, { data: 'PROF_REFERRAL', userId: tgUserId, username })
   );
   assert.match(referralRes.replies[0].text, /Program Referral/);
-  assert.match(referralRes.replies[0].text, /dalam tahap pengembangan/i);
-  assert.equal(/kode referral anda/i.test(referralRes.replies[0].text), false);
+  assert.match(referralRes.replies[0].text, /Kode Referral Anda:/);
+  assert.match(referralRes.replies[0].text, /Statistik Anda/);
+  assert.equal(/dalam tahap pengembangan/i.test(referralRes.replies[0].text), false);
 
   const settingsRes = await runAction((t) =>
     dispatchTelegramCallback(t, { data: 'PROF_SETTINGS', userId: tgUserId, username, displayName })
@@ -8228,6 +8229,314 @@ test('Telegram Profile Dashboard Submenus, History Status Filters, Guide, and Fo
   assert.equal(getSupportTicketById(staleOpen.ticket.ticket_id), null);
   assert.equal(listSupportTicketMessages(staleOpen.ticket.ticket_id).length, 0);
   assert.ok(getSupportTicketById(recentOpen.ticket.ticket_id));
+});
+
+test('64. Referral program: deep-link claim, anti-self-referral, margin guard, SUCCESS payout to balance, idempotency, and admin config', async () => {
+  const {
+    claimReferralCode,
+    ensureCustomerReferralCode,
+    getCustomerReferralSummary,
+    getReferralAdminOverview,
+    processReferralCommissionForTransaction,
+    saveReferralConfig,
+  } = await import('./referral.service');
+  const {
+    resolveOrCreateCustomer,
+    getCustomerRefundCreditTotal,
+    requestAccountLinkCode,
+    verifyAndLinkAccount,
+  } = await import('./customer.service');
+  const { emitSupplierSuccessEffects } = await import('./transaction.service');
+  const { dispatchTelegramCommand } = await import('../bots/telegram.command-handler');
+  const { dispatchTelegramCallback } = await import('../bots/telegram.callback-handler');
+
+  const db = getDb();
+
+  // Configure predictable margin-safe rules: 20% of net margin, minMargin 500, maxCommissionPerTx 2500
+  const savedCfg = saveReferralConfig(
+    {
+      enabled: true,
+      commissionMode: 'PERCENT_MARGIN',
+      commissionPercent: 20,
+      commissionFixed: 300,
+      minMargin: 500,
+      maxCommissionPerTx: 2500,
+      maxRewardedTxPerInvitee: 2,
+      claimWindowHours: 24,
+    },
+    { id: 'owner_test', role: 'OWNER' }
+  );
+  assert.equal(savedCfg.enabled, true);
+  assert.equal(savedCfg.commissionPercent, 20);
+
+  // Create Referrer via Telegram
+  const referrerTgId = '771100221';
+  const referrer = resolveOrCreateCustomer({
+    platform: 'TELEGRAM',
+    platformUserId: referrerTgId,
+    platformUsername: 'referrer_boss',
+  });
+  const refCode = ensureCustomerReferralCode(referrer.customer.id);
+  assert.match(refCode, /^REF[A-Z0-9]{6,}$/);
+
+  // Guide for Program Referral exists cleanly in database & HELP menu
+  const helpReplies: string[] = [];
+  const helpButtons: any[] = [];
+  await dispatchTelegramCallback(
+    {
+      async reply(text, buttons) {
+        helpReplies.push(text);
+        if (buttons) helpButtons.push(...buttons.flat());
+      },
+      async answerCbQuery() {},
+    },
+    { data: 'HELP', userId: referrerTgId, username: 'referrer_boss' }
+  );
+  assert.ok(helpButtons.some((b) => b.callbackData === 'GUIDE_program-referral'));
+
+  // Self-referral blocked
+  const selfClaim = claimReferralCode({ customerId: referrer.customer.id, rawCode: refCode });
+  assert.equal(selfClaim.ok, false);
+  assert.match(selfClaim.errorMessage || '', /sendiri/i);
+
+  // Invitee joins via Telegram /start REF_<CODE> deep-link
+  const inviteeTgId = '771100222';
+  const startReplies: Array<{ text: string; buttons?: any[][] }> = [];
+  await dispatchTelegramCommand(
+    {
+      async reply(text, buttons) {
+        startReplies.push({ text, buttons });
+      },
+    },
+    { userId: inviteeTgId, username: 'invitee_baru', displayName: 'Teman Baru', text: `/start REF_${refCode}` }
+  );
+  assert.match(startReplies[0].text, /Undangan Referral Diterima/i);
+
+  const invitee = resolveOrCreateCustomer({
+    platform: 'TELEGRAM',
+    platformUserId: inviteeTgId,
+    platformUsername: 'invitee_baru',
+  });
+  const inviteeSummary = getCustomerReferralSummary(invitee.customer.id);
+  assert.equal(inviteeSummary.referredBy?.customerId, referrer.customer.id);
+  assert.equal(inviteeSummary.canClaimCode, false);
+
+  // Anti-self-referral across account linking: cannot merge an invited WA placeholder into referrer's TG account
+  const waSelfAttempt = resolveOrCreateCustomer({
+    platform: 'WHATSAPP',
+    platformUserId: '6281999888777',
+    platformUsername: 'wa_clone',
+  });
+  const waSelfClaim = claimReferralCode({ customerId: waSelfAttempt.customer.id, rawCode: refCode });
+  assert.equal(waSelfClaim.ok, true);
+  const linkReqWaClone = requestAccountLinkCode({ platform: 'WHATSAPP', platformUserId: '6281999888777' });
+  assert.equal(linkReqWaClone.ok, true);
+  const crossLink = verifyAndLinkAccount({
+    targetPlatform: 'TELEGRAM',
+    targetPlatformUserId: referrerTgId,
+    rawCode: linkReqWaClone.code!,
+  });
+  assert.equal(crossLink.ok, false);
+  assert.match(crossLink.errorMessage || '', /referral/i);
+
+  // Existing user with prior transaction cannot claim referral retroactively
+  const veteran = resolveOrCreateCustomer({
+    platform: 'TELEGRAM',
+    platformUserId: '771100223',
+    platformUsername: 'veteran_user',
+  });
+  const productRow = db.prepare('SELECT id, sku, name, supplier_price FROM products WHERE status = ? LIMIT 1').get('ACTIVE') as {
+    id: number;
+    sku: string;
+    name: string;
+    supplier_price: number;
+  };
+  assert.ok(productRow);
+
+  const nowIso = new Date().toISOString();
+  const insertDummyTx = (params: {
+    txId: string;
+    customerId: number;
+    margin: number;
+    discount?: number;
+    amount: number;
+    status: string;
+  }) => {
+    db.prepare(
+      `INSERT INTO transactions (
+         transaction_id, customer_id, platform, product_id, product_sku_snapshot, product_name_snapshot,
+         supplier_price_snapshot, margin_snapshot, discount_snapshot, unique_code, payment_amount,
+         payment_method, payment_status, supplier_status, transaction_status, destination,
+         created_at, updated_at, completed_at
+       ) VALUES (?, ?, 'TELEGRAM', ?, ?, ?, ?, ?, ?, 0, ?, 'QRIS', 'PAID', ?, ?, '081234567890', ?, ?, ?)`
+    ).run(
+      params.txId,
+      params.customerId,
+      productRow.id,
+      productRow.sku,
+      productRow.name,
+      productRow.supplier_price,
+      params.margin,
+      params.discount ?? 0,
+      params.amount,
+      params.status === 'SUCCESS' ? 'SUCCESS' : params.status === 'FAILED' ? 'FAILED' : 'PENDING',
+      params.status,
+      nowIso,
+      nowIso,
+      params.status === 'SUCCESS' ? nowIso : null
+    );
+  };
+
+  insertDummyTx({
+    txId: 'TRX-VET-001',
+    customerId: veteran.customer.id,
+    margin: 2000,
+    amount: 12000,
+    status: 'SUCCESS',
+  });
+  const vetClaim = claimReferralCode({ customerId: veteran.customer.id, rawCode: refCode });
+  assert.equal(vetClaim.ok, false);
+  assert.match(vetClaim.errorMessage || '', /sebelum memiliki transaksi pertama/i);
+
+  // Claim window check (> 24h old user rejected)
+  const lateNewbie = resolveOrCreateCustomer({
+    platform: 'TELEGRAM',
+    platformUserId: '771100224',
+    platformUsername: 'late_newbie',
+  });
+  const twoDaysAgo = new Date(Date.now() - 48 * 60 * 60 * 1000).toISOString();
+  db.prepare('UPDATE customers SET created_at = ? WHERE id = ?').run(twoDaysAgo, lateNewbie.customer.id);
+  const lateClaim = claimReferralCode({ customerId: lateNewbie.customer.id, rawCode: refCode });
+  assert.equal(lateClaim.ok, false);
+  assert.match(lateClaim.errorMessage || '', /batas waktu klaim/i);
+
+  // Commission payouts:
+  const balBefore = getCustomerRefundCreditTotal(referrer.customer.id);
+
+  // 1) FAILED tx -> NO commission
+  insertDummyTx({
+    txId: 'TRX-REF-FAIL-1',
+    customerId: invitee.customer.id,
+    margin: 3000,
+    amount: 15000,
+    status: 'FAILED',
+  });
+  const failRes = processReferralCommissionForTransaction('TRX-REF-FAIL-1');
+  assert.equal(failRes.awarded, false);
+  assert.equal(failRes.reason, 'TX_NOT_SUCCESS');
+
+  // 2) Thin margin (< minMargin 500) -> NO commission (protects profit)
+  insertDummyTx({
+    txId: 'TRX-REF-THIN-1',
+    customerId: invitee.customer.id,
+    margin: 300,
+    amount: 10300,
+    status: 'SUCCESS',
+  });
+  const thinRes = processReferralCommissionForTransaction('TRX-REF-THIN-1');
+  assert.equal(thinRes.awarded, false);
+  assert.equal(thinRes.reason, 'MARGIN_TOO_LOW');
+
+  // 3) Coupon-eroded net margin (< minMargin) -> NO commission
+  insertDummyTx({
+    txId: 'TRX-REF-COUPON-1',
+    customerId: invitee.customer.id,
+    margin: 1000,
+    discount: 700,
+    amount: 10300,
+    status: 'SUCCESS',
+  });
+  const couponErodedRes = processReferralCommissionForTransaction('TRX-REF-COUPON-1');
+  assert.equal(couponErodedRes.awarded, false);
+  assert.equal(couponErodedRes.reason, 'MARGIN_TOO_LOW');
+
+  // 4) Qualifying SUCCESS tx via emitSupplierSuccessEffects (margin 5000, 20% = Rp1.000) -> credits balance!
+  insertDummyTx({
+    txId: 'TRX-REF-OK-1',
+    customerId: invitee.customer.id,
+    margin: 5000,
+    amount: 25000,
+    status: 'SUCCESS',
+  });
+  const okTxRow = db.prepare('SELECT * FROM transactions WHERE transaction_id = ?').get('TRX-REF-OK-1') as any;
+  emitSupplierSuccessEffects(okTxRow, referrer.customer.customer_code, { sn: 'SN-REF-1', refId: 'TRX-REF-OK-1' }, nowIso);
+  assert.equal(getCustomerRefundCreditTotal(referrer.customer.id), balBefore + 1000);
+
+  // Duplicate trigger is strictly idempotent
+  const dupRes = processReferralCommissionForTransaction('TRX-REF-OK-1');
+  assert.equal(dupRes.awarded, false);
+  assert.equal(dupRes.reason, 'ALREADY_REWARDED');
+  assert.equal(getCustomerRefundCreditTotal(referrer.customer.id), balBefore + 1000);
+
+  // 5) High-margin SUCCESS tx capped by maxCommissionPerTx (margin 50.000, 20% = 10.000 -> capped at 2.500)
+  insertDummyTx({
+    txId: 'TRX-REF-OK-2',
+    customerId: invitee.customer.id,
+    margin: 50000,
+    amount: 150000,
+    status: 'SUCCESS',
+  });
+  const ok2Res = processReferralCommissionForTransaction('TRX-REF-OK-2');
+  assert.equal(ok2Res.awarded, true);
+  assert.equal(ok2Res.commissionAmount, 2500);
+  assert.equal(getCustomerRefundCreditTotal(referrer.customer.id), balBefore + 3500);
+
+  // 6) 3rd qualifying tx from same invitee blocked by maxRewardedTxPerInvitee = 2
+  insertDummyTx({
+    txId: 'TRX-REF-OK-3',
+    customerId: invitee.customer.id,
+    margin: 5000,
+    amount: 25000,
+    status: 'SUCCESS',
+  });
+  const ok3Res = processReferralCommissionForTransaction('TRX-REF-OK-3');
+  assert.equal(ok3Res.awarded, false);
+  assert.equal(ok3Res.reason, 'INVITEE_CAP_REACHED');
+
+  // Verify Telegram referral dashboard, commission history, balance history, and admin overview
+  const refUiReplies: Array<{ text: string; buttons?: any[][] }> = [];
+  await dispatchTelegramCallback(
+    {
+      async reply(text, buttons) {
+        refUiReplies.push({ text, buttons });
+      },
+      async answerCbQuery() {},
+    },
+    { data: 'PROF_REFERRAL', userId: referrerTgId, username: 'referrer_boss' }
+  );
+  assert.match(refUiReplies[0].text, new RegExp(refCode));
+  assert.match(refUiReplies[0].text, /Teman Terundang: \*2\* orang \(1 aktif transaksi\)/);
+  assert.match(refUiReplies[0].text, /Total Komisi Diterima: \*Rp3\.500\*/);
+
+  const refHistReplies: Array<{ text: string }> = [];
+  await dispatchTelegramCallback(
+    {
+      async reply(text) {
+        refHistReplies.push({ text });
+      },
+      async answerCbQuery() {},
+    },
+    { data: 'PROF_REFERRAL_HIST_1', userId: referrerTgId, username: 'referrer_boss' }
+  );
+  assert.match(refHistReplies[0].text, /Riwayat Komisi Referral/);
+  assert.match(refHistReplies[0].text, /TRX-REF-OK-2/);
+
+  const balHistReplies: Array<{ text: string }> = [];
+  await dispatchTelegramCallback(
+    {
+      async reply(text) {
+        balHistReplies.push({ text });
+      },
+      async answerCbQuery() {},
+    },
+    { data: 'PROF_BALANCE_HIST', userId: referrerTgId, username: 'referrer_boss' }
+  );
+  assert.match(balHistReplies[0].text, /Komisi Referral/);
+
+  const adminRef = getReferralAdminOverview(20);
+  assert.equal(adminRef.stats.totalReferrers >= 1, true);
+  assert.equal(adminRef.stats.totalCommissionTransactions, 2);
+  assert.equal(adminRef.stats.totalCommissionPaid, 3500);
 });
 
 test.after(() => {

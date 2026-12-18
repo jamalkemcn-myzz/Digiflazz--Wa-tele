@@ -80,7 +80,7 @@ export async function sendTelegramTicketHub(
         { text: '💬 Buat Tiket Baru', callbackData: 'TICKET_CREATE' },
         { text: `🗂️ Tiket Saya${openBadge}`, callbackData: 'TICKET_LIST_1' },
       ],
-      [{ text: '◀️ Menu Utama', callbackData: 'MAIN_MENU' }],
+      [{ text: '🏛️ Menu Utama', callbackData: 'MAIN_MENU' }],
     ]
   );
 }
@@ -94,7 +94,7 @@ export async function sendTelegramTicketCategories(
     await transport.reply(
       `💬 *Buat Tiket Bantuan (Mode Demo)*\n\n` +
         `Pada mode aktif, Anda dapat memilih salah satu kategori di bawah lalu mengirim pesan teks atau foto yang akan diteruskan ke grup Forum Topics admin.`,
-      [[{ text: '◀️ Menu Utama', callbackData: 'MAIN_MENU' }]]
+      [[{ text: '🏛️ Menu Utama', callbackData: 'MAIN_MENU' }]]
     );
     return;
   }
@@ -110,7 +110,7 @@ export async function sendTelegramTicketCategories(
   }
   rows.push([
     { text: '🗂️ Tiket Saya', callbackData: 'TICKET_LIST_1' },
-    { text: '◀️ Menu Utama', callbackData: 'MAIN_MENU' },
+    { text: '🏛️ Menu Utama', callbackData: 'MAIN_MENU' },
   ]);
 
   await transport.reply(
@@ -127,7 +127,7 @@ export async function promptTelegramTicketMessage(
   if (params.dryRun) {
     await transport.reply(
       '[Mode Demo] Pembuatan tiket bantuan nyata dinonaktifkan pada pratinjau demo.',
-      [[{ text: '◀️ Menu Utama', callbackData: 'MAIN_MENU' }]]
+      [[{ text: '🏛️ Menu Utama', callbackData: 'MAIN_MENU' }]]
     );
     return;
   }
@@ -146,7 +146,7 @@ export async function promptTelegramTicketMessage(
         `Silakan coba beberapa saat lagi atau hubungi kontak resmi toko.`,
       [
         [{ text: '👤 Kontak Toko', callbackData: 'CONTACT_ADMIN' }],
-        [{ text: '◀️ Menu Utama', callbackData: 'MAIN_MENU' }],
+        [{ text: '🏛️ Menu Utama', callbackData: 'MAIN_MENU' }],
       ]
     );
     return;
@@ -197,7 +197,7 @@ export async function handleTelegramTicketCustomerMessage(
     clearBotSession('TELEGRAM', params.userId, params.dryRun);
     await transport.reply(
       '[Mode Demo] Simulasi tiket bantuan tidak diteruskan ke grup dukungan.',
-      [[{ text: '◀️ Menu Utama', callbackData: 'MAIN_MENU' }]]
+      [[{ text: '🏛️ Menu Utama', callbackData: 'MAIN_MENU' }]]
     );
     return true;
   }
@@ -227,7 +227,7 @@ export async function handleTelegramTicketCustomerMessage(
         `⚙️ Maaf Kak, grup dukungan tiket belum dikonfigurasi.`,
         [
           [{ text: '👤 Kontak Toko', callbackData: 'CONTACT_ADMIN' }],
-          [{ text: '◀️ Menu Utama', callbackData: 'MAIN_MENU' }],
+          [{ text: '🏛️ Menu Utama', callbackData: 'MAIN_MENU' }],
         ]
       );
       return true;
@@ -255,7 +255,7 @@ export async function handleTelegramTicketCustomerMessage(
         `⚙️ Maaf Kak, bot gagal membuat topik forum dukungan (pastikan grup tujuan mengaktifkan fitur *Topics* dan bot memiliki izin *Manage Topics*).`,
         [
           [{ text: '👤 Kontak Toko', callbackData: 'CONTACT_ADMIN' }],
-          [{ text: '◀️ Menu Utama', callbackData: 'MAIN_MENU' }],
+          [{ text: '🏛️ Menu Utama', callbackData: 'MAIN_MENU' }],
         ]
       );
       return true;
@@ -330,7 +330,7 @@ export async function handleTelegramTicketCustomerMessage(
           { text: '🗒️ Detail Tiket', callbackData: `TICKET_VIEW_${ticket.ticket_id}` },
           { text: '🗂️ Tiket Saya', callbackData: 'TICKET_LIST_1' },
         ],
-        [{ text: '◀️ Menu Utama', callbackData: 'MAIN_MENU' }],
+        [{ text: '🏛️ Menu Utama', callbackData: 'MAIN_MENU' }],
       ]
     );
     if (typeof confirmMsgId === 'number') {
@@ -345,7 +345,7 @@ export async function handleTelegramTicketCustomerMessage(
     clearBotSession('TELEGRAM', params.userId, params.dryRun);
     await transport.reply(
       'Tiket bantuan tidak ditemukan atau telah melewati masa retensi 7 hari.',
-      [[{ text: '🗂️ Tiket Saya', callbackData: 'TICKET_LIST_1' }, { text: '◀️ Menu Utama', callbackData: 'MAIN_MENU' }]]
+      [[{ text: '🗂️ Tiket Saya', callbackData: 'TICKET_LIST_1' }, { text: '🏛️ Menu Utama', callbackData: 'MAIN_MENU' }]]
     );
     return true;
   }
@@ -362,7 +362,7 @@ export async function handleTelegramTicketCustomerMessage(
           { text: '💬 Buat Tiket Baru', callbackData: 'TICKET_CREATE' },
           { text: '🗂️ Tiket Saya', callbackData: 'TICKET_LIST_1' },
         ],
-        [{ text: '◀️ Menu Utama', callbackData: 'MAIN_MENU' }],
+        [{ text: '🏛️ Menu Utama', callbackData: 'MAIN_MENU' }],
       ]
     );
     return true;
@@ -381,7 +381,7 @@ export async function handleTelegramTicketCustomerMessage(
   if (!appended.ok) {
     clearBotSession('TELEGRAM', params.userId, params.dryRun);
     await transport.reply(appended.errorMessage, [
-      [{ text: '💬 Buat Tiket Baru', callbackData: 'TICKET_CREATE' }, { text: '◀️ Menu Utama', callbackData: 'MAIN_MENU' }],
+      [{ text: '💬 Buat Tiket Baru', callbackData: 'TICKET_CREATE' }, { text: '🏛️ Menu Utama', callbackData: 'MAIN_MENU' }],
     ]);
     return true;
   }
@@ -419,7 +419,7 @@ export async function handleTelegramTicketCustomerMessage(
     [
       [
         { text: '🗒️ Detail Tiket', callbackData: `TICKET_VIEW_${ticket.ticket_id}` },
-        { text: '◀️ Menu Utama', callbackData: 'MAIN_MENU' },
+        { text: '🏛️ Menu Utama', callbackData: 'MAIN_MENU' },
       ],
     ]
   );
@@ -443,7 +443,7 @@ export async function sendTelegramCustomerTicketList(
         `Jika ada kendala atau pertanyaan, silakan buat tiket baru di bawah ini.`,
       [
         [{ text: '💬 Buat Tiket Baru', callbackData: 'TICKET_CREATE' }],
-        [{ text: '◀️ Menu Utama', callbackData: 'MAIN_MENU' }],
+        [{ text: '🏛️ Menu Utama', callbackData: 'MAIN_MENU' }],
       ]
     );
     return;
@@ -485,7 +485,7 @@ export async function sendTelegramCustomerTicketList(
 
   buttons.push([
     { text: '💬 Buat Tiket Baru', callbackData: 'TICKET_CREATE' },
-    { text: '◀️ Menu Utama', callbackData: 'MAIN_MENU' },
+    { text: '🏛️ Menu Utama', callbackData: 'MAIN_MENU' },
   ]);
 
   await transport.reply(
@@ -506,7 +506,7 @@ export async function sendTelegramTicketDetail(
     await transport.reply('Maaf Kak, tiket tersebut tidak ditemukan atau sudah terhapus otomatis.', [
       [
         { text: '🗂️ Tiket Saya', callbackData: 'TICKET_LIST_1' },
-        { text: '◀️ Menu Utama', callbackData: 'MAIN_MENU' },
+        { text: '🏛️ Menu Utama', callbackData: 'MAIN_MENU' },
       ],
     ]);
     return;
@@ -540,7 +540,7 @@ export async function sendTelegramTicketDetail(
   }
   buttons.push([
     { text: '🗂️ Tiket Saya', callbackData: 'TICKET_LIST_1' },
-    { text: '◀️ Menu Utama', callbackData: 'MAIN_MENU' },
+    { text: '🏛️ Menu Utama', callbackData: 'MAIN_MENU' },
   ]);
 
   await transport.reply(
@@ -566,7 +566,7 @@ export async function startTelegramTicketReply(
   if (params.dryRun) {
     await transport.reply(
       '[Mode Demo] Mode balas tiket dinonaktifkan pada pratinjau demo.',
-      [[{ text: '◀️ Menu Utama', callbackData: 'MAIN_MENU' }]]
+      [[{ text: '🏛️ Menu Utama', callbackData: 'MAIN_MENU' }]]
     );
     return;
   }
@@ -574,7 +574,7 @@ export async function startTelegramTicketReply(
   const ticket = getSupportTicketById(params.ticketId);
   if (!ticket || ticket.telegram_user_id !== params.userId) {
     await transport.reply('Tiket tidak ditemukan.', [
-      [{ text: '🗂️ Tiket Saya', callbackData: 'TICKET_LIST_1' }, { text: '◀️ Menu Utama', callbackData: 'MAIN_MENU' }],
+      [{ text: '🗂️ Tiket Saya', callbackData: 'TICKET_LIST_1' }, { text: '🏛️ Menu Utama', callbackData: 'MAIN_MENU' }],
     ]);
     return;
   }
@@ -585,7 +585,7 @@ export async function startTelegramTicketReply(
       `🔒 Tiket ${ticket.ticket_id} sudah ditutup secara permanen dan tidak dapat dibuka kembali.`,
       [
         [{ text: '💬 Buat Tiket Baru', callbackData: 'TICKET_CREATE' }],
-        [{ text: '🗂️ Tiket Saya', callbackData: 'TICKET_LIST_1' }, { text: '◀️ Menu Utama', callbackData: 'MAIN_MENU' }],
+        [{ text: '🗂️ Tiket Saya', callbackData: 'TICKET_LIST_1' }, { text: '🏛️ Menu Utama', callbackData: 'MAIN_MENU' }],
       ]
     );
     return;
@@ -667,7 +667,7 @@ async function performPermanentTicketClose(
           buttons: [
             [
               { text: '💬 Buat Tiket Baru', callbackData: 'TICKET_CREATE' },
-              { text: '◀️ Menu Utama', callbackData: 'MAIN_MENU' },
+              { text: '🏛️ Menu Utama', callbackData: 'MAIN_MENU' },
             ],
           ],
         }

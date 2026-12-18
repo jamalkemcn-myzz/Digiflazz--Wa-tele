@@ -34,6 +34,12 @@ import {
 } from '../services/customer.service';
 import { previewVoucherRedeem } from '../services/coupon.service';
 import {
+  claimReferralCode,
+  formatReferralRuleSummary,
+  getCustomerReferralSummary,
+  getReferralConfig,
+} from '../services/referral.service';
+import {
   createOrder,
   previewOrderDryRun,
   cancelCustomerTransaction,
@@ -1587,6 +1593,74 @@ export async function handleWhatsappCommand(
 
   if (cmd === 'profil' || cmd === 'profile') {
     await sendWhatsappProfile(sock, jid, pushName, dryRun);
+    return;
+  }
+
+  if (cmd === 'referral' || cmd === 'reff' || cmd === 'ref') {
+    clearBotSession('WHATSAPP', jid, dryRun);
+    if (args[0]) {
+      if (dryRun) {
+        await sock.sendMessage(jid, {
+          text: `_[Mode Demo: pratinjau klaim kode referral \`${args[0].toUpperCase()}\` tidak menyimpan perubahan]_`,
+          quickReplies: NAV_BACK_BUTTONS,
+        });
+        return;
+      }
+      const { customer } = resolveOrCreateCustomer({
+        platform: 'WHATSAPP',
+        platformUserId: jid,
+        platformUsername: pushName || null,
+      });
+      const outcome = claimReferralCode({ customerId: customer.id, rawCode: args[0] });
+      await sock.sendMessage(jid, {
+        text: outcome.ok
+          ? outcome.alreadyBound
+            ? `🤝 Akun Anda sudah terhubung dengan pengundang *${outcome.referrerDisplayId}* (${outcome.referralCode}).`
+            : `✅ *Referral Berhasil Terhubung!*\nPengundang Anda: *${outcome.referrerDisplayId}* (${outcome.referralCode}).`
+          : `❌ ${outcome.errorMessage || 'Kode referral tidak dapat digunakan.'}`,
+        quickReplies: NAV_BACK_BUTTONS,
+      });
+      return;
+    }
+
+    const resolved = dryRun
+      ? findCustomerByPlatform({ platform: 'WHATSAPP', platformUserId: jid })
+      : resolveOrCreateCustomer({
+          platform: 'WHATSAPP',
+          platformUserId: jid,
+          platformUsername: pushName || null,
+        });
+
+    if (!resolved) {
+      const cfg = getReferralConfig();
+      await sock.sendMessage(jid, {
+        text:
+          `🤝 *Program Referral*\n` +
+          `• Status: ${cfg.enabled ? 'Aktif' : 'Nonaktif'}\n` +
+          `• Skema: ${formatReferralRuleSummary(cfg)}\n\n` +
+          `_[Mode Demo: akun uji belum memiliki data referral tersimpan]_`,
+        quickReplies: NAV_BACK_BUTTONS,
+      });
+      return;
+    }
+
+    const summary = getCustomerReferralSummary(resolved.customer.id);
+    await sock.sendMessage(jid, {
+      text:
+        `🤝 *Program Referral*\n\n` +
+        `• Kode Referral Anda: *${summary.referralCode}*\n` +
+        (summary.shareLink ? `• Link Telegram: ${summary.shareLink}\n` : '') +
+        `• Skema: ${formatReferralRuleSummary(summary.config)}\n\n` +
+        `*Statistik Anda*\n` +
+        `• Teman Terundang: *${summary.stats.totalInvited}* (${summary.stats.activeInvited} aktif)\n` +
+        `• Komisi Masuk Saldo: *Rp${summary.stats.totalCommissionEarned.toLocaleString('id-ID')}* (${summary.stats.totalCommissionCount}x)\n\n` +
+        (summary.referredBy
+          ? `• Pengundang Anda: ${summary.referredBy.displayId} (${summary.referredBy.referralCode || '-'})`
+          : summary.canClaimCode
+            ? `Jika punya kode pengundang, ketik: *referral KODE*`
+            : `• Status Klaim: ${summary.claimBlockedReason || '-'}`),
+      quickReplies: NAV_BACK_BUTTONS,
+    });
     return;
   }
 

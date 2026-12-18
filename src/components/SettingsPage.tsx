@@ -1,8 +1,8 @@
 import React, { useEffect, useState } from 'react';
-import { HardDriveDownload, ShieldAlert, UserPlus, RefreshCw, RotateCcw, Plus, X, Activity, Globe, Power } from 'lucide-react';
+import { HardDriveDownload, ShieldAlert, UserPlus, RefreshCw, RotateCcw, Plus, X, Activity, Globe, Power, Users } from 'lucide-react';
 import { api } from '../api/client';
 import { CopyButton } from './CopyButton';
-import type { OutboundIpMonitorSummary } from '../types/admin';
+import type { OutboundIpMonitorSummary, ReferralAdminOverview, ReferralConfig } from '../types/admin';
 
 export function SettingsPage({ permissions }: { permissions: string[] }) {
   const [data, setData] = useState<any | null>(null);
@@ -33,6 +33,8 @@ export function SettingsPage({ permissions }: { permissions: string[] }) {
   const [ipMonitorBusy, setIpMonitorBusy] = useState(false);
   const [confirmResetIpMonitor, setConfirmResetIpMonitor] = useState(false);
   const [resetIpTargetGroup, setResetIpTargetGroup] = useState(false);
+  const [referralDraft, setReferralDraft] = useState<ReferralConfig | null>(null);
+  const [referralBusy, setReferralBusy] = useState(false);
 
   const canManageAdmins = permissions.includes('admins:manage');
   const canWriteSettings = permissions.includes('settings:write');
@@ -44,6 +46,9 @@ export function SettingsPage({ permissions }: { permissions: string[] }) {
       const res = await api.getSettings();
       setData(res.data);
       setConfDesc(res.data.confirmationDescription ?? '');
+      if (res.data.referral?.config) {
+        setReferralDraft(res.data.referral.config);
+      }
     } catch (err) {
       setMessage({ type: 'err', text: err instanceof Error ? err.message : 'Gagal memuat pengaturan' });
     } finally {
@@ -198,6 +203,28 @@ export function SettingsPage({ permissions }: { permissions: string[] }) {
       setMessage({ type: 'err', text: err instanceof Error ? err.message : 'Gagal menyimpan keterangan konfirmasi' });
     } finally {
       setConfDescBusy(false);
+    }
+  }
+
+  async function handleSaveReferralConfig(override?: Partial<ReferralConfig>) {
+    if (!referralDraft && !override) return;
+    setReferralBusy(true);
+    setMessage(null);
+    try {
+      const payload = { ...(referralDraft || {}), ...(override || {}) };
+      const res = await api.updateReferralConfig(payload);
+      setReferralDraft(res.data.config);
+      setData((prev: any) => (prev ? { ...prev, referral: res.data } : prev));
+      setMessage({
+        type: 'ok',
+        text: res.data.config.enabled
+          ? 'Pengaturan Program Referral berhasil disimpan dan aktif.'
+          : 'Pengaturan Program Referral disimpan (status: NONAKTIF).',
+      });
+    } catch (err) {
+      setMessage({ type: 'err', text: err instanceof Error ? err.message : 'Gagal menyimpan pengaturan referral' });
+    } finally {
+      setReferralBusy(false);
     }
   }
 
@@ -415,6 +442,217 @@ export function SettingsPage({ permissions }: { permissions: string[] }) {
           )}
         </div>
       </div>
+
+      {/* Program Referral */}
+      {data.referral && referralDraft && (() => {
+        const refData = data.referral as ReferralAdminOverview;
+        return (
+          <div className="bg-[#131c2e] border border-[#1f2b42] rounded-lg overflow-hidden">
+            <div className="px-5 py-4 border-b border-[#1f2b42] flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-start gap-3">
+                <Users className={`w-5 h-5 mt-0.5 shrink-0 ${refData.config.enabled ? 'text-emerald-400' : 'text-slate-500'}`} />
+                <div>
+                  <h3 className="text-sm font-semibold text-slate-100">
+                    Program Referral Pelanggan —{' '}
+                    <span className={refData.config.enabled ? 'text-emerald-400' : 'text-slate-400'}>
+                      {refData.config.enabled ? 'AKTIF' : 'NONAKTIF'}
+                    </span>
+                  </h3>
+                  <p className="text-xs text-slate-400 mt-0.5">
+                    Komisi dihitung aman dari margin bersih setelah transaksi teman berstatus SUKSES, langsung masuk ke Saldo Akun pengundang.
+                  </p>
+                </div>
+              </div>
+              {canWriteSettings && (
+                <button
+                  type="button"
+                  disabled={referralBusy}
+                  onClick={() => void handleSaveReferralConfig({ enabled: !refData.config.enabled })}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white rounded-lg disabled:opacity-50 cursor-pointer whitespace-nowrap ${
+                    refData.config.enabled ? 'bg-amber-600 hover:bg-amber-500' : 'bg-emerald-600 hover:bg-emerald-500'
+                  }`}
+                >
+                  <Power className="w-3.5 h-3.5" />
+                  {refData.config.enabled ? 'Matikan Referral' : 'Aktifkan Referral'}
+                </button>
+              )}
+            </div>
+
+            <div className="p-5 space-y-4 text-xs">
+              <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+                <div className="p-3 bg-[#0f1727] border border-[#1f2b42] rounded-lg">
+                  <p className="text-slate-400">Pengundang Aktif</p>
+                  <p className="font-mono font-semibold text-slate-100 mt-1 tabular-nums">{refData.stats.totalReferrers}</p>
+                </div>
+                <div className="p-3 bg-[#0f1727] border border-[#1f2b42] rounded-lg">
+                  <p className="text-slate-400">Teman Terundang</p>
+                  <p className="font-mono font-semibold text-slate-100 mt-1 tabular-nums">{refData.stats.totalReferredCustomers}</p>
+                </div>
+                <div className="p-3 bg-[#0f1727] border border-[#1f2b42] rounded-lg">
+                  <p className="text-slate-400">Transaksi Berkomisi</p>
+                  <p className="font-mono font-semibold text-slate-100 mt-1 tabular-nums">{refData.stats.totalCommissionTransactions}x</p>
+                </div>
+                <div className="p-3 bg-[#0f1727] border border-[#1f2b42] rounded-lg">
+                  <p className="text-slate-400">Total Komisi Dibayar</p>
+                  <p className="font-mono font-semibold text-[#60a5fa] mt-1 tabular-nums">
+                    Rp{refData.stats.totalCommissionPaid.toLocaleString('id-ID')}
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3 bg-[#0f1727] border border-[#1f2b42] rounded-lg p-4">
+                <div>
+                  <label htmlFor="ref-mode" className="block text-slate-400 mb-1">Mode Komisi</label>
+                  <select
+                    id="ref-mode"
+                    disabled={!canWriteSettings || referralBusy}
+                    value={referralDraft.commissionMode}
+                    onChange={(e) =>
+                      setReferralDraft({
+                        ...referralDraft,
+                        commissionMode: e.target.value === 'FIXED' ? 'FIXED' : 'PERCENT_MARGIN',
+                      })
+                    }
+                    className="w-full px-3 py-2 text-xs bg-[#0d1422] border border-[#28354e] text-slate-100 rounded-lg disabled:opacity-60"
+                  >
+                    <option value="PERCENT_MARGIN">Persentase Margin Bersih (%)</option>
+                    <option value="FIXED">Nominal Tetap per Transaksi (Rp)</option>
+                  </select>
+                </div>
+                {referralDraft.commissionMode === 'PERCENT_MARGIN' ? (
+                  <div>
+                    <label htmlFor="ref-percent" className="block text-slate-400 mb-1">Persentase Margin (1–90%)</label>
+                    <input
+                      id="ref-percent"
+                      type="number"
+                      min={1}
+                      max={90}
+                      disabled={!canWriteSettings || referralBusy}
+                      value={referralDraft.commissionPercent}
+                      onChange={(e) => setReferralDraft({ ...referralDraft, commissionPercent: Number(e.target.value) })}
+                      className="w-full px-3 py-2 text-xs bg-[#0d1422] border border-[#28354e] text-slate-100 rounded-lg font-mono disabled:opacity-60"
+                    />
+                  </div>
+                ) : (
+                  <div>
+                    <label htmlFor="ref-fixed" className="block text-slate-400 mb-1">Nominal Komisi Tetap (Rp)</label>
+                    <input
+                      id="ref-fixed"
+                      type="number"
+                      min={1}
+                      max={100000}
+                      disabled={!canWriteSettings || referralBusy}
+                      value={referralDraft.commissionFixed}
+                      onChange={(e) => setReferralDraft({ ...referralDraft, commissionFixed: Number(e.target.value) })}
+                      className="w-full px-3 py-2 text-xs bg-[#0d1422] border border-[#28354e] text-slate-100 rounded-lg font-mono disabled:opacity-60"
+                    />
+                  </div>
+                )}
+                <div>
+                  <label htmlFor="ref-min-margin" className="block text-slate-400 mb-1">Margin Minimum Transaksi (Rp)</label>
+                  <input
+                    id="ref-min-margin"
+                    type="number"
+                    min={0}
+                    max={1000000}
+                    disabled={!canWriteSettings || referralBusy}
+                    value={referralDraft.minMargin}
+                    onChange={(e) => setReferralDraft({ ...referralDraft, minMargin: Number(e.target.value) })}
+                    className="w-full px-3 py-2 text-xs bg-[#0d1422] border border-[#28354e] text-slate-100 rounded-lg font-mono disabled:opacity-60"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="ref-max-comm" className="block text-slate-400 mb-1">Maks. Komisi/Transaksi (0 = tanpa batas)</label>
+                  <input
+                    id="ref-max-comm"
+                    type="number"
+                    min={0}
+                    max={1000000}
+                    disabled={!canWriteSettings || referralBusy}
+                    value={referralDraft.maxCommissionPerTx}
+                    onChange={(e) => setReferralDraft({ ...referralDraft, maxCommissionPerTx: Number(e.target.value) })}
+                    className="w-full px-3 py-2 text-xs bg-[#0d1422] border border-[#28354e] text-slate-100 rounded-lg font-mono disabled:opacity-60"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="ref-max-tx" className="block text-slate-400 mb-1">Maks. Trx Berkomisi/Teman (0 = tanpa batas)</label>
+                  <input
+                    id="ref-max-tx"
+                    type="number"
+                    min={0}
+                    max={10000}
+                    disabled={!canWriteSettings || referralBusy}
+                    value={referralDraft.maxRewardedTxPerInvitee}
+                    onChange={(e) => setReferralDraft({ ...referralDraft, maxRewardedTxPerInvitee: Number(e.target.value) })}
+                    className="w-full px-3 py-2 text-xs bg-[#0d1422] border border-[#28354e] text-slate-100 rounded-lg font-mono disabled:opacity-60"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="ref-window" className="block text-slate-400 mb-1">Batas Waktu Klaim Kode (Jam, 0 = bebas)</label>
+                  <input
+                    id="ref-window"
+                    type="number"
+                    min={0}
+                    max={720}
+                    disabled={!canWriteSettings || referralBusy}
+                    value={referralDraft.claimWindowHours}
+                    onChange={(e) => setReferralDraft({ ...referralDraft, claimWindowHours: Number(e.target.value) })}
+                    className="w-full px-3 py-2 text-xs bg-[#0d1422] border border-[#28354e] text-slate-100 rounded-lg font-mono disabled:opacity-60"
+                  />
+                </div>
+              </div>
+
+              {canWriteSettings && (
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    disabled={referralBusy}
+                    onClick={() => void handleSaveReferralConfig()}
+                    className="px-4 py-2 text-xs font-semibold text-white bg-[#1668ff] rounded-lg hover:bg-[#2574ff] disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                  >
+                    {referralBusy ? 'Menyimpan...' : 'Simpan Aturan Referral'}
+                  </button>
+                </div>
+              )}
+
+              {refData.recentCommissions.length > 0 && (
+                <div className="overflow-x-auto border border-[#1f2b42] rounded-lg">
+                  <table className="w-full text-left border-collapse">
+                    <thead>
+                      <tr className="border-b border-[#1f2b42] bg-[#0f1727] text-xs font-semibold text-slate-400">
+                        <th className="py-2 px-3">Transaksi</th>
+                        <th className="py-2 px-3">Pengundang</th>
+                        <th className="py-2 px-3">Teman</th>
+                        <th className="py-2 px-3 text-right">Margin</th>
+                        <th className="py-2 px-3 text-right">Komisi</th>
+                        <th className="py-2 px-3">Waktu</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#1e293d]">
+                      {refData.recentCommissions.slice(0, 8).map((rc) => (
+                        <tr key={rc.commission_id} className="hover:bg-[#19243b]">
+                          <td className="py-2 px-3 font-mono text-[#60a5fa]">{rc.transaction_id}</td>
+                          <td className="py-2 px-3 text-slate-200">{rc.referrer_display_id}</td>
+                          <td className="py-2 px-3 text-slate-300">{rc.referred_display_id}</td>
+                          <td className="py-2 px-3 text-right font-mono tabular-nums text-slate-300">
+                            Rp{rc.margin_snapshot.toLocaleString('id-ID')}
+                          </td>
+                          <td className="py-2 px-3 text-right font-mono tabular-nums text-emerald-400">
+                            +Rp{rc.commission_amount.toLocaleString('id-ID')}
+                          </td>
+                          <td className="py-2 px-3 font-mono tabular-nums text-slate-400">
+                            {new Date(rc.created_at).toLocaleString('id-ID')}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Safe Config Summary */}
       <div className="bg-[#131c2e] border border-[#1f2b42] rounded-lg overflow-hidden">

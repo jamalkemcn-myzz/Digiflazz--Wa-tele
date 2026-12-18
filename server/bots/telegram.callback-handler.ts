@@ -51,6 +51,8 @@ import {
   sendTelegramBalanceHistoryPage,
   sendTelegramLoyaltyPage,
   sendTelegramReferralNotice,
+  promptTelegramReferralClaim,
+  sendTelegramReferralHistoryPage,
   sendTelegramAccountSettings,
   sendTelegramAccountUnlinkPrompt,
   confirmTelegramAccountUnlink,
@@ -281,7 +283,33 @@ export async function dispatchTelegramCallback(
 
   if (data === 'PROF_REFERRAL') {
     if (transport.answerCbQuery) await transport.answerCbQuery();
-    await sendTelegramReferralNotice(transport);
+    await sendTelegramReferralNotice(transport, {
+      userId: input.userId || 'guest',
+      username: input.username,
+      dryRun,
+    });
+    return;
+  }
+
+  if (data === 'PROF_REFERRAL_CLAIM') {
+    if (transport.answerCbQuery) await transport.answerCbQuery();
+    await promptTelegramReferralClaim(transport, {
+      userId: input.userId || 'guest',
+      username: input.username,
+      dryRun,
+    });
+    return;
+  }
+
+  if (data.startsWith('PROF_REFERRAL_HIST_')) {
+    const page = Number(data.replace('PROF_REFERRAL_HIST_', '').trim()) || 1;
+    if (transport.answerCbQuery) await transport.answerCbQuery();
+    await sendTelegramReferralHistoryPage(transport, {
+      userId: input.userId || 'guest',
+      username: input.username,
+      page,
+      dryRun,
+    });
     return;
   }
 
@@ -792,7 +820,7 @@ export async function dispatchTelegramCallback(
         `Kode Penghubung Akun (Simulasi Demo, berlaku ${config.accountLinking.codeExpiryMinutes} menit):\n\n` +
           `hubungkan DEMO-123456\n\n` +
           `Kirim perintah di atas ke Bot WhatsApp kami.\n[Mode Demo: token tidak dibuat di database]`,
-        [[{ text: '◀️ Menu Utama', callbackData: 'MAIN_MENU' }]]
+        [[{ text: '🏛️ Menu Utama', callbackData: 'MAIN_MENU' }]]
       );
       return;
     }
@@ -804,7 +832,7 @@ export async function dispatchTelegramCallback(
     if (!res.ok) {
       await transport.reply(
         res.errorMessage || 'Maaf Kak, gagal membuat kode penghubung.',
-        [[{ text: '◀️ Menu Utama', callbackData: 'MAIN_MENU' }]]
+        [[{ text: '🏛️ Menu Utama', callbackData: 'MAIN_MENU' }]]
       );
       return;
     }
@@ -812,7 +840,7 @@ export async function dispatchTelegramCallback(
       `Kode Penghubung Akun (berlaku ${config.accountLinking.codeExpiryMinutes} menit):\n\n` +
         `hubungkan ${res.code}\n\n` +
         `Kirim perintah di atas ke Bot WhatsApp kami. Jangan bagikan kode ini kepada siapa pun ya Kak.`,
-      [[{ text: '◀️ Menu Utama', callbackData: 'MAIN_MENU' }]]
+      [[{ text: '🏛️ Menu Utama', callbackData: 'MAIN_MENU' }]]
     );
     return;
   }
@@ -1024,7 +1052,7 @@ export async function dispatchTelegramCallback(
 
     const admin = resolveAdmin();
     if (!admin) {
-      await transport.reply('Maaf, akses admin ditolak.', [[{ text: '◀️ Menu Pelanggan', callbackData: 'MAIN_MENU' }]]);
+      await transport.reply('Maaf, akses admin ditolak.', [[{ text: '🏛️ Menu Pelanggan', callbackData: 'MAIN_MENU' }]]);
       return;
     }
 

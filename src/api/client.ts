@@ -361,6 +361,15 @@ export const api = {
         body: JSON.stringify({ description }),
       }
     ),
+  getReferralOverview: (limit = 25) =>
+    requestJson<{ ok: true; data: import('../types/admin').ReferralAdminOverview }>(
+      `/api/admin/referral?limit=${limit}`
+    ),
+  updateReferralConfig: (payload: Partial<import('../types/admin').ReferralConfig>) =>
+    requestJson<{ ok: true; data: import('../types/admin').ReferralAdminOverview }>('/api/admin/referral/config', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
   runBackup: () => requestJson<{ ok: true; data: any }>('/api/admin/backups/run', { method: 'POST' }),
   createAdmin: (payload: {
     name: string;

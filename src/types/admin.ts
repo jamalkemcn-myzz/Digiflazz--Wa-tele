@@ -419,3 +419,42 @@ export interface OutboundIpMonitorSummary {
     hasOverride: boolean;
   };
 }
+
+export interface ReferralConfig {
+  enabled: boolean;
+  commissionMode: 'PERCENT_MARGIN' | 'FIXED';
+  commissionPercent: number;
+  commissionFixed: number;
+  minMargin: number;
+  maxCommissionPerTx: number;
+  maxRewardedTxPerInvitee: number;
+  claimWindowHours: number;
+  updatedAt: string | null;
+}
+
+export interface ReferralCommissionItem {
+  commission_id: string;
+  referrer_customer_id: number;
+  referred_customer_id: number;
+  referrer_display_id: string;
+  referred_display_id: string;
+  transaction_id: string;
+  transaction_amount: number;
+  margin_snapshot: number;
+  commission_amount: number;
+  ledger_id: string;
+  product_name_snapshot: string | null;
+  created_at: string;
+}
+
+export interface ReferralAdminOverview {
+  config: ReferralConfig;
+  stats: {
+    totalReferrers: number;
+    totalReferredCustomers: number;
+    totalCommissionTransactions: number;
+    totalCommissionPaid: number;
+  };
+  recentCommissions: ReferralCommissionItem[];
+}
+

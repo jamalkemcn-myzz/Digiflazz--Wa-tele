@@ -67,6 +67,14 @@ import {
 } from '../services/outbound-ip-monitor.service';
 import { getSupportForumChatId } from '../services/support-ticket.service';
 import { getGuideBySlugOrId, listGuides } from '../services/guide.service';
+import {
+  claimReferralCode,
+  extractReferralStartPayload,
+  formatReferralRuleSummary,
+  getCustomerReferralCommissionsPaginated,
+  getCustomerReferralSummary,
+  getReferralConfig,
+} from '../services/referral.service';
 import { sendTelegramQrisInvoice, deleteTelegramMessageSafely } from './telegram.notification.service';
 import {
   acquireOrderExecutionLock,
@@ -199,7 +207,7 @@ export function getTelegramMainMenuButtons(_cfg = config): TelegramInlineButton[
 export const TG_NAV_BACK_BUTTONS: TelegramInlineButton[][] = [
   [
     { text: '💠 Beli Layanan', callbackData: 'CAT_LIST' },
-    { text: '◀️ Menu Utama', callbackData: 'MAIN_MENU' },
+    { text: '🏛️ Menu Utama', callbackData: 'MAIN_MENU' },
   ],
 ];
 
@@ -441,7 +449,8 @@ export async function sendTelegramMainMenu(
   username?: string | null,
   dryRun?: boolean,
   displayName?: string | null,
-  demoAdmin?: { role: AdminRole; platformUserId: string } | null
+  demoAdmin?: { role: AdminRole; platformUserId: string } | null,
+  noticeBanner?: string | null
 ): Promise<void> {
   clearBotSession('TELEGRAM', userId, dryRun);
   clearTelegramAdminSession(userId, dryRun);
@@ -462,7 +471,8 @@ export async function sendTelegramMainMenu(
     isAdmin,
   });
 
-  await transport.reply(welcomeText, getTelegramMainMenuButtons());
+  const finalText = noticeBanner ? `${noticeBanner}\n\n${welcomeText}` : welcomeText;
+  await transport.reply(finalText, getTelegramMainMenuButtons());
 }
 
 export async function sendTelegramProfile(
@@ -494,7 +504,7 @@ export async function sendTelegramProfile(
         { text: '🤝 Program Referral', callbackData: 'PROF_REFERRAL' },
       ],
       [{ text: '⚙️ Pengaturan Akun', callbackData: 'PROF_SETTINGS' }],
-      [{ text: '◀️ Menu Utama', callbackData: 'MAIN_MENU' }],
+      [{ text: '🏛️ Menu Utama', callbackData: 'MAIN_MENU' }],
     ]
   );
 }
@@ -518,7 +528,7 @@ export async function sendTelegramBalanceHistoryPage(
       [
         [
           { text: '👤 Kembali ke Profil', callbackData: 'MY_PROFILE' },
-          { text: '◀️ Menu Utama', callbackData: 'MAIN_MENU' },
+          { text: '🏛️ Menu Utama', callbackData: 'MAIN_MENU' },
         ],
       ]
     );
@@ -532,7 +542,7 @@ export async function sendTelegramBalanceHistoryPage(
       [
         [
           { text: '👤 Kembali ke Profil', callbackData: 'MY_PROFILE' },
-          { text: '◀️ Menu Utama', callbackData: 'MAIN_MENU' },
+          { text: '🏛️ Menu Utama', callbackData: 'MAIN_MENU' },
         ],
       ]
     );
@@ -542,15 +552,19 @@ export async function sendTelegramBalanceHistoryPage(
   const startNum = (ledger.pagination.page - 1) * ledger.pagination.limit;
   const blocks = ledger.items.map((item, idx) => {
     const isCredit =
-      item.entry_type === 'REFUND_CREDIT' || item.entry_type === 'MANUAL_ADJUSTMENT_CREDIT';
+      item.entry_type === 'REFUND_CREDIT' ||
+      item.entry_type === 'MANUAL_ADJUSTMENT_CREDIT' ||
+      item.entry_type === 'REFERRAL_COMMISSION_CREDIT';
     const typeLabel =
       item.entry_type === 'REFUND_CREDIT'
         ? '↩️ Kredit Refund'
-        : item.entry_type === 'MANUAL_ADJUSTMENT_CREDIT'
-          ? '➕ Kredit Saldo'
-          : item.entry_type === 'ORDER_PAYMENT_DEBIT'
-            ? '💳 Bayar Pesanan'
-            : '➖ Koreksi Saldo';
+        : item.entry_type === 'REFERRAL_COMMISSION_CREDIT'
+          ? '🤝 Komisi Referral'
+          : item.entry_type === 'MANUAL_ADJUSTMENT_CREDIT'
+            ? '➕ Kredit Saldo'
+            : item.entry_type === 'ORDER_PAYMENT_DEBIT'
+              ? '💳 Bayar Pesanan'
+              : '➖ Koreksi Saldo';
     const amountLabel = `${isCredit ? '+' : '-'}${formatRupiah(item.amount)}`;
     const timeStr = formatBotTimestamp(item.created_at, config.timezone);
     return (
@@ -585,7 +599,7 @@ export async function sendTelegramBalanceHistoryPage(
   }
   buttons.push([
     { text: '👤 Kembali ke Profil', callbackData: 'MY_PROFILE' },
-    { text: '◀️ Menu Utama', callbackData: 'MAIN_MENU' },
+    { text: '🏛️ Menu Utama', callbackData: 'MAIN_MENU' },
   ]);
 
   await transport.reply(
@@ -640,25 +654,303 @@ export async function sendTelegramLoyaltyPage(
     [
       [
         { text: '👤 Kembali ke Profil', callbackData: 'MY_PROFILE' },
-        { text: '◀️ Menu Utama', callbackData: 'MAIN_MENU' },
+        { text: '🏛️ Menu Utama', callbackData: 'MAIN_MENU' },
       ],
     ]
   );
 }
 
 export async function sendTelegramReferralNotice(
-  transport: TelegramReplyTransport
+  transport: TelegramReplyTransport,
+  params?: { userId: string; username?: string | null; dryRun?: boolean }
 ): Promise<void> {
+  if (!params?.userId) {
+    const cfg = getReferralConfig();
+    await transport.reply(
+      `🤝 *Program Referral*\n\n` +
+        `• Status: ${cfg.enabled ? 'Aktif' : 'Nonaktif Sementara'}\n` +
+        `• Skema: ${formatReferralRuleSummary(cfg)}\n\n` +
+        `Buka menu ini melalui akun Anda untuk melihat kode undangan pribadi.`,
+      [
+        [
+          { text: '👤 Kembali ke Profil', callbackData: 'MY_PROFILE' },
+          { text: '🏛️ Menu Utama', callbackData: 'MAIN_MENU' },
+        ],
+      ]
+    );
+    return;
+  }
+
+  clearBotSession('TELEGRAM', params.userId, params.dryRun);
+  const resolved = params.dryRun
+    ? findCustomerByPlatform({ platform: 'TELEGRAM', platformUserId: params.userId })
+    : resolveOrCreateCustomer({
+        platform: 'TELEGRAM',
+        platformUserId: params.userId,
+        platformUsername: params.username ?? null,
+      });
+
+  if (!resolved) {
+    const cfg = getReferralConfig();
+    await transport.reply(
+      `🤝 *Program Referral*\n\n` +
+        `• Status Program: ${cfg.enabled ? 'Aktif' : 'Nonaktif Sementara'}\n` +
+        `• Skema Komisi: ${formatReferralRuleSummary(cfg)}\n\n` +
+        `_[Mode Demo: akun uji belum memiliki data referral tersimpan]_`,
+      [
+        [
+          { text: '👤 Kembali ke Profil', callbackData: 'MY_PROFILE' },
+          { text: '🏛️ Menu Utama', callbackData: 'MAIN_MENU' },
+        ],
+      ]
+    );
+    return;
+  }
+
+  const summary = getCustomerReferralSummary(resolved.customer.id);
+  const cfg = summary.config;
+
+  const inviterSection = summary.referredBy
+    ? `• Pengundang Anda: *${summary.referredBy.displayId}*` +
+      (summary.referredBy.referralCode ? ` (\`${summary.referredBy.referralCode}\`)` : '')
+    : summary.canClaimCode
+      ? `• Pengundang: Belum terhubung` +
+        (summary.claimDeadlineAt
+          ? ` (dapat klaim s/d ${formatBotTimestamp(summary.claimDeadlineAt, config.timezone)} & sebelum transaksi pertama)`
+          : ' (sebelum transaksi pertama)')
+      : `• Status Klaim: ${summary.claimBlockedReason || 'Tidak tersedia'}`;
+
+  const buttons: TelegramInlineButton[][] = [];
+  if (summary.canClaimCode && !params.dryRun) {
+    buttons.push([{ text: '🎁 Masukkan Kode Pengundang', callbackData: 'PROF_REFERRAL_CLAIM' }]);
+  }
+  buttons.push([
+    { text: '🗒️ Riwayat Komisi', callbackData: 'PROF_REFERRAL_HIST_1' },
+    { text: '📘 Panduan Referral', callbackData: 'GUIDE_program-referral' },
+  ]);
+  buttons.push([
+    { text: '👤 Kembali ke Profil', callbackData: 'MY_PROFILE' },
+    { text: '🏛️ Menu Utama', callbackData: 'MAIN_MENU' },
+  ]);
+
   await transport.reply(
     `🤝 *Program Referral*\n\n` +
-      `Maaf Kak, fitur *Program Referral* saat ini masih *dalam tahap pengembangan* dan belum tersedia untuk digunakan.\n\n` +
-      `Kami akan segera menginformasikan apabila fitur ini sudah resmi aktif.`,
+      `*Kode & Tautan Undangan Anda*\n` +
+      `• Kode Referral Anda: \`${summary.referralCode}\`\n` +
+      (summary.shareLink ? `• Tautan Undangan: ${summary.shareLink}\n` : '') +
+      `🔹 Bagikan kode/tautan ini ke teman baru. Komisi masuk otomatis ke *Saldo Akun* tiap teman menyelesaikan transaksi sukses.\n\n` +
+      `*Ketentuan Aktif*\n` +
+      `• Status: ${cfg.enabled ? 'Aktif' : 'Nonaktif Sementara'}\n` +
+      `• Skema: ${formatReferralRuleSummary(cfg)}\n\n` +
+      `*Statistik Anda*\n` +
+      `• Teman Terundang: *${summary.stats.totalInvited}* orang (${summary.stats.activeInvited} aktif transaksi)\n` +
+      `• Total Transaksi Berkomisi: *${summary.stats.totalCommissionCount}x*\n` +
+      `• Total Komisi Diterima: *${formatRupiah(summary.stats.totalCommissionEarned)}*\n\n` +
+      `*Status Pengundang*\n` +
+      `${inviterSection}`,
+    buttons
+  );
+}
+
+export async function promptTelegramReferralClaim(
+  transport: TelegramReplyTransport,
+  params: { userId: string; username?: string | null; dryRun?: boolean }
+): Promise<void> {
+  if (params.dryRun) {
+    await transport.reply(
+      '🎁 *Masukkan Kode Pengundang*\n\n_[Mode Demo: pengklaiman kode referral dinonaktifkan pada pratinjau]_',
+      [
+        [
+          { text: '◀️ Kembali ke Referral', callbackData: 'PROF_REFERRAL' },
+          { text: '🏛️ Menu Utama', callbackData: 'MAIN_MENU' },
+        ],
+      ]
+    );
+    return;
+  }
+
+  const resolved = resolveOrCreateCustomer({
+    platform: 'TELEGRAM',
+    platformUserId: params.userId,
+    platformUsername: params.username ?? null,
+  });
+  const summary = getCustomerReferralSummary(resolved.customer.id);
+  if (!summary.canClaimCode) {
+    await transport.reply(
+      `🎁 *Klaim Kode Pengundang*\n\nAkun Anda saat ini belum dapat mengklaim kode pengundang: ${summary.claimBlockedReason || 'Tidak memenuhi syarat'}.`,
+      [
+        [
+          { text: '◀️ Kembali ke Referral', callbackData: 'PROF_REFERRAL' },
+          { text: '🏛️ Menu Utama', callbackData: 'MAIN_MENU' },
+        ],
+      ]
+    );
+    return;
+  }
+
+  setBotSession('TELEGRAM', params.userId, { mode: 'AWAITING_REFERRAL_CODE', updatedAt: Date.now() }, params.dryRun);
+  await transport.reply(
+    `🎁 *Masukkan Kode Pengundang*\n\n` +
+      `Kirimkan *kode referral* teman yang mengundang Anda sekarang (contoh: \`REF8K2M9Q\`).\n\n` +
+      `🔹 Hanya berlaku untuk pengguna baru sebelum transaksi pertama dan tidak boleh menggunakan kode sendiri.`,
     [
       [
-        { text: '👤 Kembali ke Profil', callbackData: 'MY_PROFILE' },
-        { text: '◀️ Menu Utama', callbackData: 'MAIN_MENU' },
+        { text: '◀️ Batal', callbackData: 'PROF_REFERRAL' },
+        { text: '🏛️ Menu Utama', callbackData: 'MAIN_MENU' },
       ],
     ]
+  );
+}
+
+export async function handleTelegramReferralClaimCommand(
+  transport: TelegramReplyTransport,
+  params: { userId: string; username?: string | null; code?: string; dryRun?: boolean }
+): Promise<void> {
+  clearBotSession('TELEGRAM', params.userId, params.dryRun);
+  if (!params.code || !params.code.trim()) {
+    await sendTelegramReferralNotice(transport, {
+      userId: params.userId,
+      username: params.username,
+      dryRun: params.dryRun,
+    });
+    return;
+  }
+
+  if (params.dryRun) {
+    await transport.reply(
+      `_[Mode Demo: pratinjau klaim kode referral \`${params.code.trim().toUpperCase()}\` tidak menyimpan perubahan ke database]_`,
+      [
+        [
+          { text: '◀️ Kembali ke Referral', callbackData: 'PROF_REFERRAL' },
+          { text: '🏛️ Menu Utama', callbackData: 'MAIN_MENU' },
+        ],
+      ]
+    );
+    return;
+  }
+
+  const resolved = resolveOrCreateCustomer({
+    platform: 'TELEGRAM',
+    platformUserId: params.userId,
+    platformUsername: params.username ?? null,
+  });
+  const outcome = claimReferralCode({
+    customerId: resolved.customer.id,
+    rawCode: params.code,
+  });
+
+  if (!outcome.ok) {
+    await transport.reply(
+      `❌ *Gagal Memasang Kode Referral*\n\n${outcome.errorMessage || 'Kode referral tidak dapat digunakan.'}`,
+      [
+        [
+          { text: '◀️ Kembali ke Referral', callbackData: 'PROF_REFERRAL' },
+          { text: '🏛️ Menu Utama', callbackData: 'MAIN_MENU' },
+        ],
+      ]
+    );
+    return;
+  }
+
+  const statusLine = outcome.alreadyBound
+    ? `Akun Anda memang sudah terhubung dengan pengundang *${outcome.referrerDisplayId}* (\`${outcome.referralCode}\`).`
+    : `Kode referral \`${outcome.referralCode}\` berhasil dipasang! Pengundang Anda: *${outcome.referrerDisplayId}*.`;
+
+  await transport.reply(
+    `✅ *Referral Berhasil Terhubung*\n\n${statusLine}\n\nSelamat bertransaksi!`,
+    [
+      [
+        { text: '💠 Beli Layanan', callbackData: 'CAT_LIST' },
+        { text: '🤝 Lihat Program Referral', callbackData: 'PROF_REFERRAL' },
+      ],
+      [{ text: '🏛️ Menu Utama', callbackData: 'MAIN_MENU' }],
+    ]
+  );
+}
+
+export async function sendTelegramReferralHistoryPage(
+  transport: TelegramReplyTransport,
+  params: { userId: string; username?: string | null; page?: number; dryRun?: boolean }
+): Promise<void> {
+  clearBotSession('TELEGRAM', params.userId, params.dryRun);
+  const resolved = params.dryRun
+    ? findCustomerByPlatform({ platform: 'TELEGRAM', platformUserId: params.userId })
+    : resolveOrCreateCustomer({
+        platform: 'TELEGRAM',
+        platformUserId: params.userId,
+        platformUsername: params.username ?? null,
+      });
+
+  if (!resolved) {
+    await transport.reply(
+      `🗒️ *Riwayat Komisi Referral*\n\nBelum ada komisi referral yang tercatat.`,
+      [
+        [
+          { text: '◀️ Kembali ke Referral', callbackData: 'PROF_REFERRAL' },
+          { text: '🏛️ Menu Utama', callbackData: 'MAIN_MENU' },
+        ],
+      ]
+    );
+    return;
+  }
+
+  const history = getCustomerReferralCommissionsPaginated(resolved.customer.id, params.page ?? 1, 5);
+  if (history.items.length === 0) {
+    await transport.reply(
+      `🗒️ *Riwayat Komisi Referral*\n\nBelum ada komisi referral masuk. Bagikan kode Anda dari menu *Program Referral* untuk mulai mengumpulkan komisi saldo.`,
+      [
+        [
+          { text: '◀️ Kembali ke Referral', callbackData: 'PROF_REFERRAL' },
+          { text: '🏛️ Menu Utama', callbackData: 'MAIN_MENU' },
+        ],
+      ]
+    );
+    return;
+  }
+
+  const startNum = (history.pagination.page - 1) * history.pagination.limit;
+  const blocks = history.items.map((item, idx) => {
+    const timeStr = formatBotTimestamp(item.created_at, config.timezone);
+    return (
+      `*${startNum + idx + 1}.* +*${formatRupiah(item.commission_amount)}*\n` +
+      `   • Teman: ${item.referred_display_id}\n` +
+      `   • Produk: ${item.product_name_snapshot || '-'}\n` +
+      `   • Transaksi: ${item.transaction_id} · Ledger: ${item.ledger_id}\n` +
+      `   • Waktu: ${timeStr}`
+    );
+  });
+
+  const buttons: TelegramInlineButton[][] = [];
+  if (history.pagination.totalPages > 1) {
+    const navRow: TelegramInlineButton[] = [];
+    if (history.pagination.page > 1) {
+      navRow.push({
+        text: '◀️ Prev',
+        callbackData: `PROF_REFERRAL_HIST_${history.pagination.page - 1}`,
+      });
+    }
+    navRow.push({
+      text: `🗒️ ${history.pagination.page}/${history.pagination.totalPages}`,
+      callbackData: `PROF_REFERRAL_HIST_${history.pagination.page}`,
+    });
+    if (history.pagination.page < history.pagination.totalPages) {
+      navRow.push({
+        text: 'Next ▶️',
+        callbackData: `PROF_REFERRAL_HIST_${history.pagination.page + 1}`,
+      });
+    }
+    buttons.push(navRow);
+  }
+  buttons.push([
+    { text: '◀️ Kembali ke Referral', callbackData: 'PROF_REFERRAL' },
+    { text: '🏛️ Menu Utama', callbackData: 'MAIN_MENU' },
+  ]);
+
+  await transport.reply(
+    `🗒️ *Riwayat Komisi Referral*\n\n` +
+      `• Halaman *${history.pagination.page}/${history.pagination.totalPages}* (${history.pagination.total} komisi)\n\n` +
+      `${blocks.join('\n\n')}`,
+    buttons
   );
 }
 
@@ -698,7 +990,7 @@ export async function sendTelegramAccountSettings(
       actionRow,
       [
         { text: '👤 Kembali ke Profil', callbackData: 'MY_PROFILE' },
-        { text: '◀️ Menu Utama', callbackData: 'MAIN_MENU' },
+        { text: '🏛️ Menu Utama', callbackData: 'MAIN_MENU' },
       ],
     ]
   );
@@ -727,7 +1019,7 @@ export async function confirmTelegramAccountUnlink(
   if (params.dryRun) {
     await transport.reply(
       '[Mode Demo] Simulasi putus tautan Telegram — identitas nyata tidak diubah.',
-      [[{ text: '⚙️ Pengaturan Akun', callbackData: 'PROF_SETTINGS' }, { text: '◀️ Menu Utama', callbackData: 'MAIN_MENU' }]]
+      [[{ text: '⚙️ Pengaturan Akun', callbackData: 'PROF_SETTINGS' }, { text: '🏛️ Menu Utama', callbackData: 'MAIN_MENU' }]]
     );
     return;
   }
@@ -743,7 +1035,7 @@ export async function confirmTelegramAccountUnlink(
     [
       [
         { text: '👤 Kembali ke Profil', callbackData: 'MY_PROFILE' },
-        { text: '◀️ Menu Utama', callbackData: 'MAIN_MENU' },
+        { text: '🏛️ Menu Utama', callbackData: 'MAIN_MENU' },
       ],
     ]
   );
@@ -756,7 +1048,7 @@ export async function sendTelegramGuide(
   if (guides.length === 0) {
     await transport.reply(
       `📘 *Pusat Panduan — ${config.shopName}*\n\nBelum ada topik panduan yang dipublikasikan saat ini.`,
-      [[{ text: '◀️ Menu Utama', callbackData: 'MAIN_MENU' }]]
+      [[{ text: '🏛️ Menu Utama', callbackData: 'MAIN_MENU' }]]
     );
     return;
   }
@@ -765,7 +1057,7 @@ export async function sendTelegramGuide(
   const buttons: TelegramInlineButton[][] = guides.map((g) => [
     { text: `${g.icon} ${g.title}`, callbackData: `GUIDE_${g.slug}` },
   ]);
-  buttons.push([{ text: '◀️ Menu Utama', callbackData: 'MAIN_MENU' }]);
+  buttons.push([{ text: '🏛️ Menu Utama', callbackData: 'MAIN_MENU' }]);
 
   await transport.reply(
     `📘 *Pusat Panduan — ${config.shopName}*\n\n` +
@@ -791,7 +1083,7 @@ export async function sendTelegramGuideDetail(
     [
       [
         { text: '📘 Daftar Panduan', callbackData: 'HELP' },
-        { text: '◀️ Menu Utama', callbackData: 'MAIN_MENU' },
+        { text: '🏛️ Menu Utama', callbackData: 'MAIN_MENU' },
       ],
     ]
   );
@@ -835,7 +1127,7 @@ export async function sendTelegramHistoryPage(
         filterRow,
         [
           { text: '👤 Kembali ke Profil', callbackData: 'MY_PROFILE' },
-          { text: '◀️ Menu Utama', callbackData: 'MAIN_MENU' },
+          { text: '🏛️ Menu Utama', callbackData: 'MAIN_MENU' },
         ],
       ]
     );
@@ -865,7 +1157,7 @@ export async function sendTelegramHistoryPage(
         filterRow,
         [
           { text: '👤 Kembali ke Profil', callbackData: 'MY_PROFILE' },
-          { text: '◀️ Menu Utama', callbackData: 'MAIN_MENU' },
+          { text: '🏛️ Menu Utama', callbackData: 'MAIN_MENU' },
         ],
       ]
     );
@@ -923,7 +1215,7 @@ export async function sendTelegramHistoryPage(
 
   buttons.push([
     { text: '👤 Kembali ke Profil', callbackData: 'MY_PROFILE' },
-    { text: '◀️ Menu Utama', callbackData: 'MAIN_MENU' },
+    { text: '🏛️ Menu Utama', callbackData: 'MAIN_MENU' },
   ]);
 
   await transport.reply(
@@ -955,7 +1247,7 @@ export async function sendTelegramTransactionDetail(
       [
         [
           { text: '🗂️ Riwayat Transaksi', callbackData: 'MY_HISTORY' },
-          { text: '◀️ Menu Utama', callbackData: 'MAIN_MENU' },
+          { text: '🏛️ Menu Utama', callbackData: 'MAIN_MENU' },
         ],
       ]
     );
@@ -989,7 +1281,7 @@ export async function sendTelegramTransactionDetail(
   }
   buttons.push([
     { text: '◀️ Kembali ke Riwayat', callbackData: 'MY_HISTORY' },
-    { text: '◀️ Menu Utama', callbackData: 'MAIN_MENU' },
+    { text: '🏛️ Menu Utama', callbackData: 'MAIN_MENU' },
   ]);
 
   await transport.reply(
@@ -1015,7 +1307,7 @@ export async function sendTelegramContactAdmin(transport: TelegramReplyTransport
   }
   rows.push([
     { text: '💬 Tiket Bantuan', callbackData: 'TICKET_NEW' },
-    { text: '◀️ Menu Utama', callbackData: 'MAIN_MENU' },
+    { text: '🏛️ Menu Utama', callbackData: 'MAIN_MENU' },
   ]);
   await transport.reply(formatContactAdminMessage(config), rows);
 }
@@ -1052,7 +1344,7 @@ export async function handleTelegramVoucherCommand(
       [
         [
           { text: '🔄 Coba Lagi', callbackData: 'REDEEM_VOUCHER' },
-          { text: '◀️ Menu Utama', callbackData: 'MAIN_MENU' },
+          { text: '🏛️ Menu Utama', callbackData: 'MAIN_MENU' },
         ],
       ]
     );
@@ -1063,7 +1355,7 @@ export async function handleTelegramVoucherCommand(
   await transport.reply(formatVoucherSuccessMessage(check.coupon, config.timezone), [
     [
       { text: '💠 Daftar Produk', callbackData: 'PROD_PAGE_1' },
-      { text: '◀️ Menu Utama', callbackData: 'MAIN_MENU' },
+      { text: '🏛️ Menu Utama', callbackData: 'MAIN_MENU' },
     ],
   ]);
 }
@@ -1073,7 +1365,7 @@ export async function sendTelegramCategoryList(transport: TelegramReplyTransport
   if (cats.length === 0) {
     await transport.reply(
       '💠 *Kategori Produk*\n\nMaaf Kak, belum ada kategori produk aktif saat ini. Silakan coba lagi nanti ya.',
-      [[{ text: '◀️ Menu Utama', callbackData: 'MAIN_MENU' }]]
+      [[{ text: '🏛️ Menu Utama', callbackData: 'MAIN_MENU' }]]
     );
     return;
   }
@@ -1088,7 +1380,7 @@ export async function sendTelegramCategoryList(transport: TelegramReplyTransport
   ]);
   buttons.push([
     { text: '🏷️ Redeem Voucher', callbackData: 'REDEEM_VOUCHER' },
-    { text: '◀️ Menu Utama', callbackData: 'MAIN_MENU' },
+    { text: '🏛️ Menu Utama', callbackData: 'MAIN_MENU' },
   ]);
   await transport.reply(
     `💠 *Kategori Produk*\n\nPilih kategori produk yang ingin Kakak pesan:`,
@@ -1116,7 +1408,7 @@ function buildBrandPickerButtons(
     { text: '🔍 Cari Produk', callbackData: 'CARI_PRODUK' },
     { text: '💠 Kategori Lain', callbackData: 'CAT_LIST' },
   ]);
-  buttons.push([{ text: '◀️ Menu Utama', callbackData: 'MAIN_MENU' }]);
+  buttons.push([{ text: '🏛️ Menu Utama', callbackData: 'MAIN_MENU' }]);
   return buttons;
 }
 
@@ -1142,7 +1434,7 @@ function buildSeriesPickerButtons(
   ]);
   buttons.push([
     { text: '💠 Kategori Lain', callbackData: 'CAT_LIST' },
-    { text: '◀️ Menu Utama', callbackData: 'MAIN_MENU' },
+    { text: '🏛️ Menu Utama', callbackData: 'MAIN_MENU' },
   ]);
   return buttons;
 }
@@ -1173,7 +1465,7 @@ function buildDurationPickerButtons(
   buttons.push(navRow);
   buttons.push([
     { text: '🔍 Cari Produk', callbackData: 'CARI_SCOPE' },
-    { text: '◀️ Menu Utama', callbackData: 'MAIN_MENU' },
+    { text: '🏛️ Menu Utama', callbackData: 'MAIN_MENU' },
   ]);
   return buttons;
 }
@@ -1462,7 +1754,7 @@ export async function sendTelegramProductPage(
     ]);
     emptyNav.push([
       { text: '🗂️ Semua Produk', callbackData: 'PROD_PAGE_1' },
-      { text: '◀️ Menu Utama', callbackData: 'MAIN_MENU' },
+      { text: '🏛️ Menu Utama', callbackData: 'MAIN_MENU' },
     ]);
 
     await transport.reply(
@@ -1592,14 +1884,14 @@ export async function sendTelegramProductPage(
     ]);
     buttons.push([
       { text: '💠 Kategori', callbackData: 'CAT_LIST' },
-      { text: '◀️ Menu Utama', callbackData: 'MAIN_MENU' },
+      { text: '🏛️ Menu Utama', callbackData: 'MAIN_MENU' },
     ]);
   } else {
     buttons.push([
       { text: '🔍 Cari Produk', callbackData: 'CARI_PRODUK' },
       { text: '💠 Kategori', callbackData: 'CAT_LIST' },
     ]);
-    buttons.push([{ text: '◀️ Menu Utama', callbackData: 'MAIN_MENU' }]);
+    buttons.push([{ text: '🏛️ Menu Utama', callbackData: 'MAIN_MENU' }]);
   }
 
   const filterLabels: string[] = [];
@@ -1843,7 +2135,7 @@ export async function executeTelegramOrder(
               { text: '🔍 Cek Status Invoice', callbackData: `STATUS_${a.transaction_id}` },
               { text: '✖️ Batalkan Pesanan', callbackData: `CANCEL_TX_${a.transaction_id}` },
             ],
-            [{ text: '◀️ Menu Utama', callbackData: 'MAIN_MENU' }],
+            [{ text: '🏛️ Menu Utama', callbackData: 'MAIN_MENU' }],
           ]
         );
         return;
@@ -1877,7 +2169,7 @@ export async function executeTelegramOrder(
             : ''),
         [
           [{ text: '🔍 Cek Status Pesanan', callbackData: `STATUS_${tx.transaction_id}` }],
-          [{ text: '◀️ Menu Utama', callbackData: 'MAIN_MENU' }],
+          [{ text: '🏛️ Menu Utama', callbackData: 'MAIN_MENU' }],
         ]
       );
       return;
@@ -1912,7 +2204,7 @@ export async function executeTelegramOrder(
         { text: '🔍 Cek Status Pembayaran', callbackData: `STATUS_${tx.transaction_id}` },
         { text: '✖️ Batalkan Pesanan', callbackData: `CANCEL_TX_${tx.transaction_id}` },
       ],
-      [{ text: '◀️ Menu Utama', callbackData: 'MAIN_MENU' }],
+      [{ text: '🏛️ Menu Utama', callbackData: 'MAIN_MENU' }],
     ];
 
     if (transport.sendQris) {
@@ -1959,7 +2251,7 @@ export async function handleTelegramOrderCancellation(
             { text: '🔍 Cek Status Pembayaran', callbackData: `STATUS_${res.transaction.transaction_id}` },
             { text: '🔄 Coba Batalkan Lagi', callbackData: `CANCEL_TX_${res.transaction.transaction_id}` },
           ],
-          [{ text: '◀️ Menu Utama', callbackData: 'MAIN_MENU' }],
+          [{ text: '🏛️ Menu Utama', callbackData: 'MAIN_MENU' }],
         ]
       : TG_NAV_BACK_BUTTONS;
     await transport.reply(res.errorMessage || 'Maaf Kak, pesanan belum dapat dibatalkan.', buttons);
@@ -2314,6 +2606,16 @@ export async function dispatchTelegramCommand(
       return;
     }
 
+    if (session?.mode === 'AWAITING_REFERRAL_CODE') {
+      await handleTelegramReferralClaimCommand(transport, {
+        userId: input.userId,
+        username: input.username,
+        code: parts[0],
+        dryRun,
+      });
+      return;
+    }
+
     if (cmd === 'profil' || cmd === 'profile') {
       await sendTelegramProfile(transport, {
         userId: input.userId,
@@ -2373,13 +2675,38 @@ export async function dispatchTelegramCommand(
       await sendTelegramGuide(transport);
       return;
     }
+
+    let referralBanner: string | null = null;
+    if (cmd === 'start' && !dryRun) {
+      const startRefCode = extractReferralStartPayload(args);
+      if (startRefCode) {
+        const resolved = resolveOrCreateCustomer({
+          platform: 'TELEGRAM',
+          platformUserId: input.userId,
+          platformUsername: input.username ?? null,
+        });
+        const claimRes = claimReferralCode({
+          customerId: resolved.customer.id,
+          rawCode: startRefCode,
+        });
+        if (claimRes.ok) {
+          referralBanner = claimRes.alreadyBound
+            ? `🤝 Tautan referral aktif: Anda terhubung dengan pengundang *${claimRes.referrerDisplayId}* (\`${claimRes.referralCode}\`).`
+            : `✅ *Undangan Referral Diterima!* Akun Anda terhubung ke pengundang *${claimRes.referrerDisplayId}* (\`${claimRes.referralCode}\`).`;
+        } else if (claimRes.errorMessage) {
+          referralBanner = `ℹ️ *Catatan Referral:* ${claimRes.errorMessage}`;
+        }
+      }
+    }
+
     await sendTelegramMainMenu(
       transport,
       input.userId,
       input.username,
       dryRun,
       input.displayName,
-      options?.demoAdmin
+      options?.demoAdmin,
+      referralBanner
     );
     return;
   }
@@ -2396,6 +2723,24 @@ export async function dispatchTelegramCommand(
       username: input.username,
       dryRun,
     });
+    return;
+  }
+
+  if (cmd === 'referral' || cmd === 'reff' || cmd === 'ref') {
+    if (args[0]) {
+      await handleTelegramReferralClaimCommand(transport, {
+        userId: input.userId,
+        username: input.username,
+        code: args[0],
+        dryRun,
+      });
+    } else {
+      await sendTelegramReferralNotice(transport, {
+        userId: input.userId,
+        username: input.username,
+        dryRun,
+      });
+    }
     return;
   }
 
@@ -2547,7 +2892,7 @@ export async function dispatchTelegramCommand(
           : `Kode Penghubung Akun (Simulasi Demo, berlaku ${config.accountLinking.codeExpiryMinutes} menit):\n\n` +
               `hubungkan DEMO-123456\n\n` +
               `Kirim perintah di atas ke Bot WhatsApp kami.\n[Mode Demo: token tidak dibuat di database]`,
-        [[{ text: '◀️ Menu Utama', callbackData: 'MAIN_MENU' }]]
+        [[{ text: '🏛️ Menu Utama', callbackData: 'MAIN_MENU' }]]
       );
       return;
     }
@@ -2560,7 +2905,7 @@ export async function dispatchTelegramCommand(
       if (!res.ok) {
         await transport.reply(
           res.errorMessage || 'Maaf Kak, gagal membuat kode penghubung.',
-          [[{ text: '◀️ Menu Utama', callbackData: 'MAIN_MENU' }]]
+          [[{ text: '🏛️ Menu Utama', callbackData: 'MAIN_MENU' }]]
         );
         return;
       }
@@ -2568,7 +2913,7 @@ export async function dispatchTelegramCommand(
         `Kode Penghubung Akun (berlaku ${config.accountLinking.codeExpiryMinutes} menit):\n\n` +
           `hubungkan ${res.code}\n\n` +
           `Kirim perintah di atas ke Bot WhatsApp kami. Jangan bagikan kode ini kepada siapa pun ya Kak.`,
-        [[{ text: '◀️ Menu Utama', callbackData: 'MAIN_MENU' }]]
+        [[{ text: '🏛️ Menu Utama', callbackData: 'MAIN_MENU' }]]
       );
       return;
     }
@@ -2584,7 +2929,7 @@ export async function dispatchTelegramCommand(
       verify.ok
         ? `Yeay! Akun Telegram Kakak berhasil dihubungkan ke akun ${verify.linkedDisplayId || '-'}.`
         : verify.errorMessage || 'Maaf Kak, gagal menghubungkan akun.',
-      [[{ text: '◀️ Menu Utama', callbackData: 'MAIN_MENU' }]]
+      [[{ text: '🏛️ Menu Utama', callbackData: 'MAIN_MENU' }]]
     );
     return;
   }
@@ -2593,7 +2938,7 @@ export async function dispatchTelegramCommand(
     if (dryRun) {
       await transport.reply(
         '[Mode Demo] Simulasi unlink Telegram — identitas nyata tidak diubah.',
-        [[{ text: '◀️ Menu Utama', callbackData: 'MAIN_MENU' }]]
+        [[{ text: '🏛️ Menu Utama', callbackData: 'MAIN_MENU' }]]
       );
       return;
     }
@@ -2603,7 +2948,7 @@ export async function dispatchTelegramCommand(
     });
     await transport.reply(
       res.ok ? 'Identitas Telegram berhasil di-unlink.' : res.errorMessage || 'Maaf, gagal unlink.',
-      [[{ text: '◀️ Menu Utama', callbackData: 'MAIN_MENU' }]]
+      [[{ text: '🏛️ Menu Utama', callbackData: 'MAIN_MENU' }]]
     );
     return;
   }
@@ -2624,7 +2969,7 @@ export async function dispatchTelegramCommand(
     if (!admin) {
       await transport.reply(
         'Maaf, akses ditolak karena akun Anda tidak terdaftar sebagai admin.',
-        [[{ text: '◀️ Buka Menu Pelanggan', callbackData: 'MAIN_MENU' }]]
+        [[{ text: '🏛️ Buka Menu Pelanggan', callbackData: 'MAIN_MENU' }]]
       );
       return;
     }
@@ -2635,7 +2980,7 @@ export async function dispatchTelegramCommand(
   if (cmd === 'transaksi') {
     const admin = resolveAdmin();
     if (!admin || !checkAdminPermission(admin, 'transactions:read')) {
-      await transport.reply('Maaf, akses ditolak.', [[{ text: '◀️ Menu Utama', callbackData: 'MAIN_MENU' }]]);
+      await transport.reply('Maaf, akses ditolak.', [[{ text: '🏛️ Menu Utama', callbackData: 'MAIN_MENU' }]]);
       return;
     }
     const page = Number(args[0]) || 1;

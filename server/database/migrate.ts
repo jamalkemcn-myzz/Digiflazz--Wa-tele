@@ -861,6 +861,159 @@ const MIGRATIONS: Migration[] = [
       }
     },
   },
+  {
+    id: '014',
+    name: 'add_referral_program',
+    requiresForeignKeysOff: true,
+    up: (db) => {
+      const now = new Date().toISOString();
+
+      db.exec(`
+        ALTER TABLE customers ADD COLUMN referral_code TEXT;
+        ALTER TABLE customers ADD COLUMN referred_by_customer_id INTEGER REFERENCES customers(id) ON DELETE SET NULL;
+        ALTER TABLE customers ADD COLUMN referred_at TEXT;
+
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_customers_referral_code
+          ON customers(referral_code)
+          WHERE referral_code IS NOT NULL;
+        CREATE INDEX IF NOT EXISTS idx_customers_referred_by
+          ON customers(referred_by_customer_id);
+
+        DROP TRIGGER IF EXISTS prevent_refund_ledger_update;
+        DROP TRIGGER IF EXISTS prevent_refund_ledger_delete;
+
+        CREATE TABLE refund_ledger_new (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          ledger_id TEXT NOT NULL UNIQUE,
+          customer_id INTEGER NOT NULL REFERENCES customers(id) ON DELETE RESTRICT,
+          transaction_id TEXT REFERENCES transactions(transaction_id) ON DELETE RESTRICT,
+          entry_type TEXT NOT NULL CHECK(entry_type IN (
+            'REFUND_CREDIT',
+            'MANUAL_ADJUSTMENT_CREDIT',
+            'MANUAL_ADJUSTMENT_DEBIT',
+            'ORDER_PAYMENT_DEBIT',
+            'REFERRAL_COMMISSION_CREDIT'
+          )),
+          amount INTEGER NOT NULL,
+          description TEXT NOT NULL,
+          actor_id TEXT NOT NULL,
+          actor_source TEXT NOT NULL,
+          created_at TEXT NOT NULL
+        );
+
+        INSERT INTO refund_ledger_new (
+          id, ledger_id, customer_id, transaction_id, entry_type,
+          amount, description, actor_id, actor_source, created_at
+        )
+        SELECT
+          id, ledger_id, customer_id, transaction_id, entry_type,
+          amount, description, actor_id, actor_source, created_at
+        FROM refund_ledger;
+
+        DROP TABLE refund_ledger;
+        ALTER TABLE refund_ledger_new RENAME TO refund_ledger;
+
+        CREATE INDEX IF NOT EXISTS idx_refund_ledger_customer ON refund_ledger(customer_id);
+
+        CREATE TRIGGER IF NOT EXISTS prevent_refund_ledger_update
+        BEFORE UPDATE ON refund_ledger
+        BEGIN
+          SELECT RAISE(ABORT, 'refund_ledger is immutable and cannot be updated');
+        END;
+
+        CREATE TRIGGER IF NOT EXISTS prevent_refund_ledger_delete
+        BEFORE DELETE ON refund_ledger
+        BEGIN
+          SELECT RAISE(ABORT, 'refund_ledger is immutable and cannot be deleted');
+        END;
+
+        CREATE TABLE IF NOT EXISTS referral_commissions (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          commission_id TEXT NOT NULL UNIQUE,
+          referrer_customer_id INTEGER NOT NULL REFERENCES customers(id) ON DELETE RESTRICT,
+          referred_customer_id INTEGER NOT NULL REFERENCES customers(id) ON DELETE RESTRICT,
+          transaction_id TEXT NOT NULL UNIQUE REFERENCES transactions(transaction_id) ON DELETE RESTRICT,
+          transaction_amount INTEGER NOT NULL,
+          margin_snapshot INTEGER NOT NULL,
+          commission_amount INTEGER NOT NULL,
+          ledger_id TEXT NOT NULL,
+          created_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_referral_commissions_referrer
+          ON referral_commissions(referrer_customer_id, id DESC);
+        CREATE INDEX IF NOT EXISTS idx_referral_commissions_referred
+          ON referral_commissions(referred_customer_id);
+      `);
+
+      const existingCustomers = db
+        .prepare('SELECT id, referral_code FROM customers ORDER BY id ASC')
+        .all() as Array<{ id: number; referral_code: string | null }>;
+      const usedCodes = new Set<string>();
+      for (const c of existingCustomers) {
+        if (c.referral_code) usedCodes.add(c.referral_code.toUpperCase());
+      }
+      const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+      const updateCodeStmt = db.prepare('UPDATE customers SET referral_code = ? WHERE id = ?');
+      for (const c of existingCustomers) {
+        if (c.referral_code) continue;
+        let code = '';
+        do {
+          const bytes = crypto.randomBytes(6);
+          let suffix = '';
+          for (let i = 0; i < 6; i++) {
+            suffix += alphabet[bytes[i] % alphabet.length];
+          }
+          code = `REF${suffix}`;
+        } while (usedCodes.has(code));
+        usedCodes.add(code);
+        updateCodeStmt.run(code, c.id);
+      }
+
+      const defaultReferralConfig = JSON.stringify({
+        enabled: true,
+        commissionMode: 'PERCENT_MARGIN',
+        commissionPercent: 20,
+        commissionFixed: 300,
+        minMargin: 500,
+        maxCommissionPerTx: 2500,
+        maxRewardedTxPerInvitee: 0,
+        claimWindowHours: 24,
+        updatedAt: now,
+      });
+
+      db.prepare(
+        `INSERT OR IGNORE INTO settings (setting_key, setting_value, updated_at)
+         VALUES ('referral_config', ?, ?)`
+      ).run(defaultReferralConfig, now);
+
+      db.prepare(
+        `INSERT OR IGNORE INTO guides (slug, title, summary, content, icon, sort_order, is_active, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)`
+      ).run(
+        'program-referral',
+        'Program Referral & Komisi',
+        'Cara mengajak teman, klaim kode pengundang, syarat komisi aman, dan pencairan ke saldo.',
+        `*Cara Kerja Program Referral*\n` +
+          `1. Buka menu *Profil Saya → Program Referral* untuk menyalin kode unik atau tautan undangan Telegram Anda.\n` +
+          `2. Teman baru yang membuka tautan undangan atau memasukkan kode referral Anda sebelum transaksi pertama akan terhubung ke akun Anda.\n` +
+          `3. Setiap kali teman menyelesaikan transaksi berstatus *Berhasil* yang memenuhi syarat margin minimum, Anda otomatis memperoleh komisi langsung ke *Saldo Akun*.\n\n` +
+          `*Ketentuan & Keamanan*\n` +
+          `• Klaim kode pengundang hanya berlaku untuk akun baru dalam batas waktu klaim dan sebelum transaksi pertama.\n` +
+          `• Tidak diperbolehkan mengundang akun milik sendiri (termasuk akun WhatsApp dan Telegram yang terhubung).\n` +
+          `• Komisi masuk ke saldo akun hanya setelah transaksi teman benar-benar *Berhasil* dan aman secara margin produk.`,
+        '🤝',
+        60,
+        now,
+        now
+      );
+
+      const fkViolations = db.pragma('foreign_key_check') as unknown[];
+      if (fkViolations.length > 0) {
+        throw new Error(`Migration 014 foreign_key_check failed: ${JSON.stringify(fkViolations)}`);
+      }
+    },
+  },
 ];
 
 export function runMigrations(customDb?: Database.Database): void {
@@ -930,6 +1083,7 @@ export function verifyDatabaseIntegrity(customDb?: Database.Database): boolean {
     'support_tickets',
     'support_ticket_messages',
     'guides',
+    'referral_commissions',
   ];
 
   const rows = db

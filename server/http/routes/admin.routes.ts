@@ -97,6 +97,7 @@ import { telegramService } from '../../bots/telegram.service';
 import { centralScheduler } from '../../workers/scheduler';
 import { recordAuditLog } from '../../services/audit.service';
 import { runAutomaticMemoryCleanup } from '../../services/memory-cleanup.service';
+import { getReferralAdminOverview, saveReferralConfig } from '../../services/referral.service';
 
 export const adminRouter = Router();
 
@@ -839,8 +840,41 @@ adminRouter.get('/settings', requirePermission('settings:read'), (_req: Request,
       backupFiles: listBackupFiles(),
       backupLogs: listBackupLogs(20),
       admins: listAdmins(),
+      referral: getReferralAdminOverview(15),
     },
   });
+});
+
+adminRouter.get('/referral', requirePermission('settings:read'), (req: Request, res: Response) => {
+  const limit = Number(req.query.limit) || 25;
+  res.json({ ok: true, data: getReferralAdminOverview(limit) });
+});
+
+adminRouter.put('/referral/config', requirePermission('settings:write'), (req: Request, res: Response, next) => {
+  try {
+    saveReferralConfig(
+      {
+        enabled: typeof req.body?.enabled === 'boolean' ? req.body.enabled : undefined,
+        commissionMode: typeof req.body?.commissionMode === 'string' ? req.body.commissionMode : undefined,
+        commissionPercent:
+          req.body?.commissionPercent !== undefined ? Number(req.body.commissionPercent) : undefined,
+        commissionFixed: req.body?.commissionFixed !== undefined ? Number(req.body.commissionFixed) : undefined,
+        minMargin: req.body?.minMargin !== undefined ? Number(req.body.minMargin) : undefined,
+        maxCommissionPerTx:
+          req.body?.maxCommissionPerTx !== undefined ? Number(req.body.maxCommissionPerTx) : undefined,
+        maxRewardedTxPerInvitee:
+          req.body?.maxRewardedTxPerInvitee !== undefined
+            ? Number(req.body.maxRewardedTxPerInvitee)
+            : undefined,
+        claimWindowHours:
+          req.body?.claimWindowHours !== undefined ? Number(req.body.claimWindowHours) : undefined,
+      },
+      { id: req.admin!.username, role: req.admin!.role }
+    );
+    res.json({ ok: true, data: getReferralAdminOverview(15) });
+  } catch (err) {
+    next(err);
+  }
 });
 
 adminRouter.post('/settings/digiflazz-diagnostic', requirePermission('settings:read'), async (req: Request, res: Response) => {

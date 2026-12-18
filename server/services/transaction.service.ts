@@ -38,6 +38,7 @@ import {
   notifyCustomerForTransaction,
 } from './notification.service';
 import { processAutomaticRefund } from './refund.service';
+import { processReferralCommissionForTransaction } from './referral.service';
 import { defaultPaymentGateway, type PaymentGatewayPort } from '../integrations/myzzstore.gateway';
 import { digiflazzService, type DigiflazzService } from '../integrations/digiflazz.service';
 import type { ParsedDigiflazzWebhook } from '../integrations/digiflazz.client';
@@ -402,7 +403,7 @@ export async function createOrder(
           .prepare(
             `SELECT COALESCE(SUM(
                CASE
-                 WHEN entry_type IN ('REFUND_CREDIT', 'MANUAL_ADJUSTMENT_CREDIT') THEN amount
+                 WHEN entry_type IN ('REFUND_CREDIT', 'MANUAL_ADJUSTMENT_CREDIT', 'REFERRAL_COMMISSION_CREDIT') THEN amount
                  WHEN entry_type IN ('MANUAL_ADJUSTMENT_DEBIT', 'ORDER_PAYMENT_DEBIT') THEN -amount
                  ELSE 0
                END
@@ -926,6 +927,16 @@ export function emitSupplierSuccessEffects(
   finishNow: string
 ): void {
   const db = getDb();
+
+  try {
+    processReferralCommissionForTransaction(tx.transaction_id);
+  } catch (err) {
+    logger.warn('Referral commission processing skipped due to error', {
+      service: 'referral',
+      transactionId: tx.transaction_id,
+      details: { error: err instanceof Error ? err.message : 'unknown' },
+    });
+  }
 
   notifyCustomerForTransaction({
     transactionId: tx.transaction_id,
