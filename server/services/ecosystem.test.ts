@@ -7907,6 +7907,7 @@ test('Telegram Profile Dashboard Submenus, History Status Filters, Guide, and Fo
   assert.match(loyaltyRes.replies[0].text, /Poin & Loyalitas/);
   assert.match(loyaltyRes.replies[0].text, /Tier Saat Ini: \*(Bronze|Silver|Gold|Platinum)\*/);
   assert.match(loyaltyRes.replies[0].text, /Total Belanja Sukses:/);
+  assert.equal(/Tingkatan Tier Pelanggan/i.test(loyaltyRes.replies[0].text), false);
 
   const referralRes = await runAction((t) =>
     dispatchTelegramCallback(t, { data: 'PROF_REFERRAL', userId: tgUserId, username })
@@ -8518,7 +8519,7 @@ test('64. Referral program: deep-link claim, anti-self-referral, margin guard, S
   assert.ok(hubFlatButtons.includes('PROF_REFERRAL_LINK'));
   assert.ok(hubFlatButtons.includes('PROF_REFERRAL_FRIENDS_1'));
   assert.ok(hubFlatButtons.includes('PROF_REFERRAL_HIST_1'));
-  assert.ok(hubFlatButtons.includes('PROF_REFERRAL_RULES'));
+  assert.equal(hubFlatButtons.includes('PROF_REFERRAL_RULES'), false);
 
   // Verify Link Referral sub-menu matches ultra-clean copy-paste style with back button
   const { setTelegramBotUsernameForLogs } = await import('./notification.service');
@@ -8564,20 +8565,6 @@ test('64. Referral program: deep-link claim, anti-self-referral, margin guard, S
   assert.match(refFriendsReplies[0].text, /Aktif Transaksi/);
   assert.match(refFriendsReplies[0].text, /Belum Transaksi/);
   assert.match(refFriendsReplies[0].text, /Rp3\.500/);
-
-  // Verify Aturan Program sub-menu hides internal commission margin formula
-  const refRulesReplies: Array<{ text: string }> = [];
-  await dispatchTelegramCallback(
-    {
-      async reply(text) {
-        refRulesReplies.push({ text });
-      },
-      async answerCbQuery() {},
-    },
-    { data: 'PROF_REFERRAL_RULES', userId: referrerTgId, username: 'referrer_boss' }
-  );
-  assert.match(refRulesReplies[0].text, /Aturan Program Referral/);
-  assert.equal(/Skema Komisi:|dari margin|Minimal Margin/i.test(refRulesReplies[0].text), false);
   assert.equal(/Skema Komisi:/i.test(refUiReplies[0].text), false);
 
   const refHistReplies: Array<{ text: string }> = [];

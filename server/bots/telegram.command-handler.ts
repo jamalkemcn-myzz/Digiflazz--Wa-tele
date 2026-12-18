@@ -644,13 +644,7 @@ export async function sendTelegramLoyaltyPage(
       `• Tier Saat Ini: *${summary.tier}*\n` +
       `• Poin Loyalitas: *${summary.loyaltyPoints.toLocaleString('id-ID')} poin*\n` +
       `• Total Belanja Sukses: ${formatRupiah(summary.totalSpent)} (${summary.successCount} transaksi)\n` +
-      `${nextTierLine}\n\n` +
-      `*Tingkatan Tier Pelanggan*\n` +
-      `• Bronze: Rp0 – Rp249.999\n` +
-      `• Silver: minimal Rp250.000\n` +
-      `• Gold: minimal Rp1.000.000\n` +
-      `• Platinum: minimal Rp5.000.000\n` +
-      `🔹 Setiap Rp1.000 transaksi berhasil menghasilkan 1 poin loyalitas.`,
+      `${nextTierLine}`,
     [
       [
         { text: '👤 Kembali ke Profil', callbackData: 'MY_PROFILE' },
@@ -715,31 +709,31 @@ export async function sendTelegramReferralNotice(
       ? `• Pengundang: Belum terhubung`
       : `• Status Klaim: ${summary.claimBlockedReason || 'Tidak tersedia'}`;
 
+  const secondRow: TelegramInlineButton[] = [
+    { text: '🗒️ Riwayat Komisi', callbackData: 'PROF_REFERRAL_HIST_1' },
+  ];
+  if (summary.canClaimCode && !params.dryRun) {
+    secondRow.push({ text: '🎁 Klaim Kode', callbackData: 'PROF_REFERRAL_CLAIM' });
+  }
+
   const buttons: TelegramInlineButton[][] = [
     [
       { text: '🔗 Link Referral', callbackData: 'PROF_REFERRAL_LINK' },
       { text: '👥 Daftar Teman', callbackData: 'PROF_REFERRAL_FRIENDS_1' },
     ],
+    secondRow,
     [
-      { text: '🗒️ Riwayat Komisi', callbackData: 'PROF_REFERRAL_HIST_1' },
-      { text: '📘 Aturan Program', callbackData: 'PROF_REFERRAL_RULES' },
+      { text: '👤 Kembali ke Profil', callbackData: 'MY_PROFILE' },
+      { text: '🏛️ Menu Utama', callbackData: 'MAIN_MENU' },
     ],
   ];
-  if (summary.canClaimCode && !params.dryRun) {
-    buttons.push([{ text: '🎁 Masukkan Kode Pengundang', callbackData: 'PROF_REFERRAL_CLAIM' }]);
-  }
-  buttons.push([
-    { text: '👤 Kembali ke Profil', callbackData: 'MY_PROFILE' },
-    { text: '🏛️ Menu Utama', callbackData: 'MAIN_MENU' },
-  ]);
 
   await transport.reply(
     `🤝 *Program Referral*\n\n` +
       `• Status Program: *${cfg.enabled ? 'Aktif' : 'Nonaktif Sementara'}*\n` +
       `• Teman Terundang: *${summary.stats.totalInvited}* orang (${summary.stats.activeInvited} aktif transaksi)\n` +
       `• Total Komisi: *${formatRupiah(summary.stats.totalCommissionEarned)}* (${summary.stats.totalCommissionCount}x)\n` +
-      `${inviterLine}\n\n` +
-      `🔹 Pilih menu di bawah untuk menyalin link undangan, memantau teman terundang, atau melihat riwayat komisi.`,
+      `${inviterLine}`,
     buttons
   );
 }
@@ -868,67 +862,6 @@ export async function sendTelegramReferralFriendsPage(
     `👥 *Daftar Teman Terundang*\n\n` +
       `• Halaman *${friends.pagination.page}/${friends.pagination.totalPages}* (${summary.stats.totalInvited} teman · ${summary.stats.activeInvited} aktif)\n\n` +
       `${blocks.join('\n\n')}`,
-    buttons
-  );
-}
-
-export async function sendTelegramReferralRulesPage(
-  transport: TelegramReplyTransport,
-  params: { userId: string; username?: string | null; dryRun?: boolean }
-): Promise<void> {
-  clearBotSession('TELEGRAM', params.userId, params.dryRun);
-  const resolved = params.dryRun
-    ? findCustomerByPlatform({ platform: 'TELEGRAM', platformUserId: params.userId })
-    : resolveOrCreateCustomer({
-        platform: 'TELEGRAM',
-        platformUserId: params.userId,
-        platformUsername: params.username ?? null,
-      });
-
-  const cfg = resolved ? getCustomerReferralSummary(resolved.customer.id).config : getReferralConfig();
-  const summary = resolved ? getCustomerReferralSummary(resolved.customer.id) : null;
-
-  const claimWindowLine =
-    cfg.claimWindowHours > 0
-      ? `Klaim kode pengundang maksimal *${cfg.claimWindowHours} jam* setelah bergabung & sebelum transaksi pertama`
-      : 'Klaim kode pengundang berlaku sebelum transaksi pertama';
-
-  const inviterSection = !summary
-    ? `• Buka menu ini dengan akun aktif untuk memeriksa status klaim Anda.`
-    : summary.referredBy
-      ? `• Pengundang Anda: *${summary.referredBy.displayId}*` +
-        (summary.referredBy.referralCode ? ` (\`${summary.referredBy.referralCode}\`)` : '')
-      : summary.canClaimCode
-        ? `• Anda masih dapat menautkan kode pengundang` +
-          (summary.claimDeadlineAt
-            ? ` s/d *${formatBotTimestamp(summary.claimDeadlineAt, config.timezone)}*`
-            : '') +
-          `.`
-        : `• Status Klaim: ${summary.claimBlockedReason || 'Tidak tersedia'}`;
-
-  const buttons: TelegramInlineButton[][] = [];
-  if (summary?.canClaimCode && !params.dryRun) {
-    buttons.push([{ text: '🎁 Masukkan Kode Pengundang', callbackData: 'PROF_REFERRAL_CLAIM' }]);
-  }
-  buttons.push([
-    { text: '📘 Panduan Lengkap', callbackData: 'GUIDE_program-referral' },
-    { text: '🔗 Link Referral', callbackData: 'PROF_REFERRAL_LINK' },
-  ]);
-  buttons.push([
-    { text: '⬅️ Referral Saya', callbackData: 'PROF_REFERRAL' },
-    { text: '🏛️ Menu Utama', callbackData: 'MAIN_MENU' },
-  ]);
-
-  await transport.reply(
-    `📘 *Aturan Program Referral*\n\n` +
-      `*Ketentuan Umum*\n` +
-      `• Status Program: *${cfg.enabled ? 'Aktif' : 'Nonaktif Sementara'}*\n` +
-      `• Cara Kerja: Bagikan link referral Anda ke pengguna baru sebelum transaksi pertamanya\n` +
-      `• Batas Waktu Klaim: ${claimWindowLine}\n` +
-      `• Pencairan Komisi: Otomatis masuk ke *Saldo Akun* saat transaksi teman berstatus sukses & memenuhi syarat\n` +
-      `• Keamanan: Tidak diperbolehkan mengundang akun milik sendiri\n\n` +
-      `*Status Akun Anda*\n` +
-      `${inviterSection}`,
     buttons
   );
 }

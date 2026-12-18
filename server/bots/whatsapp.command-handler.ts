@@ -1607,9 +1607,7 @@ export async function handleWhatsappCommand(
       subArg === 'friends' ||
       subArg === 'komisi' ||
       subArg === 'riwayat' ||
-      subArg === 'history' ||
-      subArg === 'aturan' ||
-      subArg === 'rules';
+      subArg === 'history';
 
     if (args[0] && !isSubView) {
       if (dryRun) {
@@ -1662,10 +1660,7 @@ export async function handleWhatsappCommand(
         { text: '🔗 Link Referral', replyText: '!reff link' },
         { text: '👥 Daftar Teman', replyText: '!reff teman' },
       ],
-      [
-        { text: '🗒️ Riwayat Komisi', replyText: '!reff komisi' },
-        { text: '📘 Aturan Program', replyText: '!reff aturan' },
-      ],
+      [{ text: '🗒️ Riwayat Komisi', replyText: '!reff komisi' }],
       NAV_BACK_BUTTONS[0],
     ];
 
@@ -1725,20 +1720,6 @@ export async function handleWhatsappCommand(
         text:
           `🗒️ *Riwayat Komisi Referral* (${history.pagination.page}/${history.pagination.totalPages})\n\n` +
           lines,
-        quickReplies: refButtons,
-      });
-      return;
-    }
-
-    if (subArg === 'aturan' || subArg === 'rules') {
-      const cfg = summary.config;
-      await sock.sendMessage(jid, {
-        text:
-          `📘 *Aturan Program Referral*\n\n` +
-          `• Status: *${cfg.enabled ? 'Aktif' : 'Nonaktif'}*\n` +
-          `• Cara Kerja: Bagikan link referral ke pengguna baru sebelum transaksi pertamanya\n` +
-          `• Batas Klaim: ${cfg.claimWindowHours > 0 ? `${cfg.claimWindowHours} jam setelah gabung` : 'Sebelum transaksi pertama'}\n` +
-          `• Pencairan: Otomatis masuk ke *Saldo Akun* saat transaksi teman sukses & memenuhi syarat`,
         quickReplies: refButtons,
       });
       return;

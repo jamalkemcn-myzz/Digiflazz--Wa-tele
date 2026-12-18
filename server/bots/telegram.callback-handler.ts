@@ -53,7 +53,6 @@ import {
   sendTelegramReferralNotice,
   sendTelegramReferralLinkPage,
   sendTelegramReferralFriendsPage,
-  sendTelegramReferralRulesPage,
   promptTelegramReferralClaim,
   sendTelegramReferralHistoryPage,
   sendTelegramAccountSettings,
@@ -318,7 +317,7 @@ export async function dispatchTelegramCallback(
 
   if (data === 'PROF_REFERRAL_RULES') {
     if (transport.answerCbQuery) await transport.answerCbQuery();
-    await sendTelegramReferralRulesPage(transport, {
+    await sendTelegramReferralNotice(transport, {
       userId: input.userId || 'guest',
       username: input.username,
       dryRun,
