@@ -1254,20 +1254,13 @@ export function SettingsPage({ permissions }: { permissions: string[] }) {
           <div>
             <h3 className="text-sm font-semibold text-slate-100">Backup Database SQLite</h3>
             <p className="text-xs text-slate-400">
-              Menggunakan SQLite Online Backup API. Setelah backup lokal selesai, salinan terkompresi &amp; terenkripsi (AES-256-GCM) otomatis dikirim ke grup Telegram khusus jika dikonfigurasi.
+              Menggunakan SQLite Online Backup API. Setelah backup lokal selesai, file <span className="font-mono text-slate-300">.sqlite</span> langsung (tanpa enkripsi) otomatis dikirim ke grup/topik privat Telegram jika dikonfigurasi.
             </p>
             <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] font-mono">
               <span className={cfg.backup?.telegramReady ? 'text-emerald-400' : 'text-slate-400'}>
                 Telegram Backup: {cfg.backup?.telegramReady ? 'AKTIF (TELEGRAM_BACKUP_CHAT_ID)' : 'Belum diset'}
               </span>
-              <span className={cfg.backup?.encryptionConfigured ? 'text-emerald-400' : 'text-amber-400'}>
-                Enkripsi:{' '}
-                {cfg.backup?.encryptionConfigured
-                  ? cfg.backup.encryptionSource === 'BACKUP_PASSWORD'
-                    ? 'Aktif (BACKUP_PASSWORD)'
-                    : 'Aktif (password dashboard)'
-                  : 'Password belum diset'}
-              </span>
+              <span className="text-slate-400">Format Telegram: .sqlite (tanpa enkripsi)</span>
             </div>
           </div>
           {permissions.includes('backups:manage') && (

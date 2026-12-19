@@ -6,10 +6,6 @@ import { logger } from '../logging/logger';
 import { recordAuditLog } from './audit.service';
 import { emitServiceLogToGroups } from './notification.service';
 import {
-  encryptDatabaseBackupBuffer,
-  resolveEffectiveBackupPassword,
-} from './backup-crypto';
-import {
   sendTelegramDocumentDirectIpv4,
   sendTelegramMessageDirectIpv4,
 } from '../bots/telegram.notification.service';
@@ -71,7 +67,7 @@ function formatBackupTimestamp(iso: string): string {
   }
 }
 
-async function deliverEncryptedBackupToTelegram(params: {
+async function deliverBackupToTelegram(params: {
   sourcePath: string;
   sourceFileName: string;
   sourceSizeBytes: number;
@@ -87,39 +83,15 @@ async function deliverEncryptedBackupToTelegram(params: {
   }
 
   const maxBytes = params.maxTelegramBytes ?? TELEGRAM_BACKUP_MAX_BYTES;
-  const { password } = resolveEffectiveBackupPassword();
   const triggerLabel =
     params.trigger === 'CRON' ? 'Otomatis' : params.trigger === 'MANUAL' ? 'Manual' : 'CLI';
   const timeLabel = formatBackupTimestamp(params.createdAt);
 
-  if (!password) {
-    try {
-      await sendTelegramMessageDirectIpv4({
-        apiRoot: params.telegramApiRoot,
-        token,
-        chatId,
-        parseMode: 'HTML',
-        text:
-          `<b>Backup Database Lokal Berhasil</b>\n` +
-          `File: <code>${escapeHtml(params.sourceFileName)}</code>\n` +
-          `Pemicu: ${triggerLabel} · ${escapeHtml(timeLabel)}\n\n` +
-          `Pengiriman file ke Telegram dilewati karena password enkripsi belum diatur. Isi <code>BACKUP_PASSWORD</code> atau <code>DASHBOARD_AUTH_PASSWORD</code> di <code>.env</code>.`,
-      });
-    } catch {
-      // Non-fatal warning failure
-    }
-    return {
-      status: 'SKIPPED_NO_PASSWORD',
-      errorMessage: 'Password enkripsi belum diatur di .env',
-    };
-  }
-
   try {
     const plainBuffer = fs.readFileSync(params.sourcePath);
-    const encryptedBuffer = encryptDatabaseBackupBuffer(plainBuffer, password);
-    const encryptedFileName = `${params.sourceFileName}.gz.enc`;
+    const fileName = params.sourceFileName;
 
-    if (encryptedBuffer.length > maxBytes) {
+    if (plainBuffer.length > maxBytes) {
       try {
         await sendTelegramMessageDirectIpv4({
           apiRoot: params.telegramApiRoot,
@@ -128,8 +100,8 @@ async function deliverEncryptedBackupToTelegram(params: {
           parseMode: 'HTML',
           text:
             `<b>Backup Database Lokal Berhasil</b>\n` +
-            `File: <code>${escapeHtml(encryptedFileName)}</code>\n` +
-            `Ukuran: ${(encryptedBuffer.length / (1024 * 1024)).toFixed(2)} MB\n` +
+            `File: <code>${escapeHtml(fileName)}</code>\n` +
+            `Ukuran: ${(plainBuffer.length / (1024 * 1024)).toFixed(2)} MB\n` +
             `Pemicu: ${triggerLabel} · ${escapeHtml(timeLabel)}\n\n` +
             `File tidak dikirim karena melewati batas upload Telegram (50 MB). Backup lokal tetap tersimpan aman.`,
         });
@@ -138,9 +110,9 @@ async function deliverEncryptedBackupToTelegram(params: {
       }
       return {
         status: 'SKIPPED_TOO_LARGE',
-        fileName: encryptedFileName,
-        sizeBytes: encryptedBuffer.length,
-        errorMessage: 'Ukuran backup terenkripsi melewati batas upload Telegram',
+        fileName,
+        sizeBytes: plainBuffer.length,
+        errorMessage: 'Ukuran backup melewati batas upload Telegram',
       };
     }
 
@@ -148,9 +120,9 @@ async function deliverEncryptedBackupToTelegram(params: {
       `<b>Backup Database — ${escapeHtml(config.shopName)}</b>\n` +
       `• Pemicu: ${triggerLabel}\n` +
       `• Waktu: ${escapeHtml(timeLabel)}\n` +
-      `• File: <code>${escapeHtml(encryptedFileName)}</code>\n` +
-      `• Ukuran: ${(params.sourceSizeBytes / 1024).toFixed(1)} KB → ${(encryptedBuffer.length / 1024).toFixed(1)} KB\n` +
-      `• Enkripsi: AES-256-GCM (terkunci password server)`;
+      `• File: <code>${escapeHtml(fileName)}</code>\n` +
+      `• Ukuran: ${(plainBuffer.length / 1024).toFixed(1)} KB\n` +
+      `• Format: SQLite (.sqlite) — tanpa enkripsi`;
 
     const messageId = await sendTelegramDocumentDirectIpv4({
       apiRoot: params.telegramApiRoot,
@@ -158,16 +130,16 @@ async function deliverEncryptedBackupToTelegram(params: {
       chatId,
       caption,
       parseMode: 'HTML',
-      documentBuffer: encryptedBuffer,
-      filename: encryptedFileName,
-      mimeType: 'application/octet-stream',
+      documentBuffer: plainBuffer,
+      filename: fileName,
+      mimeType: 'application/x-sqlite3',
     });
 
-    logger.info('Encrypted backup sent to Telegram group', {
+    logger.info('SQLite backup sent to Telegram group', {
       service: 'backup',
       details: {
-        fileName: encryptedFileName,
-        sizeBytes: encryptedBuffer.length,
+        fileName,
+        sizeBytes: plainBuffer.length,
         messageId,
         trigger: params.trigger,
       },
@@ -175,8 +147,8 @@ async function deliverEncryptedBackupToTelegram(params: {
 
     return {
       status: 'SENT',
-      fileName: encryptedFileName,
-      sizeBytes: encryptedBuffer.length,
+      fileName,
+      sizeBytes: plainBuffer.length,
       messageId,
     };
   } catch (err) {
@@ -184,7 +156,7 @@ async function deliverEncryptedBackupToTelegram(params: {
       /\/(bot|user)(\d+):[^/]+\//g,
       '/$1$2:[REDACTED]/'
     );
-    logger.warn('Failed to send encrypted backup to Telegram', {
+    logger.warn('Failed to send backup to Telegram', {
       service: 'backup',
       details: { error: safeMsg, trigger: params.trigger },
     });
@@ -237,8 +209,8 @@ export async function runDatabaseBackup(
     // Retention cleanup (never delete the latest backup)
     const deletedCount = pruneOldBackups(dir, fileName);
 
-    // Send encrypted copy to dedicated Telegram group immediately after local backup completes
-    const telegram = await deliverEncryptedBackupToTelegram({
+    // Send plain .sqlite copy to dedicated Telegram group immediately after local backup completes
+    const telegram = await deliverBackupToTelegram({
       sourcePath: destPath,
       sourceFileName: fileName,
       sourceSizeBytes: stat.size,
@@ -252,8 +224,8 @@ export async function runDatabaseBackup(
       JSON.stringify({
         trigger,
         telegramStatus: telegram.status,
-        ...(telegram.fileName ? { encryptedFileName: telegram.fileName } : {}),
-        ...(telegram.sizeBytes !== undefined ? { encryptedSizeBytes: telegram.sizeBytes } : {}),
+        ...(telegram.fileName ? { telegramFileName: telegram.fileName } : {}),
+        ...(telegram.sizeBytes !== undefined ? { telegramSizeBytes: telegram.sizeBytes } : {}),
         ...(telegram.messageId !== undefined ? { telegramMessageId: telegram.messageId } : {}),
         ...(telegram.errorMessage ? { telegramError: telegram.errorMessage } : {}),
       }),
@@ -277,14 +249,12 @@ export async function runDatabaseBackup(
 
     const tgSuffix =
       telegram.status === 'SENT'
-        ? ' · Terkirim terenkripsi ke Telegram'
+        ? ' · Terkirim ke Telegram'
         : telegram.status === 'FAILED'
           ? ' · Gagal kirim ke Telegram'
-          : telegram.status === 'SKIPPED_NO_PASSWORD'
-            ? ' · Lewati Telegram (password belum diset)'
-            : telegram.status === 'SKIPPED_TOO_LARGE'
-              ? ' · Lewati Telegram (>50 MB)'
-              : '';
+          : telegram.status === 'SKIPPED_TOO_LARGE'
+            ? ' · Lewati Telegram (>50 MB)'
+            : '';
 
     emitServiceLogToGroups(
       `backup-${stamp}`,

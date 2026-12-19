@@ -8771,32 +8771,32 @@ test('65. Encrypted SQLite backup delivers .sqlite.gz.enc to dedicated Telegram 
     assert.equal(safeSummary.backup.encryptionSource, 'DASHBOARD_AUTH_PASSWORD');
     assert.equal(JSON.stringify(safeSummary).includes(testPass), false);
 
-    // A) Success: local backup completes -> encrypted .sqlite.gz.enc uploaded to Telegram
+    // A) Success: local backup completes -> plain .sqlite uploaded directly to Telegram (no encryption)
     const resOk = await runDatabaseBackup('CRON', undefined, { telegramApiRoot: apiRoot });
     assert.equal(resOk.ok, true);
     assert.ok(resOk.filePath && fs.existsSync(resOk.filePath));
     assert.equal(resOk.telegram?.status, 'SENT');
     assert.equal(resOk.telegram?.messageId, 777);
-    assert.match(resOk.telegram?.fileName || '', /\.sqlite\.gz\.enc$/);
+    assert.match(resOk.telegram?.fileName || '', /\.sqlite$/);
+    assert.equal(/\.enc$/i.test(resOk.telegram?.fileName || ''), false);
 
     assert.equal(requests.length, 1);
     assert.ok(requests[0].path.endsWith('/sendDocument'));
     const rawMultipart = requests[0].body;
     const rawText = rawMultipart.toString('latin1');
     assert.equal(rawText.includes(testPass), false, 'Password must never appear in Telegram payload');
-    assert.ok(rawText.includes('AES-256-GCM'));
+    assert.ok(rawText.includes('tanpa enkripsi'));
 
-    // Extract uploaded encrypted file bytes and verify exact byte-for-byte restore matches local SQLite backup
+    // Extract uploaded plain .sqlite bytes and verify exact byte-for-byte match with local SQLite backup
     const boundaryMatch = requests[0].contentType.match(/boundary=(.+)$/);
     assert.ok(boundaryMatch);
-    const docHeaderMarker = Buffer.from('Content-Type: application/octet-stream\r\n\r\n', 'latin1');
+    const docHeaderMarker = Buffer.from('Content-Type: application/x-sqlite3\r\n\r\n', 'latin1');
     const docStart = rawMultipart.indexOf(docHeaderMarker) + docHeaderMarker.length;
     const docEnd = rawMultipart.indexOf(Buffer.from(`\r\n--${boundaryMatch[1]}--`, 'latin1'), docStart);
     assert.ok(docStart > 0 && docEnd > docStart);
-    const uploadedEncBytes = rawMultipart.subarray(docStart, docEnd);
-    const restoredSqlite = decryptDatabaseBackupBuffer(uploadedEncBytes, testPass);
+    const uploadedBytes = rawMultipart.subarray(docStart, docEnd);
     const localSqlite = fs.readFileSync(resOk.filePath!);
-    assert.deepEqual(restoredSqlite, localSqlite);
+    assert.deepEqual(uploadedBytes, localSqlite);
 
     // B) Telegram upload failure must NOT fail local backup
     requests.length = 0;
@@ -8807,19 +8807,19 @@ test('65. Encrypted SQLite backup delivers .sqlite.gz.enc to dedicated Telegram 
     assert.ok(resFail.filePath && fs.existsSync(resFail.filePath));
     forceFail = false;
 
-    // C) Missing password must skip sending plain file and send warning message instead
+    // C) Empty passwords still allow sending plain .sqlite backup to Telegram
     requests.length = 0;
     config.backup.password = '';
     config.auth.dashboardPassword = '';
     const resNoPass = await runDatabaseBackup('CRON', undefined, { telegramApiRoot: apiRoot });
     assert.equal(resNoPass.ok, true);
-    assert.equal(resNoPass.telegram?.status, 'SKIPPED_NO_PASSWORD');
+    assert.equal(resNoPass.telegram?.status, 'SENT');
+    assert.match(resNoPass.telegram?.fileName || '', /\.sqlite$/);
     assert.equal(requests.length, 1);
-    assert.ok(requests[0].path.endsWith('/sendMessage'));
+    assert.ok(requests[0].path.endsWith('/sendDocument'));
 
     // D) Size limit guard (> maxTelegramBytes) skips upload and sends warning message
     requests.length = 0;
-    config.backup.password = 'DedicatedBackupPass#99';
     const resTooLarge = await runDatabaseBackup('CRON', undefined, {
       telegramApiRoot: apiRoot,
       maxTelegramBytes: 10,
@@ -8833,7 +8833,6 @@ test('65. Encrypted SQLite backup delivers .sqlite.gz.enc to dedicated Telegram 
     const backupLogs = getDb().prepare('SELECT details_safe FROM backup_logs').all() as Array<{ details_safe: string }>;
     for (const row of backupLogs) {
       assert.equal(String(row.details_safe || '').includes(testPass), false);
-      assert.equal(String(row.details_safe || '').includes('DedicatedBackupPass#99'), false);
     }
   } finally {
     config.telegram.botToken = prevToken;

@@ -304,8 +304,8 @@ export function BotsPage({ permissions }: { permissions: string[] }) {
                 tgReady: status.logChannels.telegram?.outboundIpLog,
               },
               {
-                title: '7. Backup Database Terenkripsi',
-                desc: 'File .sqlite.gz.enc (AES-256-GCM) otomatis dikirim setelah backup selesai (khusus Telegram)',
+                title: '7. Backup Database SQLite',
+                desc: 'File .sqlite langsung (tanpa enkripsi) otomatis dikirim setelah backup selesai (khusus Telegram — gunakan grup/topik privat)',
                 waKey: '-',
                 tgKey: 'TELEGRAM_BACKUP_CHAT_ID',
                 waReady: false,
