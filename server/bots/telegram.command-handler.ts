@@ -3224,6 +3224,49 @@ export async function dispatchTelegramCommand(
     return;
   }
 
+  if (cmd === 'id' || cmd === 'cekid') {
+    const isGroupChat = Boolean(input.chatId && input.chatType && input.chatType !== 'private');
+    const chatIdStr = input.chatId || input.userId;
+    const threadId =
+      typeof input.messageThreadId === 'number' && input.messageThreadId > 0
+        ? input.messageThreadId
+        : null;
+    const chatTypeLabel =
+      input.chatType === 'supergroup'
+        ? 'Supergroup'
+        : input.chatType === 'group'
+          ? 'Group'
+          : input.chatType === 'channel'
+            ? 'Channel'
+            : 'Private Chat';
+
+    const lines = [
+      `🆔 *Info ID Telegram*`,
+      ``,
+      `• Tipe Chat: ${chatTypeLabel}`,
+      `• Chat ID: \`${chatIdStr}\``,
+      ...(isGroupChat
+        ? threadId
+          ? [
+              `• Topic ID: \`${threadId}\``,
+              `• Format Env Log: \`${chatIdStr}:${threadId}\``,
+            ]
+          : [`• Topic ID: Tidak ada (topik General / non-topik)`]
+        : []),
+      `• User ID Anda: \`${input.userId}\``,
+    ];
+
+    if (isGroupChat && threadId) {
+      lines.push(
+        ``,
+        `Salin nilai *Format Env Log* di atas ke variabel \`TELEGRAM_*_CHAT_ID\` di \`.env\` (mis. \`TELEGRAM_BACKUP_CHAT_ID=${chatIdStr}:${threadId}\`).`
+      );
+    }
+
+    await transport.reply(lines.join('\n'));
+    return;
+  }
+
   if (cmd === 'cekip') {
     const admin = resolveAdmin();
     if (!admin || (!checkAdminPermission(admin, 'bots:read') && !checkAdminPermission(admin, 'settings:read'))) {
@@ -3267,7 +3310,10 @@ export async function dispatchTelegramCommand(
           );
           return;
         }
-        rawChatId = input.chatId;
+        rawChatId =
+          typeof input.messageThreadId === 'number' && input.messageThreadId > 0
+            ? `${input.chatId}:${input.messageThreadId}`
+            : input.chatId;
       }
 
       if (!rawChatId) {
@@ -3490,6 +3536,8 @@ export function registerTelegramCommands(bot: Telegraf): void {
       'cari',
       'status_bot',
       'cekip',
+      'id',
+      'cekid',
       'maintenance',
     ],
     handleWithCtx

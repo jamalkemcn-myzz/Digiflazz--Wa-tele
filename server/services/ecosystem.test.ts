@@ -8945,6 +8945,132 @@ test('66. XL-style loyalty system: Member/Silver/Gold/Platinum multipliers, 3m u
   }, /immutable/i);
 });
 
+test('67. Telegram manual topic IDs (CHAT_ID:TOPIC_ID) and /id /cekid helper command work for logs, documents, and outbound IP routing', async () => {
+  const {
+    parseTelegramTarget,
+    sendTelegramMessageDirectIpv4,
+    sendTelegramDocumentDirectIpv4,
+    sendTelegramText,
+  } = await import('../bots/telegram.notification.service');
+
+  // 1. Parser handles plain IDs, topic IDs, @usernames, and ignores non-positive thread IDs
+  assert.deepEqual(parseTelegramTarget('-1001234567890'), { chatId: '-1001234567890' });
+  assert.deepEqual(parseTelegramTarget('-1001234567890:42'), { chatId: '-1001234567890', threadId: 42 });
+  assert.deepEqual(parseTelegramTarget('@mylogchannel:7'), { chatId: '@mylogchannel', threadId: 7 });
+  assert.deepEqual(parseTelegramTarget('-1001234567890:0'), { chatId: '-1001234567890' });
+
+  // 2. Direct IPv4 sendMessage & sendDocument forward message_thread_id
+  const captured: Array<{ path: string; body: string }> = [];
+  const server = http.createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on('data', (c: Buffer) => chunks.push(c));
+    req.on('end', () => {
+      captured.push({ path: req.url || '', body: Buffer.concat(chunks).toString('utf8') });
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, result: { message_id: 555 } }));
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const addr = server.address();
+  assert.ok(addr && typeof addr === 'object');
+  const apiRoot = `http://127.0.0.1:${addr.port}`;
+
+  try {
+    await sendTelegramMessageDirectIpv4({
+      apiRoot,
+      token: '12345:TESTTOKEN',
+      chatId: '-100999888777:42',
+      text: 'Hello topic',
+    });
+    assert.equal(captured.length, 1);
+    const jsonPayload = JSON.parse(captured[0].body);
+    assert.equal(jsonPayload.chat_id, '-100999888777');
+    assert.equal(jsonPayload.message_thread_id, 42);
+
+    await sendTelegramDocumentDirectIpv4({
+      apiRoot,
+      token: '12345:TESTTOKEN',
+      chatId: '-100999888777:99',
+      documentBuffer: Buffer.from('test-backup'),
+      filename: 'backup.sqlite.gz.enc',
+      caption: 'Backup topik',
+    });
+    assert.equal(captured.length, 2);
+    assert.match(captured[1].body, /name="chat_id"\r\n\r\n-100999888777\r\n/);
+    assert.match(captured[1].body, /name="message_thread_id"\r\n\r\n99\r\n/);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+
+  // 3. sendTelegramText forwards message_thread_id to Telegraf
+  const sentCalls: Array<{ chatId: string | number; text: string; extra?: any }> = [];
+  const fakeBot = {
+    telegram: {
+      sendMessage: async (chatId: string | number, text: string, extra?: any) => {
+        sentCalls.push({ chatId, text, extra });
+        return { message_id: 1 };
+      },
+    },
+  } as any;
+  const ok = await sendTelegramText(fakeBot, '-100111222333:15', 'Log transaksi');
+  assert.equal(ok, true);
+  assert.equal(sentCalls[0].chatId, '-100111222333');
+  assert.equal(sentCalls[0].extra?.message_thread_id, 15);
+
+  // 4. /id and /cekid inside a supergroup topic return copyable Chat ID, Topic ID, and CHAT_ID:TOPIC_ID
+  const replies: string[] = [];
+  const transport = {
+    reply: async (text: string) => {
+      replies.push(text);
+    },
+  };
+  await dispatchTelegramCommand(transport, {
+    userId: '987654321',
+    username: 'admincheck',
+    text: '/id',
+    chatId: '-100555666777',
+    chatType: 'supergroup',
+    messageThreadId: 42,
+  });
+  assert.equal(replies.length, 1);
+  assert.match(replies[0], /-100555666777/);
+  assert.match(replies[0], /Topic ID: `42`/);
+  assert.match(replies[0], /-100555666777:42/);
+  assert.match(replies[0], /987654321/);
+
+  replies.length = 0;
+  await dispatchTelegramCommand(transport, {
+    userId: '987654321',
+    username: 'admincheck',
+    text: '/cekid',
+    chatId: '-100555666777',
+    chatType: 'supergroup',
+    messageThreadId: null,
+  });
+  assert.equal(replies.length, 1);
+  assert.match(replies[0], /General/);
+
+  replies.length = 0;
+  await dispatchTelegramCommand(transport, {
+    userId: '987654321',
+    username: 'admincheck',
+    text: '/cekid',
+    chatId: '987654321',
+    chatType: 'private',
+  });
+  assert.equal(replies.length, 1);
+  assert.match(replies[0], /Private Chat/);
+  assert.match(replies[0], /987654321/);
+
+  // 5. Outbound IP target group accepts CHAT_ID:TOPIC_ID and rejects :0
+  const okIp = setOutboundIpTargetGroup({ rawChatId: '-100555666777:42', setBy: 'TEST' });
+  assert.equal(okIp.ok, true);
+  assert.equal(okIp.config?.chatId, '-100555666777:42');
+  const badIp = setOutboundIpTargetGroup({ rawChatId: '-100555666777:0', setBy: 'TEST' });
+  assert.equal(badIp.ok, false);
+  setOutboundIpTargetGroup(null);
+});
+
 test.after(() => {
   closeDb();
   fs.rmSync(tempDir, { recursive: true, force: true });

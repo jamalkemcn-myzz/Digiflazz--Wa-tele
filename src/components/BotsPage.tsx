@@ -250,7 +250,7 @@ export function BotsPage({ permissions }: { permissions: string[] }) {
           <div>
             <h3 className="text-base font-bold text-slate-100">Routing Grup &amp; Channel Log Otomatis</h3>
             <p className="text-xs text-slate-400 mt-0.5">
-              Grup admin sukses &amp; gagal Digiflazz menampilkan detail penuh; grup/channel testimoni member hanya menerima transaksi sukses dengan data disensor; log IP keluar dikirim ke 1 grup tujuan prioritas.
+              Grup admin sukses &amp; gagal Digiflazz menampilkan detail penuh; grup/channel testimoni member hanya menerima transaksi sukses dengan data disensor; log IP keluar dikirim ke 1 grup tujuan prioritas. Untuk menggabung ke 1 grup Telegram bertopik, isi variabel dengan format <span className="font-mono text-slate-300">CHAT_ID:TOPIC_ID</span> (ketik <span className="font-mono text-slate-300">/id</span> atau <span className="font-mono text-slate-300">/cekid</span> di dalam topik untuk melihat ID-nya).
             </p>
           </div>
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">

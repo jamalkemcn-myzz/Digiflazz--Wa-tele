@@ -278,12 +278,14 @@ export function setOutboundIpTargetGroup(
     input.platform || (clean.endsWith('@g.us') || clean.endsWith('@lid') ? 'WHATSAPP' : 'TELEGRAM');
 
   if (detectedPlatform === 'TELEGRAM') {
-    const validTg = /^-?\d{4,25}$/.test(clean) || /^@[A-Za-z0-9_]{4,64}$/.test(clean);
-    if (!validTg) {
+    const match = /^(-?\d{4,25}|@[A-Za-z0-9_]{4,64})(?::(\d{1,12}))?$/.exec(clean);
+    const validThread = !match?.[2] || Number(match[2]) > 0;
+    if (!match || !validThread) {
       return {
         ok: false,
         config: getOutboundIpTargetGroupOverride(),
-        errorMessage: 'Format Chat ID Telegram tidak valid. Gunakan angka (mis. -1001234567890) atau @username channel/grup.',
+        errorMessage:
+          'Format Chat ID Telegram tidak valid. Gunakan angka (mis. -1001234567890), format topik (-1001234567890:42), atau @username channel/grup.',
       };
     }
   } else if (!/^[A-Za-z0-9._-]+@(g\.us|lid)$/.test(clean)) {

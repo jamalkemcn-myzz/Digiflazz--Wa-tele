@@ -7,6 +7,28 @@ import { logger } from '../logging/logger';
 import { appendRawFormatToQrisUrl, fetchQrisImageBuffer } from '../integrations/qris-image';
 import { toTelegramHtml } from './bot-messages';
 
+export interface ParsedTelegramTarget {
+  chatId: string;
+  threadId?: number;
+}
+
+/**
+ * Parses a Telegram target in either plain `chatId` form (e.g. `-1001234567890` or `@channel`)
+ * or topic form `chatId:threadId` (e.g. `-1001234567890:42`).
+ */
+export function parseTelegramTarget(raw: string | number): ParsedTelegramTarget {
+  const clean = String(raw ?? '').trim();
+  const match = /^(-?\d+|@[A-Za-z0-9_]+):(\d+)$/.exec(clean);
+  if (match) {
+    const parsedThread = Number(match[2]);
+    if (Number.isInteger(parsedThread) && parsedThread > 0) {
+      return { chatId: match[1], threadId: parsedThread };
+    }
+    return { chatId: match[1] };
+  }
+  return { chatId: clean };
+}
+
 function detectImageMeta(buf: Buffer): { filename: string; mimeType: string } {
   if (buf.length >= 8 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
     return { filename: 'qris.png', mimeType: 'image/png' };
@@ -29,6 +51,7 @@ function detectImageMeta(buf: Buffer): { filename: string; mimeType: string } {
 
 function buildTelegramMultipartBody(params: {
   chatId: string | number;
+  messageThreadId?: number;
   caption: string;
   parseMode?: 'HTML';
   imageBuffer: Buffer;
@@ -49,6 +72,9 @@ function buildTelegramMultipartBody(params: {
   };
 
   pushTextField('chat_id', String(params.chatId));
+  if (params.messageThreadId && params.messageThreadId > 0) {
+    pushTextField('message_thread_id', String(params.messageThreadId));
+  }
   if (params.caption) {
     pushTextField('caption', params.caption);
     if (params.parseMode) {
@@ -80,6 +106,7 @@ export async function sendTelegramPhotoDirectIpv4(params: {
   apiRoot?: string;
   token: string;
   chatId: string | number;
+  messageThreadId?: number;
   caption: string;
   parseMode?: 'HTML';
   imageBuffer: Buffer;
@@ -90,8 +117,11 @@ export async function sendTelegramPhotoDirectIpv4(params: {
 }): Promise<number> {
   const baseRoot = (params.apiRoot || 'https://api.telegram.org').replace(/\/+$/, '');
   const endpointUrl = new URL(`${baseRoot}/bot${params.token}/sendPhoto`);
+  const parsedTarget = parseTelegramTarget(params.chatId);
+  const resolvedThreadId = params.messageThreadId ?? parsedTarget.threadId;
   const { boundary, body } = buildTelegramMultipartBody({
-    chatId: params.chatId,
+    chatId: parsedTarget.chatId,
+    messageThreadId: resolvedThreadId,
     caption: params.caption,
     parseMode: params.parseMode,
     imageBuffer: params.imageBuffer,
@@ -156,6 +186,7 @@ export async function sendTelegramPhotoDirectIpv4(params: {
 
 function buildTelegramDocumentMultipartBody(params: {
   chatId: string | number;
+  messageThreadId?: number;
   caption?: string;
   parseMode?: 'HTML';
   documentBuffer: Buffer;
@@ -175,6 +206,9 @@ function buildTelegramDocumentMultipartBody(params: {
   };
 
   pushTextField('chat_id', String(params.chatId));
+  if (params.messageThreadId && params.messageThreadId > 0) {
+    pushTextField('message_thread_id', String(params.messageThreadId));
+  }
   if (params.caption) {
     pushTextField('caption', params.caption);
     if (params.parseMode) {
@@ -199,6 +233,7 @@ export async function sendTelegramDocumentDirectIpv4(params: {
   apiRoot?: string;
   token: string;
   chatId: string | number;
+  messageThreadId?: number;
   caption?: string;
   parseMode?: 'HTML';
   documentBuffer: Buffer;
@@ -209,8 +244,11 @@ export async function sendTelegramDocumentDirectIpv4(params: {
 }): Promise<number> {
   const baseRoot = (params.apiRoot || 'https://api.telegram.org').replace(/\/+$/, '');
   const endpointUrl = new URL(`${baseRoot}/bot${params.token}/sendDocument`);
+  const parsedTarget = parseTelegramTarget(params.chatId);
+  const resolvedThreadId = params.messageThreadId ?? parsedTarget.threadId;
   const { boundary, body } = buildTelegramDocumentMultipartBody({
-    chatId: params.chatId,
+    chatId: parsedTarget.chatId,
+    messageThreadId: resolvedThreadId,
     caption: params.caption,
     parseMode: params.parseMode,
     documentBuffer: params.documentBuffer,
@@ -276,6 +314,7 @@ export async function sendTelegramMessageDirectIpv4(params: {
   apiRoot?: string;
   token: string;
   chatId: string | number;
+  messageThreadId?: number;
   text: string;
   parseMode?: 'HTML';
   family?: 4 | 6;
@@ -283,8 +322,11 @@ export async function sendTelegramMessageDirectIpv4(params: {
 }): Promise<number> {
   const baseRoot = (params.apiRoot || 'https://api.telegram.org').replace(/\/+$/, '');
   const endpointUrl = new URL(`${baseRoot}/bot${params.token}/sendMessage`);
+  const parsedTarget = parseTelegramTarget(params.chatId);
+  const resolvedThreadId = params.messageThreadId ?? parsedTarget.threadId;
   const payload = JSON.stringify({
-    chat_id: params.chatId,
+    chat_id: parsedTarget.chatId,
+    ...(resolvedThreadId && resolvedThreadId > 0 ? { message_thread_id: resolvedThreadId } : {}),
     text: params.text,
     ...(params.parseMode ? { parse_mode: params.parseMode } : {}),
   });
@@ -450,6 +492,11 @@ export async function sendTelegramText(
   buttons?: Array<Array<{ text: string; callbackData?: string; url?: string }>>
 ): Promise<boolean> {
   try {
+    const parsedTarget = parseTelegramTarget(chatId);
+    const threadExtra =
+      parsedTarget.threadId && parsedTarget.threadId > 0
+        ? { message_thread_id: parsedTarget.threadId }
+        : {};
     const extra =
       buttons && buttons.length > 0
         ? {
@@ -470,14 +517,18 @@ export async function sendTelegramText(
       const isLast = i === chunks.length - 1;
       const htmlChunk = toTelegramHtml(chunks[i]);
       try {
-        await bot.telegram.sendMessage(chatId, htmlChunk, {
+        await bot.telegram.sendMessage(parsedTarget.chatId, htmlChunk, {
           parse_mode: 'HTML',
+          ...threadExtra,
           ...(isLast && extra ? extra : {}),
         });
       } catch (chunkErr) {
         const msg = chunkErr instanceof Error ? chunkErr.message : String(chunkErr);
         if (/can't parse entities/i.test(msg)) {
-          await bot.telegram.sendMessage(chatId, chunks[i], isLast ? extra : undefined);
+          await bot.telegram.sendMessage(parsedTarget.chatId, chunks[i], {
+            ...threadExtra,
+            ...(isLast && extra ? extra : {}),
+          });
         } else {
           throw chunkErr;
         }
