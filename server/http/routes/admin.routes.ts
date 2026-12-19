@@ -98,6 +98,7 @@ import { centralScheduler } from '../../workers/scheduler';
 import { recordAuditLog } from '../../services/audit.service';
 import { runAutomaticMemoryCleanup } from '../../services/memory-cleanup.service';
 import { getReferralAdminOverview, saveReferralConfig } from '../../services/referral.service';
+import { getLoyaltyAdminOverview, updateLoyaltyConfig } from '../../services/loyalty.service';
 
 export const adminRouter = Router();
 
@@ -841,8 +842,34 @@ adminRouter.get('/settings', requirePermission('settings:read'), (_req: Request,
       backupLogs: listBackupLogs(20),
       admins: listAdmins(),
       referral: getReferralAdminOverview(15),
+      loyalty: getLoyaltyAdminOverview(),
     },
   });
+});
+
+adminRouter.get('/loyalty', requirePermission('settings:read'), (_req: Request, res: Response) => {
+  res.json({ ok: true, data: getLoyaltyAdminOverview() });
+});
+
+adminRouter.put('/loyalty/config', requirePermission('settings:write'), (req: Request, res: Response, next) => {
+  try {
+    updateLoyaltyConfig(
+      {
+        enabled: typeof req.body?.enabled === 'boolean' ? req.body.enabled : undefined,
+        pointValueRupiah:
+          req.body?.pointValueRupiah !== undefined ? Number(req.body.pointValueRupiah) : undefined,
+        minRedeemPoints:
+          req.body?.minRedeemPoints !== undefined ? Number(req.body.minRedeemPoints) : undefined,
+        maxRedeemMarginPercent:
+          req.body?.maxRedeemMarginPercent !== undefined ? Number(req.body.maxRedeemMarginPercent) : undefined,
+        tiers: req.body?.tiers && typeof req.body.tiers === 'object' ? req.body.tiers : undefined,
+      },
+      { id: req.admin!.username, source: req.admin!.role }
+    );
+    res.json({ ok: true, data: getLoyaltyAdminOverview() });
+  } catch (err) {
+    next(err);
+  }
 });
 
 adminRouter.get('/referral', requirePermission('settings:read'), (req: Request, res: Response) => {

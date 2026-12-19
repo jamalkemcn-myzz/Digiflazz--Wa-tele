@@ -130,6 +130,34 @@ export async function dispatchTelegramCallback(
     return;
   }
 
+  if (data === 'TOGGLE_ORDER_POINTS') {
+    const userId = input.userId || 'guest';
+    const session = getBotSession('TELEGRAM', userId, dryRun);
+    if (session?.mode !== 'AWAITING_ORDER_CONFIRMATION') {
+      if (transport.answerCbQuery) {
+        await transport.answerCbQuery('Sesi konfirmasi sudah berakhir.', false);
+      }
+      return;
+    }
+    const nextUsePoints = !session.useLoyaltyPoints;
+    if (transport.answerCbQuery) {
+      await transport.answerCbQuery(
+        nextUsePoints ? 'Koin loyalitas diaktifkan.' : 'Penggunaan koin dibatalkan.',
+        false
+      );
+    }
+    await promptTelegramOrderConfirmation(transport, {
+      userId,
+      username: input.username,
+      sku: session.sku,
+      destination: session.destination,
+      couponCode: session.couponCode || null,
+      useLoyaltyPoints: nextUsePoints,
+      dryRun,
+    });
+    return;
+  }
+
   if (data === 'CONFIRM_ORDER' || data === 'CONFIRM_ORDER_BALANCE') {
     const paymentMethod = data === 'CONFIRM_ORDER_BALANCE' ? 'BALANCE' : 'QRIS';
     const userId = input.userId || 'guest';
@@ -187,6 +215,7 @@ export async function dispatchTelegramCallback(
         destination: session.destination,
         couponCode: session.couponCode || null,
         paymentMethod,
+        useLoyaltyPoints: Boolean(session.useLoyaltyPoints),
         dryRun,
       });
       return;
@@ -1549,6 +1578,7 @@ export function registerTelegramCallbacks(bot: Telegraf): void {
       !isGroupOrApprovalCallback &&
       data !== 'CONFIRM_ORDER' &&
       data !== 'CONFIRM_ORDER_BALANCE' &&
+      data !== 'TOGGLE_ORDER_POINTS' &&
       data !== 'CANCEL_CONFIRM_ORDER'
     ) {
       void answerOnce();

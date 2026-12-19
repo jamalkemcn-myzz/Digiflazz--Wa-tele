@@ -370,6 +370,13 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify(payload),
     }),
+  getLoyaltyOverview: () =>
+    requestJson<{ ok: true; data: import('../types/admin').LoyaltyAdminOverview }>('/api/admin/loyalty'),
+  updateLoyaltyConfig: (payload: Partial<import('../types/admin').LoyaltyConfig>) =>
+    requestJson<{ ok: true; data: import('../types/admin').LoyaltyAdminOverview }>('/api/admin/loyalty/config', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
   runBackup: () => requestJson<{ ok: true; data: any }>('/api/admin/backups/run', { method: 'POST' }),
   createAdmin: (payload: {
     name: string;

@@ -8,6 +8,7 @@ import {
   type TransactionStatus,
 } from '../domain/state-machine';
 import { recordAuditLog } from './audit.service';
+import { refundLoyaltyPointsForTransactionInTx } from './loyalty.service';
 import {
   emitServiceLogToGroups,
   emitTransactionLogToGroups,
@@ -164,6 +165,13 @@ export function processAutomaticRefund(
          VALUES (?, ?, 'REFUNDED', ?, ?, ?)`
       )
       .run(transactionId, tx.transaction_status, source, `Refund internal Rp${refundAmount.toLocaleString('id-ID')}: ${reason}`, now);
+
+    refundLoyaltyPointsForTransactionInTx(txDb, {
+      transactionId,
+      reason: `Auto-refund transaksi: ${reason}`,
+      actorId: source,
+      actorSource: 'SYSTEM_AUTO_REFUND',
+    });
 
     return {
       ok: true,

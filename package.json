@@ -13,6 +13,7 @@
     "preview": "vite preview",
     "migrate": "tsx server/scripts/migrate.ts",
     "backup": "tsx server/scripts/backup.ts",
+    "decrypt-backup": "tsx server/scripts/decrypt-backup.ts",
     "reset-admin": "tsx server/scripts/reset-admin.ts",
     "test": "tsx --test server/**/*.test.ts",
     "clean": "rm -rf dist server.js",

@@ -75,6 +75,7 @@ export interface AppConfig {
     testimonyChatId: string;
     outboundIpChatId: string;
     supportForumChatId: string;
+    backupChatId: string;
   };
   transaction: {
     invoiceExpiryMinutes: number;
@@ -97,6 +98,7 @@ export interface AppConfig {
     cron: string;
     dir: string;
     retentionDays: number;
+    password: string;
   };
   security: {
     rateLimitWindowMs: number;
@@ -450,6 +452,7 @@ export function validateAndLoadConfig(env: NodeJS.ProcessEnv = process.env): App
       testimonyChatId: (env.TELEGRAM_TESTIMONY_CHAT_ID || '').trim(),
       outboundIpChatId: (env.TELEGRAM_OUTBOUND_IP_CHAT_ID || '').trim(),
       supportForumChatId: (env.TELEGRAM_SUPPORT_FORUM_CHAT_ID || '').trim(),
+      backupChatId: (env.TELEGRAM_BACKUP_CHAT_ID || '').trim(),
     },
     transaction: {
       invoiceExpiryMinutes,
@@ -472,6 +475,7 @@ export function validateAndLoadConfig(env: NodeJS.ProcessEnv = process.env): App
       cron: (env.BACKUP_CRON || '0 0 * * *').trim(),
       dir: resolvedBackupDir,
       retentionDays: backupRetentionDays,
+      password: (env.BACKUP_PASSWORD || '').trim(),
     },
     security: {
       rateLimitWindowMs,
@@ -565,6 +569,14 @@ export function getSafeConfigSummary(cfg: AppConfig = config) {
       enabled: cfg.backup.enabled,
       cron: cfg.backup.cron,
       retentionDays: cfg.backup.retentionDays,
+      telegramChatConfigured: Boolean(cfg.telegram.backupChatId),
+      telegramReady: Boolean(cfg.telegram.backupChatId && cfg.telegram.botToken),
+      encryptionConfigured: Boolean(cfg.backup.password || cfg.auth.dashboardPassword),
+      encryptionSource: cfg.backup.password
+        ? 'BACKUP_PASSWORD'
+        : cfg.auth.dashboardPassword
+          ? 'DASHBOARD_AUTH_PASSWORD'
+          : 'NONE',
     },
     security: {
       rateLimitWindowMs: cfg.security.rateLimitWindowMs,
@@ -604,6 +616,7 @@ export function getSafeConfigSummary(cfg: AppConfig = config) {
         testimony: Boolean(cfg.telegram.testimonyChatId),
         outboundIpLog: Boolean(cfg.telegram.outboundIpChatId),
         supportForum: Boolean(cfg.telegram.supportForumChatId),
+        backupLog: Boolean(cfg.telegram.backupChatId),
       },
     },
     readiness: getIntegrationReadiness(cfg),

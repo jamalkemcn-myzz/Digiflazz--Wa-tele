@@ -1755,7 +1755,7 @@ test('PulsaSync Bot Revision: SHOP_NAME env, /start greeting & buttons, /profil 
   assert.match(profMsg, /Keuangan/);
   assert.match(profMsg, /Saldo:\s*Rp\s*[\d.]+/);
   assert.match(profMsg, /Poin Loyalitas:\s*\d+/);
-  assert.match(profMsg, /Tier:\s*(Bronze|Silver|Gold|Platinum)/);
+  assert.match(profMsg, /Tier:\s*(Member|Silver|Gold|Platinum)/);
   assert.match(profMsg, /Total Belanja:\s*Rp\s*[\d.]+/);
 
   // WhatsApp responds directly WITHOUT requiring ! or . prefix, while still supporting optional prefix and 3s cooldown
@@ -1796,7 +1796,7 @@ test('PulsaSync Bot Revision: SHOP_NAME env, /start greeting & buttons, /profil 
   assert.equal(waSent.length, 2);
   assert.match(waSent[1].text, /Profil Pengguna/);
   assert.match(waSent[1].text, /ID:\s*628777000111/);
-  assert.match(waSent[1].text, /Tier:\s*(Bronze|Silver|Gold|Platinum)/);
+  assert.match(waSent[1].text, /Tier:\s*(Member|Silver|Gold|Platinum)/);
 
   await handleWhatsappCommand(waTransport, '628777000111', 'halo kak', 'Andi WA', { now: 20_000 });
   assert.equal(waSent.length, 3);
@@ -1819,7 +1819,7 @@ test('PulsaSync Bot Revision: SHOP_NAME env, /start greeting & buttons, /profil 
   await handleWhatsappCommand(waTransport, '628777000111', '!profil', 'Andi WA', { now: 28_000 });
   assert.equal(waSent.length, 6);
   assert.match(waSent[5].text, /Profil Pengguna/);
-  assert.match(waSent[5].text, /Tier:\s*(Bronze|Silver|Gold|Platinum)/);
+  assert.match(waSent[5].text, /Tier:\s*(Member|Silver|Gold|Platinum)/);
 
   // Verify prefix-free interactive flow: pilih TSEL10 -> 081234567890 -> batal
   await handleWhatsappCommand(waTransport, '628777000333', 'pilih TSEL10', 'Citra WA', { now: 30_000 });
@@ -7721,7 +7721,7 @@ test('62. Telegram Customer UI/UX Overhaul: menu, catalog hierarchy, pagination,
     assert.match(profText, /• Saldo: Rp/);
     assert.match(profText, /• Total Belanja: Rp/);
     assert.match(profText, /• Poin Loyalitas: \d+/);
-    assert.match(profText, /• Tier: (Bronze|Silver|Gold|Platinum)/);
+    assert.match(profText, /• Tier: (Member|Silver|Gold|Platinum)/);
     const profBtns = profileRes.replies[0].buttons!.flat().map((b) => b.text);
     for (const subLabel of ['Riwayat Transaksi', 'Riwayat Saldo', 'Poin & Loyalitas', 'Program Referral', 'Pengaturan Akun']) {
       assert.ok(profBtns.some((t) => t.includes(subLabel)), `Missing profile submenu ${subLabel}`);
@@ -7905,8 +7905,9 @@ test('Telegram Profile Dashboard Submenus, History Status Filters, Guide, and Fo
     dispatchTelegramCallback(t, { data: 'PROF_LOYALTY', userId: tgUserId, username, displayName })
   );
   assert.match(loyaltyRes.replies[0].text, /Poin & Loyalitas/);
-  assert.match(loyaltyRes.replies[0].text, /Tier Saat Ini: \*(Bronze|Silver|Gold|Platinum)\*/);
+  assert.match(loyaltyRes.replies[0].text, /Tier Saat Ini: \*(Member|Silver|Gold|Platinum)\*/);
   assert.match(loyaltyRes.replies[0].text, /Total Belanja Sukses:/);
+  assert.match(loyaltyRes.replies[0].text, /Reset Poin Berikutnya:/);
   assert.equal(/Tingkatan Tier Pelanggan/i.test(loyaltyRes.replies[0].text), false);
 
   const referralRes = await runAction((t) =>
@@ -8596,6 +8597,352 @@ test('64. Referral program: deep-link claim, anti-self-referral, margin guard, S
   assert.equal(adminRef.stats.totalReferrers >= 1, true);
   assert.equal(adminRef.stats.totalCommissionTransactions, 2);
   assert.equal(adminRef.stats.totalCommissionPaid, 3500);
+});
+
+test('65. Encrypted SQLite backup delivers .sqlite.gz.enc to dedicated Telegram group after local backup without leaking password', async () => {
+  const { encryptDatabaseBackupBuffer, decryptDatabaseBackupBuffer } = await import('./backup-crypto');
+  const { runDatabaseBackup } = await import('./backup.service');
+  const { config, getSafeConfigSummary } = await import('../config/env');
+
+  // 1) Round-trip encryption / decryption & wrong password rejection
+  const samplePlain = Buffer.from('SQLite format 3\0test-payload-'.repeat(40), 'utf8');
+  const testPass = 'SuperSecretBackupPass!2026';
+  const encrypted = encryptDatabaseBackupBuffer(samplePlain, testPass);
+  assert.notEqual(encrypted.includes(samplePlain.subarray(0, 16)), true);
+  const decrypted = decryptDatabaseBackupBuffer(encrypted, testPass);
+  assert.deepEqual(decrypted, samplePlain);
+  assert.throws(() => decryptDatabaseBackupBuffer(encrypted, 'WrongPassword!'), /password salah/i);
+
+  // 2) Mock local Telegram Bot API server to capture multipart document & text warnings
+  const requests: Array<{ path: string; body: Buffer; contentType: string }> = [];
+  let forceFail = false;
+  const server = http.createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on('data', (c: Buffer) => chunks.push(c));
+    req.on('end', () => {
+      requests.push({
+        path: req.url || '',
+        body: Buffer.concat(chunks),
+        contentType: String(req.headers['content-type'] || ''),
+      });
+      res.setHeader('Content-Type', 'application/json');
+      if (forceFail) {
+        res.statusCode = 500;
+        res.end(JSON.stringify({ ok: false, description: 'Simulated Telegram outage' }));
+        return;
+      }
+      res.end(JSON.stringify({ ok: true, result: { message_id: 777 } }));
+    });
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const addr = server.address();
+  assert.ok(addr && typeof addr === 'object');
+  const apiRoot = `http://127.0.0.1:${addr.port}`;
+
+  const prevToken = config.telegram.botToken;
+  const prevBackupChatId = config.telegram.backupChatId;
+  const prevBackupPassword = config.backup.password;
+  const prevDashPassword = config.auth.dashboardPassword;
+  const prevBackupDir = config.backup.dir;
+  const backupTempDir = path.join(tempDir, 'backups-tg-test');
+
+  try {
+    config.backup.dir = backupTempDir;
+    config.telegram.botToken = '123456:TESTTOKEN';
+    config.telegram.backupChatId = '-100888777666';
+    config.backup.password = '';
+    config.auth.dashboardPassword = testPass; // falls back to already-set dashboard password
+
+    const safeSummary = getSafeConfigSummary(config);
+    assert.equal(safeSummary.backup.telegramReady, true);
+    assert.equal(safeSummary.backup.encryptionConfigured, true);
+    assert.equal(safeSummary.backup.encryptionSource, 'DASHBOARD_AUTH_PASSWORD');
+    assert.equal(JSON.stringify(safeSummary).includes(testPass), false);
+
+    // A) Success: local backup completes -> encrypted .sqlite.gz.enc uploaded to Telegram
+    const resOk = await runDatabaseBackup('CRON', undefined, { telegramApiRoot: apiRoot });
+    assert.equal(resOk.ok, true);
+    assert.ok(resOk.filePath && fs.existsSync(resOk.filePath));
+    assert.equal(resOk.telegram?.status, 'SENT');
+    assert.equal(resOk.telegram?.messageId, 777);
+    assert.match(resOk.telegram?.fileName || '', /\.sqlite\.gz\.enc$/);
+
+    assert.equal(requests.length, 1);
+    assert.ok(requests[0].path.endsWith('/sendDocument'));
+    const rawMultipart = requests[0].body;
+    const rawText = rawMultipart.toString('latin1');
+    assert.equal(rawText.includes(testPass), false, 'Password must never appear in Telegram payload');
+    assert.ok(rawText.includes('AES-256-GCM'));
+
+    // Extract uploaded encrypted file bytes and verify exact byte-for-byte restore matches local SQLite backup
+    const boundaryMatch = requests[0].contentType.match(/boundary=(.+)$/);
+    assert.ok(boundaryMatch);
+    const docHeaderMarker = Buffer.from('Content-Type: application/octet-stream\r\n\r\n', 'latin1');
+    const docStart = rawMultipart.indexOf(docHeaderMarker) + docHeaderMarker.length;
+    const docEnd = rawMultipart.indexOf(Buffer.from(`\r\n--${boundaryMatch[1]}--`, 'latin1'), docStart);
+    assert.ok(docStart > 0 && docEnd > docStart);
+    const uploadedEncBytes = rawMultipart.subarray(docStart, docEnd);
+    const restoredSqlite = decryptDatabaseBackupBuffer(uploadedEncBytes, testPass);
+    const localSqlite = fs.readFileSync(resOk.filePath!);
+    assert.deepEqual(restoredSqlite, localSqlite);
+
+    // B) Telegram upload failure must NOT fail local backup
+    requests.length = 0;
+    forceFail = true;
+    const resFail = await runDatabaseBackup('MANUAL', { id: 'owner', role: 'OWNER' }, { telegramApiRoot: apiRoot });
+    assert.equal(resFail.ok, true);
+    assert.equal(resFail.telegram?.status, 'FAILED');
+    assert.ok(resFail.filePath && fs.existsSync(resFail.filePath));
+    forceFail = false;
+
+    // C) Missing password must skip sending plain file and send warning message instead
+    requests.length = 0;
+    config.backup.password = '';
+    config.auth.dashboardPassword = '';
+    const resNoPass = await runDatabaseBackup('CRON', undefined, { telegramApiRoot: apiRoot });
+    assert.equal(resNoPass.ok, true);
+    assert.equal(resNoPass.telegram?.status, 'SKIPPED_NO_PASSWORD');
+    assert.equal(requests.length, 1);
+    assert.ok(requests[0].path.endsWith('/sendMessage'));
+
+    // D) Size limit guard (> maxTelegramBytes) skips upload and sends warning message
+    requests.length = 0;
+    config.backup.password = 'DedicatedBackupPass#99';
+    const resTooLarge = await runDatabaseBackup('CRON', undefined, {
+      telegramApiRoot: apiRoot,
+      maxTelegramBytes: 10,
+    });
+    assert.equal(resTooLarge.ok, true);
+    assert.equal(resTooLarge.telegram?.status, 'SKIPPED_TOO_LARGE');
+    assert.equal(requests.length, 1);
+    assert.ok(requests[0].path.endsWith('/sendMessage'));
+
+    // Ensure backup_logs never stores any password
+    const backupLogs = getDb().prepare('SELECT details_safe FROM backup_logs').all() as Array<{ details_safe: string }>;
+    for (const row of backupLogs) {
+      assert.equal(String(row.details_safe || '').includes(testPass), false);
+      assert.equal(String(row.details_safe || '').includes('DedicatedBackupPass#99'), false);
+    }
+  } finally {
+    config.telegram.botToken = prevToken;
+    config.telegram.backupChatId = prevBackupChatId;
+    config.backup.password = prevBackupPassword;
+    config.auth.dashboardPassword = prevDashPassword;
+    config.backup.dir = prevBackupDir;
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test('66. XL-style loyalty system: Member/Silver/Gold/Platinum multipliers, 3m upgrade & reset, monthly maintain grace/demotion, Jan 1 reset, 1:1 checkout toggle with margin guard, refund idempotency & Panduan guide', async () => {
+  const {
+    getLoyaltyConfig,
+    getCustomerLoyaltySummary,
+    evaluateCustomerLoyaltyState,
+    processLoyaltyForSuccessfulTransaction,
+    calculateLoyaltyRedemptionPreviewInDb,
+  } = await import('./loyalty.service');
+  const { promptTelegramOrderConfirmation } = await import('../bots/telegram.command-handler');
+
+  const db = getDb();
+  const cfg = getLoyaltyConfig(db);
+  assert.equal(cfg.pointValueRupiah, 1);
+  assert.equal(cfg.minRedeemPoints, 0);
+  assert.equal(cfg.tiers.Member.earnPer1000, 1);
+  assert.equal(cfg.tiers.Silver.maintainAmount, 75_000);
+  assert.equal(cfg.tiers.Silver.upgradeAmount, 300_000);
+  assert.equal(cfg.tiers.Silver.earnPer1000, 2);
+  assert.equal(cfg.tiers.Gold.maintainAmount, 100_000);
+  assert.equal(cfg.tiers.Gold.upgradeAmount, 400_000);
+  assert.equal(cfg.tiers.Gold.earnPer1000, 3);
+  assert.equal(cfg.tiers.Platinum.maintainAmount, 125_000);
+  assert.equal(cfg.tiers.Platinum.upgradeAmount, 500_000);
+  assert.equal(cfg.tiers.Platinum.earnPer1000, 5);
+
+  // Verify Panduan guide has the updated rules
+  const guide = db
+    .prepare(`SELECT title, content FROM guides WHERE slug = 'poin-loyalitas'`)
+    .get() as { title: string; content: string } | undefined;
+  assert.ok(guide);
+  assert.match(guide.content, /Member/);
+  assert.match(guide.content, /Silver.*75\.000.*300\.000/s);
+  assert.match(guide.content, /Gold.*100\.000.*400\.000/s);
+  assert.match(guide.content, /Platinum.*125\.000.*500\.000/s);
+  assert.match(guide.content, /1 Januari/i);
+  assert.match(guide.content, /1 koin loyalitas = Rp1/i);
+
+  // Create a dedicated test product
+  const cat = db.prepare('SELECT id FROM categories LIMIT 1').get() as { id: number };
+  const prodRes = db
+    .prepare(
+      `INSERT INTO products (sku, name, category_id, supplier_price, margin_type, margin_value, selling_price, status, is_available, created_at, updated_at)
+       VALUES (?, ?, ?, ?, 'FIXED', ?, ?, 'ACTIVE', 1, ?, ?)`
+    )
+    .run('LOYTEST100', 'Produk Test Loyalitas', cat.id, 100_000, 4_000, 104_000, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');
+  const prodId = Number(prodRes.lastInsertRowid);
+
+  // Create a test customer starting in Member tier in March 2026
+  const tgUser = '777666555';
+  const cusRes = resolveOrCreateCustomer({ platform: 'TELEGRAM', platformUserId: tgUser, platformUsername: 'loytester' });
+  const customerId = cusRes.customer.id;
+  db.prepare(
+    `UPDATE customers SET loyalty_tier = 'Member', loyalty_cycle_month = '2026-03', loyalty_upgrade_window_start = '2026-03-01T00:00:00.000Z', loyalty_points_reset_year = 2026, created_at = '2026-03-01T00:00:00.000Z' WHERE id = ?`
+  ).run(customerId);
+
+  const insertSuccessTx = (txId: string, amount: number, ts: string) => {
+    db.prepare(
+      `INSERT INTO transactions (
+         transaction_id, customer_id, platform, product_id, product_sku_snapshot, product_name_snapshot,
+         supplier_price_snapshot, margin_snapshot, discount_snapshot, unique_code, payment_amount,
+         payment_method, payment_status, supplier_status, transaction_status, destination,
+         created_at, updated_at, paid_at, completed_at
+       ) VALUES (?, ?, 'TELEGRAM', ?, 'LOYTEST100', 'Produk Test Loyalitas', 100000, 4000, 0, 0, ?, 'QRIS', 'PAID', 'SUCCESS', 'SUCCESS', '081234567890', ?, ?, ?, ?)`
+    ).run(txId, customerId, prodId, amount, ts, ts, ts, ts);
+  };
+
+  // A) Member earns 1 poin / Rp1.000, spends 300k -> earns 300 poin & upgrades to Silver, resets upgrade progress
+  insertSuccessTx('TRX-LOY-1', 300_000, '2026-03-10T05:00:00.000Z');
+  const earn1 = processLoyaltyForSuccessfulTransaction('TRX-LOY-1', new Date('2026-03-10T05:00:00.000Z'));
+  assert.equal(earn1.pointsEarned, 300);
+  assert.equal(earn1.tierBefore, 'Member');
+  assert.equal(earn1.tierAfter, 'Silver');
+  assert.equal(earn1.upgraded, true);
+
+  // Idempotent re-run must not double-award
+  const earn1Dup = processLoyaltyForSuccessfulTransaction('TRX-LOY-1', new Date('2026-03-10T05:00:00.000Z'));
+  assert.equal(earn1Dup.pointsEarned, 0);
+
+  const afterSilver = getCustomerLoyaltySummary(customerId, { now: new Date('2026-03-11T05:00:00.000Z') });
+  assert.equal(afterSilver.tier, 'Silver');
+  assert.equal(afterSilver.earnPer1000, 2);
+  assert.equal(afterSilver.pointsBalance, 300);
+  assert.equal(afterSilver.upgradeWindowSpend, 0); // reset on rank-up!
+  assert.equal(afterSilver.maintainGraceActive, true);
+
+  // B) April 2026: grace keeps Silver intact even though March had no post-upgrade spend
+  const aprilState = evaluateCustomerLoyaltyState(customerId, new Date('2026-04-02T05:00:00.000Z'));
+  assert.equal(aprilState.tier, 'Silver');
+
+  // Silver earns 2 poin / Rp1.000 on 50k (below 75k maintain)
+  insertSuccessTx('TRX-LOY-2', 50_000, '2026-04-15T05:00:00.000Z');
+  const earn2 = processLoyaltyForSuccessfulTransaction('TRX-LOY-2', new Date('2026-04-15T05:00:00.000Z'));
+  assert.equal(earn2.pointsEarned, 100);
+
+  // C) May 2026: missed 75k maintain in April -> demotes back to Member
+  const mayState = evaluateCustomerLoyaltyState(customerId, new Date('2026-05-02T05:00:00.000Z'));
+  assert.equal(mayState.tier, 'Member');
+  assert.equal(mayState.pointsBalance, 400);
+
+  // D) Margin guard on 1:1 redemption: margin is 4,000, cap 50% -> max usable 2,000 (so 400 points all usable)
+  const preview = calculateLoyaltyRedemptionPreviewInDb(db, {
+    customerId,
+    sellingPrice: 104_000,
+    supplierPrice: 100_000,
+    couponDiscount: 0,
+    paymentMethod: 'QRIS',
+    usePoints: true,
+  });
+  assert.equal(preview.maxUsablePoints, 400);
+  assert.equal(preview.pointsUsed, 400);
+  assert.equal(preview.discountAmount, 400);
+
+  // Tight margin guard: margin 200, cap 50% -> max 100 points even though user has 400
+  const cappedPreview = calculateLoyaltyRedemptionPreviewInDb(db, {
+    customerId,
+    sellingPrice: 100_200,
+    supplierPrice: 100_000,
+    couponDiscount: 0,
+    paymentMethod: 'QRIS',
+    usePoints: true,
+  });
+  assert.equal(cappedPreview.maxUsablePoints, 100);
+  assert.equal(cappedPreview.cappedByMargin, true);
+
+  // E) Telegram checkout toggle button & order creation + CANCEL refund idempotency
+  const botReplies: Array<{ text: string; buttons?: any }> = [];
+  const transport = {
+    reply: async (text: string, buttons?: any) => {
+      botReplies.push({ text, buttons });
+    },
+    supportsInPlaceEdit: false,
+  };
+  await promptTelegramOrderConfirmation(transport, {
+    userId: tgUser,
+    username: 'loytester',
+    sku: 'LOYTEST100',
+    destination: '081234567890',
+    useLoyaltyPoints: false,
+    dryRun: true,
+  });
+  const toggleBtnOff = (botReplies[0].buttons || []).flat().find((b: any) => b.callbackData === 'TOGGLE_ORDER_POINTS');
+  assert.ok(toggleBtnOff, 'Checkout confirmation should expose Pakai Poin toggle button');
+  assert.match(toggleBtnOff.text, /Pakai Poin/i);
+
+  botReplies.length = 0;
+  await promptTelegramOrderConfirmation(transport, {
+    userId: tgUser,
+    username: 'loytester',
+    sku: 'LOYTEST100',
+    destination: '081234567890',
+    useLoyaltyPoints: true,
+    dryRun: true,
+  });
+  assert.match(botReplies[0].text, /Koin Loyalitas: 400 poin \(-Rp400\)/);
+  assert.match(botReplies[0].text, /Total Bayar: Rp103\.600/);
+
+  // Create real order with loyalty points enabled, then CANCEL -> points refunded once
+  const mockGw = {
+    isConfigured: () => true,
+    getMissingConfiguration: () => [],
+    createPayment: async ({ amount }: { amount: number }) => ({
+      ok: true,
+      gatewayReference: 'GW-LOY-1',
+      qrString: `QR-${amount}`,
+      qrUrl: 'https://example.test/qr',
+    }),
+    checkPaymentStatus: async () => ({ ok: true, mappedStatus: 'PENDING' as const }),
+    cancelPayment: async () => ({ ok: true, supported: true, mappedStatus: 'CANCELLED' as const }),
+  };
+
+  const orderRes = await createOrder(
+    {
+      platform: 'TELEGRAM',
+      platformUserId: tgUser,
+      platformUsername: 'loytester',
+      productSkuOrId: 'LOYTEST100',
+      destination: '081234567890',
+      paymentMethod: 'QRIS',
+      useLoyaltyPoints: true,
+    },
+    mockGw as any
+  );
+  assert.equal(orderRes.ok, true);
+  assert.equal(orderRes.transaction!.payment_amount, 103_600);
+  assert.equal(orderRes.transaction!.loyalty_points_used, 400);
+  assert.equal(orderRes.transaction!.loyalty_discount_snapshot, 400);
+
+  // Points debited while pending
+  assert.equal(evaluateCustomerLoyaltyState(customerId, new Date('2026-05-03T00:00:00.000Z')).pointsBalance, 0);
+
+  // Cancel transaction -> points automatically refunded
+  transitionTransactionStatus(orderRes.transaction!.transaction_id, 'CANCELLED', 'TEST', 'Batal test');
+  assert.equal(evaluateCustomerLoyaltyState(customerId, new Date('2026-05-03T00:00:00.000Z')).pointsBalance, 400);
+
+  // F) Jan 1, 2027 yearly point reset clears all remaining points idempotently
+  const jan2027 = evaluateCustomerLoyaltyState(customerId, new Date('2027-01-01T00:05:00+07:00'));
+  assert.equal(jan2027.pointsResetExecuted, true);
+  assert.equal(jan2027.pointsBalance, 0);
+  const jan2027Again = evaluateCustomerLoyaltyState(customerId, new Date('2027-01-02T00:05:00+07:00'));
+  assert.equal(jan2027Again.pointsResetExecuted, false);
+  assert.equal(jan2027Again.pointsBalance, 0);
+
+  // Verify immutability triggers on loyalty_point_ledger
+  assert.throws(() => {
+    db.prepare('UPDATE loyalty_point_ledger SET points_delta = 999999 WHERE customer_id = ?').run(customerId);
+  }, /immutable/i);
+  assert.throws(() => {
+    db.prepare('DELETE FROM loyalty_point_ledger WHERE customer_id = ?').run(customerId);
+  }, /immutable/i);
 });
 
 test.after(() => {

@@ -1,8 +1,15 @@
 import React, { useEffect, useState } from 'react';
-import { HardDriveDownload, ShieldAlert, UserPlus, RefreshCw, RotateCcw, Plus, X, Activity, Globe, Power, Users } from 'lucide-react';
+import { HardDriveDownload, ShieldAlert, UserPlus, RefreshCw, RotateCcw, Plus, X, Activity, Globe, Power, Users, Award } from 'lucide-react';
 import { api } from '../api/client';
 import { CopyButton } from './CopyButton';
-import type { OutboundIpMonitorSummary, ReferralAdminOverview, ReferralConfig } from '../types/admin';
+import type {
+  OutboundIpMonitorSummary,
+  ReferralAdminOverview,
+  ReferralConfig,
+  LoyaltyAdminOverview,
+  LoyaltyConfig,
+  LoyaltyTier,
+} from '../types/admin';
 
 export function SettingsPage({ permissions }: { permissions: string[] }) {
   const [data, setData] = useState<any | null>(null);
@@ -35,6 +42,8 @@ export function SettingsPage({ permissions }: { permissions: string[] }) {
   const [resetIpTargetGroup, setResetIpTargetGroup] = useState(false);
   const [referralDraft, setReferralDraft] = useState<ReferralConfig | null>(null);
   const [referralBusy, setReferralBusy] = useState(false);
+  const [loyaltyDraft, setLoyaltyDraft] = useState<LoyaltyConfig | null>(null);
+  const [loyaltyBusy, setLoyaltyBusy] = useState(false);
 
   const canManageAdmins = permissions.includes('admins:manage');
   const canWriteSettings = permissions.includes('settings:write');
@@ -48,6 +57,9 @@ export function SettingsPage({ permissions }: { permissions: string[] }) {
       setConfDesc(res.data.confirmationDescription ?? '');
       if (res.data.referral?.config) {
         setReferralDraft(res.data.referral.config);
+      }
+      if (res.data.loyalty?.config) {
+        setLoyaltyDraft(res.data.loyalty.config);
       }
     } catch (err) {
       setMessage({ type: 'err', text: err instanceof Error ? err.message : 'Gagal memuat pengaturan' });
@@ -85,9 +97,20 @@ export function SettingsPage({ permissions }: { permissions: string[] }) {
     setMessage(null);
     try {
       const res = await api.runBackup();
+      const tg = res.data?.telegram;
+      const tgNote =
+        tg?.status === 'SENT'
+          ? ' · Terkirim terenkripsi ke grup Telegram'
+          : tg?.status === 'FAILED'
+            ? ` · Gagal kirim Telegram (${tg.errorMessage || 'cek log'})`
+            : tg?.status === 'SKIPPED_NO_PASSWORD'
+              ? ' · Pengiriman Telegram dilewati (password belum diset)'
+              : tg?.status === 'SKIPPED_TOO_LARGE'
+                ? ' · Pengiriman Telegram dilewati (>50 MB)'
+                : '';
       setMessage({
         type: 'ok',
-        text: `Backup SQLite berhasil: ${res.data.fileName} (${(res.data.sizeBytes / 1024).toFixed(1)} KB)`,
+        text: `Backup SQLite berhasil: ${res.data.fileName} (${(res.data.sizeBytes / 1024).toFixed(1)} KB)${tgNote}`,
       });
       await load();
     } catch (err) {
@@ -225,6 +248,28 @@ export function SettingsPage({ permissions }: { permissions: string[] }) {
       setMessage({ type: 'err', text: err instanceof Error ? err.message : 'Gagal menyimpan pengaturan referral' });
     } finally {
       setReferralBusy(false);
+    }
+  }
+
+  async function handleSaveLoyaltyConfig(override?: Partial<LoyaltyConfig>) {
+    if (!loyaltyDraft && !override) return;
+    setLoyaltyBusy(true);
+    setMessage(null);
+    try {
+      const payload = { ...(loyaltyDraft || {}), ...(override || {}) };
+      const res = await api.updateLoyaltyConfig(payload);
+      setLoyaltyDraft(res.data.config);
+      setData((prev: any) => (prev ? { ...prev, loyalty: res.data } : prev));
+      setMessage({
+        type: 'ok',
+        text: res.data.config.enabled
+          ? 'Pengaturan Program Loyalitas berhasil disimpan dan aktif.'
+          : 'Pengaturan Program Loyalitas disimpan (status: NONAKTIF).',
+      });
+    } catch (err) {
+      setMessage({ type: 'err', text: err instanceof Error ? err.message : 'Gagal menyimpan pengaturan loyalitas' });
+    } finally {
+      setLoyaltyBusy(false);
     }
   }
 
@@ -654,6 +699,208 @@ export function SettingsPage({ permissions }: { permissions: string[] }) {
         );
       })()}
 
+      {/* Program Loyalitas */}
+      {data.loyalty && loyaltyDraft && (() => {
+        const loyData = data.loyalty as LoyaltyAdminOverview;
+        const tiers: LoyaltyTier[] = ['Member', 'Silver', 'Gold', 'Platinum'];
+        return (
+          <div className="bg-[#131c2e] border border-[#1f2b42] rounded-lg overflow-hidden">
+            <div className="px-5 py-4 border-b border-[#1f2b42] flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-start gap-3">
+                <Award className={`w-5 h-5 mt-0.5 shrink-0 ${loyData.config.enabled ? 'text-blue-400' : 'text-slate-500'}`} />
+                <div>
+                  <h3 className="text-sm font-semibold text-slate-100">
+                    Program Loyalitas & Tier —{' '}
+                    <span className={loyData.config.enabled ? 'text-emerald-400' : 'text-slate-400'}>
+                      {loyData.config.enabled ? 'AKTIF' : 'NONAKTIF'}
+                    </span>
+                  </h3>
+                  <p className="text-xs text-slate-400 mt-0.5">
+                    Reset target pertahankan tiap tanggal 1 awal bulan (dan saat naik tier). Sisa koin reset otomatis tiap 1 Januari.
+                  </p>
+                </div>
+              </div>
+              {canWriteSettings && (
+                <button
+                  type="button"
+                  disabled={loyaltyBusy}
+                  onClick={() => void handleSaveLoyaltyConfig({ enabled: !loyData.config.enabled })}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white rounded-lg disabled:opacity-50 cursor-pointer whitespace-nowrap ${
+                    loyData.config.enabled ? 'bg-amber-600 hover:bg-amber-500' : 'bg-emerald-600 hover:bg-emerald-500'
+                  }`}
+                >
+                  <Power className="w-3.5 h-3.5" />
+                  {loyData.config.enabled ? 'Matikan Loyalitas' : 'Aktifkan Loyalitas'}
+                </button>
+              )}
+            </div>
+
+            <div className="p-5 space-y-4 text-xs">
+              <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+                <div className="p-3 bg-[#0f1727] border border-[#1f2b42] rounded-lg">
+                  <p className="text-slate-400">Koin Aktif Beredar</p>
+                  <p className="font-mono font-semibold text-slate-100 mt-1 tabular-nums">
+                    {loyData.stats.totalActivePoints.toLocaleString('id-ID')} poin
+                  </p>
+                </div>
+                <div className="p-3 bg-[#0f1727] border border-[#1f2b42] rounded-lg">
+                  <p className="text-slate-400">Total Diperoleh</p>
+                  <p className="font-mono font-semibold text-emerald-400 mt-1 tabular-nums">
+                    {loyData.stats.totalEarnedPoints.toLocaleString('id-ID')} poin
+                  </p>
+                </div>
+                <div className="p-3 bg-[#0f1727] border border-[#1f2b42] rounded-lg">
+                  <p className="text-slate-400">Total Ditukar</p>
+                  <p className="font-mono font-semibold text-[#60a5fa] mt-1 tabular-nums">
+                    {loyData.stats.totalRedeemedPoints.toLocaleString('id-ID')} poin
+                  </p>
+                </div>
+                <div className="p-3 bg-[#0f1727] border border-[#1f2b42] rounded-lg">
+                  <p className="text-slate-400">Distribusi Tier</p>
+                  <p className="font-mono text-[11px] text-slate-200 mt-1 tabular-nums">
+                    M:{loyData.stats.tierCounts.Member} · S:{loyData.stats.tierCounts.Silver} · G:{loyData.stats.tierCounts.Gold} · P:{loyData.stats.tierCounts.Platinum}
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3 bg-[#0f1727] border border-[#1f2b42] rounded-lg p-4">
+                <div>
+                  <label htmlFor="loy-val" className="block text-slate-400 mb-1">Nilai 1 Poin (Rp)</label>
+                  <input
+                    id="loy-val"
+                    type="number"
+                    min={1}
+                    max={10000}
+                    disabled={!canWriteSettings || loyaltyBusy}
+                    value={loyaltyDraft.pointValueRupiah}
+                    onChange={(e) => setLoyaltyDraft({ ...loyaltyDraft, pointValueRupiah: Number(e.target.value) })}
+                    className="w-full px-3 py-2 text-xs bg-[#0d1422] border border-[#28354e] text-slate-100 rounded-lg font-mono disabled:opacity-60"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="loy-min" className="block text-slate-400 mb-1">Minimal Tukar Poin (0 = bebas)</label>
+                  <input
+                    id="loy-min"
+                    type="number"
+                    min={0}
+                    max={1000000}
+                    disabled={!canWriteSettings || loyaltyBusy}
+                    value={loyaltyDraft.minRedeemPoints}
+                    onChange={(e) => setLoyaltyDraft({ ...loyaltyDraft, minRedeemPoints: Number(e.target.value) })}
+                    className="w-full px-3 py-2 text-xs bg-[#0d1422] border border-[#28354e] text-slate-100 rounded-lg font-mono disabled:opacity-60"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="loy-cap" className="block text-slate-400 mb-1">Batas Potongan dari Margin (%)</label>
+                  <input
+                    id="loy-cap"
+                    type="number"
+                    min={0}
+                    max={100}
+                    disabled={!canWriteSettings || loyaltyBusy}
+                    value={loyaltyDraft.maxRedeemMarginPercent}
+                    onChange={(e) =>
+                      setLoyaltyDraft({ ...loyaltyDraft, maxRedeemMarginPercent: Number(e.target.value) })
+                    }
+                    className="w-full px-3 py-2 text-xs bg-[#0d1422] border border-[#28354e] text-slate-100 rounded-lg font-mono disabled:opacity-60"
+                  />
+                </div>
+              </div>
+
+              <div className="overflow-x-auto border border-[#1f2b42] rounded-lg">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-[#1f2b42] bg-[#0f1727] text-xs font-semibold text-slate-400">
+                      <th className="py-2 px-3">Tier</th>
+                      <th className="py-2 px-3">Pertahankan / Bulan (Rp)</th>
+                      <th className="py-2 px-3">Naik 3 Bulan (Rp)</th>
+                      <th className="py-2 px-3">Poin / Rp1.000</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#1e293d]">
+                    {tiers.map((tier) => {
+                      const rule = loyaltyDraft.tiers[tier];
+                      return (
+                        <tr key={tier} className="hover:bg-[#19243b]">
+                          <td className="py-2 px-3 font-semibold text-slate-100">{tier}</td>
+                          <td className="py-2 px-3">
+                            <input
+                              type="number"
+                              min={0}
+                              disabled={!canWriteSettings || loyaltyBusy || tier === 'Member'}
+                              value={rule.maintainAmount}
+                              onChange={(e) =>
+                                setLoyaltyDraft({
+                                  ...loyaltyDraft,
+                                  tiers: {
+                                    ...loyaltyDraft.tiers,
+                                    [tier]: { ...rule, maintainAmount: Number(e.target.value) },
+                                  },
+                                })
+                              }
+                              className="w-36 px-2.5 py-1.5 text-xs bg-[#0d1422] border border-[#28354e] text-slate-100 rounded font-mono disabled:opacity-50"
+                            />
+                          </td>
+                          <td className="py-2 px-3">
+                            <input
+                              type="number"
+                              min={0}
+                              disabled={!canWriteSettings || loyaltyBusy || tier === 'Member'}
+                              value={rule.upgradeAmount}
+                              onChange={(e) =>
+                                setLoyaltyDraft({
+                                  ...loyaltyDraft,
+                                  tiers: {
+                                    ...loyaltyDraft.tiers,
+                                    [tier]: { ...rule, upgradeAmount: Number(e.target.value) },
+                                  },
+                                })
+                              }
+                              className="w-36 px-2.5 py-1.5 text-xs bg-[#0d1422] border border-[#28354e] text-slate-100 rounded font-mono disabled:opacity-50"
+                            />
+                          </td>
+                          <td className="py-2 px-3">
+                            <input
+                              type="number"
+                              min={0}
+                              disabled={!canWriteSettings || loyaltyBusy}
+                              value={rule.earnPer1000}
+                              onChange={(e) =>
+                                setLoyaltyDraft({
+                                  ...loyaltyDraft,
+                                  tiers: {
+                                    ...loyaltyDraft.tiers,
+                                    [tier]: { ...rule, earnPer1000: Number(e.target.value) },
+                                  },
+                                })
+                              }
+                              className="w-24 px-2.5 py-1.5 text-xs bg-[#0d1422] border border-[#28354e] text-slate-100 rounded font-mono disabled:opacity-50"
+                            />
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+
+              {canWriteSettings && (
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    disabled={loyaltyBusy}
+                    onClick={() => void handleSaveLoyaltyConfig()}
+                    className="px-4 py-2 text-xs font-semibold text-white bg-[#1668ff] rounded-lg hover:bg-[#2574ff] disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                  >
+                    {loyaltyBusy ? 'Menyimpan...' : 'Simpan Aturan Loyalitas'}
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      })()}
+
       {/* Safe Config Summary */}
       <div className="bg-[#131c2e] border border-[#1f2b42] rounded-lg overflow-hidden">
         <div className="px-5 py-3.5 border-b border-[#1f2b42]">
@@ -1006,7 +1253,22 @@ export function SettingsPage({ permissions }: { permissions: string[] }) {
         <div className="px-5 py-4 border-b border-[#1f2b42] flex flex-wrap items-center justify-between gap-3">
           <div>
             <h3 className="text-sm font-semibold text-slate-100">Backup Database SQLite</h3>
-            <p className="text-xs text-slate-400">Menggunakan SQLite Online Backup API (konsisten saat ada penulisan aktif).</p>
+            <p className="text-xs text-slate-400">
+              Menggunakan SQLite Online Backup API. Setelah backup lokal selesai, salinan terkompresi &amp; terenkripsi (AES-256-GCM) otomatis dikirim ke grup Telegram khusus jika dikonfigurasi.
+            </p>
+            <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] font-mono">
+              <span className={cfg.backup?.telegramReady ? 'text-emerald-400' : 'text-slate-400'}>
+                Telegram Backup: {cfg.backup?.telegramReady ? 'AKTIF (TELEGRAM_BACKUP_CHAT_ID)' : 'Belum diset'}
+              </span>
+              <span className={cfg.backup?.encryptionConfigured ? 'text-emerald-400' : 'text-amber-400'}>
+                Enkripsi:{' '}
+                {cfg.backup?.encryptionConfigured
+                  ? cfg.backup.encryptionSource === 'BACKUP_PASSWORD'
+                    ? 'Aktif (BACKUP_PASSWORD)'
+                    : 'Aktif (password dashboard)'
+                  : 'Password belum diset'}
+              </span>
+            </div>
           </div>
           {permissions.includes('backups:manage') && (
             <button

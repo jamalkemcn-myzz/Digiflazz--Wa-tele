@@ -1039,7 +1039,7 @@ async function promptProductDestination(
 async function promptWhatsappOrderConfirmation(
   sock: WhatsappReplyTransport,
   jid: string,
-  params: { sku: string; destination: string; couponCode?: string | null; dryRun?: boolean }
+  params: { sku: string; destination: string; couponCode?: string | null; useLoyaltyPoints?: boolean; dryRun?: boolean }
 ) {
   const resolvedCoupon =
     params.couponCode?.trim() || getPendingVoucher('WHATSAPP', jid, params.dryRun) || null;
@@ -1049,6 +1049,7 @@ async function promptWhatsappOrderConfirmation(
     productSkuOrId: params.sku,
     destination: params.destination,
     couponCode: resolvedCoupon,
+    useLoyaltyPoints: Boolean(params.useLoyaltyPoints),
   });
 
   if (!preview.ok || !preview.transaction) {
@@ -1061,13 +1062,17 @@ async function promptWhatsappOrderConfirmation(
   }
 
   const p = preview.transaction;
+  const loyaltyPreview = preview.loyaltyPreview;
   const sellingPrice = p.supplier_price_snapshot + p.margin_snapshot;
-  const exactTotal = Math.max(0, sellingPrice - p.discount_snapshot);
+  const loyaltyDiscount = p.loyalty_discount_snapshot ?? 0;
+  const loyaltyPointsUsed = p.loyalty_points_used ?? 0;
+  const exactTotal = Math.max(0, sellingPrice - p.discount_snapshot - loyaltyDiscount);
   const customerBalance = preview.customerBalance ?? 0;
   const canPayWithBalance = customerBalance >= exactTotal;
   const productRow = getProductBySkuOrId(p.product_sku_snapshot);
   const productDesc = productRow?.description?.trim() || null;
   const globalDesc = getConfirmationDescription();
+  const canTogglePoints = Boolean(loyaltyPreview?.enabled && (loyaltyPreview?.maxUsablePoints ?? 0) > 0);
 
   setBotSession(
     'WHATSAPP',
@@ -1082,6 +1087,10 @@ async function promptWhatsappOrderConfirmation(
       exactTotal,
       customerBalance,
       canPayWithBalance,
+      useLoyaltyPoints: loyaltyPointsUsed > 0,
+      availableLoyaltyPoints: loyaltyPreview?.availablePoints ?? 0,
+      maxLoyaltyPointsUsable: loyaltyPreview?.maxUsablePoints ?? 0,
+      loyaltyDiscountAmount: loyaltyDiscount,
       destination: params.destination.trim(),
       couponCode: p.coupon_code_snapshot,
       updatedAt: Date.now(),
@@ -1095,29 +1104,53 @@ async function promptWhatsappOrderConfirmation(
       : `Keterangan: ${productDesc}\n`
     : '';
 
+  const loyaltyLine =
+    loyaltyPointsUsed > 0
+      ? `Koin Loyalitas: ${loyaltyPointsUsed.toLocaleString('id-ID')} poin (-Rp${loyaltyDiscount.toLocaleString('id-ID')})\n`
+      : canTogglePoints
+        ? `Koin Tersedia: ${(loyaltyPreview?.availablePoints ?? 0).toLocaleString('id-ID')} poin (ketik *poin* untuk pakai maks ${(loyaltyPreview?.maxUsablePoints ?? 0).toLocaleString('id-ID')} poin)\n`
+        : '';
+
   const totalText = `*Total Bayar: Rp${p.payment_amount.toLocaleString('id-ID')}*\n`;
 
   const actionText = canPayWithBalance
     ? `\nPilih metode pembayaran:\n` +
       `*1.* Ketik *saldo* (Rp${exactTotal.toLocaleString('id-ID')})\n` +
       `*2.* Ketik *qris* / *ya* (Rp${p.payment_amount.toLocaleString('id-ID')})\n` +
+      (canTogglePoints ? `Ketik *poin* untuk ${loyaltyPointsUsed > 0 ? 'batal pakai' : 'pakai'} koin loyalitas.\n` : '') +
       `Atau ketik *batal* untuk membatalkan:`
-    : `\nBalas *ya* untuk melanjutkan atau *batal* untuk membatalkan:`;
+    : (canTogglePoints
+        ? `\nKetik *poin* untuk ${loyaltyPointsUsed > 0 ? 'batal pakai' : 'pakai'} koin loyalitas.\n`
+        : '\n') + `Balas *ya* untuk melanjutkan atau *batal* untuk membatalkan:`;
 
-  const actionButtons: WhatsappQuickButton[][] = canPayWithBalance
+  const toggleRow: WhatsappQuickButton[] | null = canTogglePoints
     ? [
-        [
-          { text: '💳 Bayar via Saldo', replyText: '!saldo' },
-          { text: '✅ Bayar via QRIS', replyText: '!qris' },
-        ],
-        [{ text: '❌ Batal', replyText: '!batal' }],
+        loyaltyPointsUsed > 0
+          ? { text: `🚫 Batal Poin (-Rp${loyaltyDiscount.toLocaleString('id-ID')})`, replyText: '!poin' }
+          : {
+              text: `🪙 Pakai Poin (-Rp${((loyaltyPreview?.maxUsablePoints ?? 0) * (loyaltyPreview?.pointValueRupiah ?? 1)).toLocaleString('id-ID')})`,
+              replyText: '!poin',
+            },
       ]
-    : [
-        [
-          { text: '✅ Ya, Buat QRIS', replyText: '!ya' },
-          { text: '❌ Batal', replyText: '!batal' },
-        ],
-      ];
+    : null;
+
+  const actionButtons: WhatsappQuickButton[][] = [
+    ...(toggleRow ? [toggleRow] : []),
+    ...(canPayWithBalance
+      ? [
+          [
+            { text: '💳 Bayar via Saldo', replyText: '!saldo' },
+            { text: '✅ Bayar via QRIS', replyText: '!qris' },
+          ],
+          [{ text: '❌ Batal', replyText: '!batal' }],
+        ]
+      : [
+          [
+            { text: '✅ Ya, Buat QRIS', replyText: '!ya' },
+            { text: '❌ Batal', replyText: '!batal' },
+          ],
+        ]),
+  ];
 
   await sock.sendMessage(jid, {
     text:
@@ -1126,6 +1159,7 @@ async function promptWhatsappOrderConfirmation(
       `Tujuan: *${params.destination.trim()}*\n` +
       `Harga: Rp${sellingPrice.toLocaleString('id-ID')}\n` +
       (p.coupon_code_snapshot ? `Kupon: ${p.coupon_code_snapshot} (-Rp${p.discount_snapshot.toLocaleString('id-ID')})\n` : '') +
+      loyaltyLine +
       `Saldo Anda: Rp${customerBalance.toLocaleString('id-ID')}\n` +
       totalText +
       productDescLine +
@@ -1143,6 +1177,7 @@ async function executeWhatsappOrder(
     destination: string;
     couponCode?: string | null;
     paymentMethod?: PaymentMethod;
+    useLoyaltyPoints?: boolean;
     pushName?: string;
     dryRun?: boolean;
   }
@@ -1162,6 +1197,7 @@ async function executeWhatsappOrder(
         destination: params.destination,
         couponCode: resolvedCoupon,
         paymentMethod,
+        useLoyaltyPoints: params.useLoyaltyPoints,
       })
     : await createOrder({
         platform: 'WHATSAPP',
@@ -1171,6 +1207,7 @@ async function executeWhatsappOrder(
         destination: params.destination,
         couponCode: resolvedCoupon,
         paymentMethod,
+        useLoyaltyPoints: params.useLoyaltyPoints,
       });
 
   if (!result.ok || !result.transaction) {
@@ -1210,6 +1247,9 @@ async function executeWhatsappOrder(
       `Produk: ${tx.product_name_snapshot}\n` +
       `Tujuan: ${tx.destination}\n` +
       (tx.discount_snapshot > 0 ? `Diskon Kupon: -Rp${tx.discount_snapshot.toLocaleString('id-ID')}\n` : '') +
+      ((tx.loyalty_discount_snapshot ?? 0) > 0
+        ? `Koin Loyalitas: ${(tx.loyalty_points_used ?? 0).toLocaleString('id-ID')} poin (-Rp${(tx.loyalty_discount_snapshot ?? 0).toLocaleString('id-ID')})\n`
+        : '') +
       `*Total Dibayar: Rp${tx.payment_amount.toLocaleString('id-ID')}*\n` +
       `Sisa Saldo: Rp${balanceAfter.toLocaleString('id-ID')}\n` +
       `Status: *${tx.transaction_status}*\n\n` +
@@ -2258,6 +2298,17 @@ export async function handleWhatsappCommand(
       (cmd === 'bayar' && args[0]?.toLowerCase() === 'qris') ||
       (confirmNumericChoice === 2 && Boolean(session.canPayWithBalance));
 
+    if (['poin', 'point', 'koin'].includes(cmd) || withoutPrefix.toLowerCase() === 'pakai poin') {
+      await promptWhatsappOrderConfirmation(sock, jid, {
+        sku: session.sku,
+        destination: session.destination,
+        couponCode: session.couponCode || null,
+        useLoyaltyPoints: !session.useLoyaltyPoints,
+        dryRun,
+      });
+      return;
+    }
+
     if (isBalanceChoice || isQrisChoice) {
       if (!acquireOrderExecutionLock('WHATSAPP', jid, dryRun)) {
         return;
@@ -2268,6 +2319,7 @@ export async function handleWhatsappCommand(
           destination: session.destination,
           couponCode: session.couponCode || null,
           paymentMethod: isBalanceChoice ? 'BALANCE' : 'QRIS',
+          useLoyaltyPoints: Boolean(session.useLoyaltyPoints),
           pushName,
           dryRun,
         });

@@ -154,6 +154,196 @@ export async function sendTelegramPhotoDirectIpv4(params: {
   });
 }
 
+function buildTelegramDocumentMultipartBody(params: {
+  chatId: string | number;
+  caption?: string;
+  parseMode?: 'HTML';
+  documentBuffer: Buffer;
+  filename: string;
+  mimeType: string;
+}): { boundary: string; body: Buffer } {
+  const boundary = `----PPOBTelegramDoc${crypto.randomBytes(16).toString('hex')}`;
+  const chunks: Buffer[] = [];
+
+  const pushTextField = (name: string, value: string) => {
+    chunks.push(
+      Buffer.from(
+        `--${boundary}\r\nContent-Disposition: form-data; name="${name}"\r\n\r\n${value}\r\n`,
+        'utf8'
+      )
+    );
+  };
+
+  pushTextField('chat_id', String(params.chatId));
+  if (params.caption) {
+    pushTextField('caption', params.caption);
+    if (params.parseMode) {
+      pushTextField('parse_mode', params.parseMode);
+    }
+  }
+
+  const safeFilename = params.filename.replace(/["\r\n\\]/g, '_');
+  chunks.push(
+    Buffer.from(
+      `--${boundary}\r\nContent-Disposition: form-data; name="document"; filename="${safeFilename}"\r\nContent-Type: ${params.mimeType}\r\n\r\n`,
+      'utf8'
+    )
+  );
+  chunks.push(params.documentBuffer);
+  chunks.push(Buffer.from(`\r\n--${boundary}--\r\n`, 'utf8'));
+
+  return { boundary, body: Buffer.concat(chunks) };
+}
+
+export async function sendTelegramDocumentDirectIpv4(params: {
+  apiRoot?: string;
+  token: string;
+  chatId: string | number;
+  caption?: string;
+  parseMode?: 'HTML';
+  documentBuffer: Buffer;
+  filename: string;
+  mimeType?: string;
+  family?: 4 | 6;
+  timeoutMs?: number;
+}): Promise<number> {
+  const baseRoot = (params.apiRoot || 'https://api.telegram.org').replace(/\/+$/, '');
+  const endpointUrl = new URL(`${baseRoot}/bot${params.token}/sendDocument`);
+  const { boundary, body } = buildTelegramDocumentMultipartBody({
+    chatId: params.chatId,
+    caption: params.caption,
+    parseMode: params.parseMode,
+    documentBuffer: params.documentBuffer,
+    filename: params.filename,
+    mimeType: params.mimeType || 'application/octet-stream',
+  });
+
+  return new Promise<number>((resolve, reject) => {
+    const isHttp = endpointUrl.protocol === 'http:';
+    const requestFn = isHttp ? http.request : https.request;
+    const req = requestFn(
+      {
+        protocol: endpointUrl.protocol,
+        hostname: endpointUrl.hostname,
+        port: endpointUrl.port || (isHttp ? 80 : 443),
+        path: `${endpointUrl.pathname}${endpointUrl.search}`,
+        method: 'POST',
+        agent: false,
+        family: params.family ?? 4,
+        timeout: params.timeoutMs ?? 60_000,
+        headers: {
+          'Content-Type': `multipart/form-data; boundary=${boundary}`,
+          'Content-Length': body.length,
+          Connection: 'close',
+        },
+      },
+      (res) => {
+        const resChunks: Buffer[] = [];
+        res.on('data', (chunk: Buffer) => resChunks.push(chunk));
+        res.on('end', () => {
+          const raw = Buffer.concat(resChunks).toString('utf8');
+          try {
+            const parsed = JSON.parse(raw) as {
+              ok?: boolean;
+              description?: string;
+              result?: { message_id?: number };
+            };
+            if (!res.statusCode || res.statusCode >= 400 || !parsed.ok || !parsed.result?.message_id) {
+              reject(new Error(parsed.description || `Telegram HTTP ${res.statusCode || 500}`));
+              return;
+            }
+            resolve(parsed.result.message_id);
+          } catch {
+            reject(new Error(`Invalid Telegram sendDocument response (HTTP ${res.statusCode || 500})`));
+          }
+        });
+      }
+    );
+
+    req.on('timeout', () => {
+      req.destroy(new Error('Telegram sendDocument IPv4 timeout'));
+    });
+    req.on('error', (err) => {
+      err.message = err.message.replace(/\/(bot|user)(\d+):[^/]+\//g, '/$1$2:[REDACTED]/');
+      reject(err);
+    });
+    req.write(body);
+    req.end();
+  });
+}
+
+export async function sendTelegramMessageDirectIpv4(params: {
+  apiRoot?: string;
+  token: string;
+  chatId: string | number;
+  text: string;
+  parseMode?: 'HTML';
+  family?: 4 | 6;
+  timeoutMs?: number;
+}): Promise<number> {
+  const baseRoot = (params.apiRoot || 'https://api.telegram.org').replace(/\/+$/, '');
+  const endpointUrl = new URL(`${baseRoot}/bot${params.token}/sendMessage`);
+  const payload = JSON.stringify({
+    chat_id: params.chatId,
+    text: params.text,
+    ...(params.parseMode ? { parse_mode: params.parseMode } : {}),
+  });
+  const body = Buffer.from(payload, 'utf8');
+
+  return new Promise<number>((resolve, reject) => {
+    const isHttp = endpointUrl.protocol === 'http:';
+    const requestFn = isHttp ? http.request : https.request;
+    const req = requestFn(
+      {
+        protocol: endpointUrl.protocol,
+        hostname: endpointUrl.hostname,
+        port: endpointUrl.port || (isHttp ? 80 : 443),
+        path: `${endpointUrl.pathname}${endpointUrl.search}`,
+        method: 'POST',
+        agent: false,
+        family: params.family ?? 4,
+        timeout: params.timeoutMs ?? 20_000,
+        headers: {
+          'Content-Type': 'application/json',
+          'Content-Length': body.length,
+          Connection: 'close',
+        },
+      },
+      (res) => {
+        const resChunks: Buffer[] = [];
+        res.on('data', (chunk: Buffer) => resChunks.push(chunk));
+        res.on('end', () => {
+          const raw = Buffer.concat(resChunks).toString('utf8');
+          try {
+            const parsed = JSON.parse(raw) as {
+              ok?: boolean;
+              description?: string;
+              result?: { message_id?: number };
+            };
+            if (!res.statusCode || res.statusCode >= 400 || !parsed.ok || !parsed.result?.message_id) {
+              reject(new Error(parsed.description || `Telegram HTTP ${res.statusCode || 500}`));
+              return;
+            }
+            resolve(parsed.result.message_id);
+          } catch {
+            reject(new Error(`Invalid Telegram sendMessage response (HTTP ${res.statusCode || 500})`));
+          }
+        });
+      }
+    );
+
+    req.on('timeout', () => {
+      req.destroy(new Error('Telegram sendMessage IPv4 timeout'));
+    });
+    req.on('error', (err) => {
+      err.message = err.message.replace(/\/(bot|user)(\d+):[^/]+\//g, '/$1$2:[REDACTED]/');
+      reject(err);
+    });
+    req.write(body);
+    req.end();
+  });
+}
+
 async function uploadPhotoResilient(
   bot: Telegraf,
   chatId: string | number,

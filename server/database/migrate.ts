@@ -1014,6 +1014,150 @@ const MIGRATIONS: Migration[] = [
       }
     },
   },
+  {
+    id: '015',
+    name: 'xl_loyalty_system_and_ledger',
+    up(db) {
+      const now = new Date().toISOString();
+
+      const customerCols = db.pragma('table_info(customers)') as Array<{ name: string }>;
+      const customerColNames = new Set(customerCols.map((c) => c.name));
+      if (!customerColNames.has('loyalty_tier')) {
+        db.exec(`ALTER TABLE customers ADD COLUMN loyalty_tier TEXT NOT NULL DEFAULT 'Member';`);
+      }
+      if (!customerColNames.has('loyalty_tier_updated_at')) {
+        db.exec(`ALTER TABLE customers ADD COLUMN loyalty_tier_updated_at TEXT;`);
+      }
+      if (!customerColNames.has('loyalty_cycle_month')) {
+        db.exec(`ALTER TABLE customers ADD COLUMN loyalty_cycle_month TEXT;`);
+      }
+      if (!customerColNames.has('loyalty_upgrade_window_start')) {
+        db.exec(`ALTER TABLE customers ADD COLUMN loyalty_upgrade_window_start TEXT;`);
+      }
+      if (!customerColNames.has('loyalty_points_reset_year')) {
+        db.exec(`ALTER TABLE customers ADD COLUMN loyalty_points_reset_year INTEGER;`);
+      }
+
+      const txCols = db.pragma('table_info(transactions)') as Array<{ name: string }>;
+      const txColNames = new Set(txCols.map((c) => c.name));
+      if (!txColNames.has('loyalty_points_used')) {
+        db.exec(`ALTER TABLE transactions ADD COLUMN loyalty_points_used INTEGER NOT NULL DEFAULT 0;`);
+      }
+      if (!txColNames.has('loyalty_discount_snapshot')) {
+        db.exec(`ALTER TABLE transactions ADD COLUMN loyalty_discount_snapshot INTEGER NOT NULL DEFAULT 0;`);
+      }
+      if (!txColNames.has('loyalty_points_earned')) {
+        db.exec(`ALTER TABLE transactions ADD COLUMN loyalty_points_earned INTEGER NOT NULL DEFAULT 0;`);
+      }
+
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS loyalty_point_ledger (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          ledger_id TEXT NOT NULL UNIQUE,
+          customer_id INTEGER NOT NULL REFERENCES customers(id) ON DELETE RESTRICT,
+          transaction_id TEXT REFERENCES transactions(transaction_id) ON DELETE SET NULL,
+          entry_type TEXT NOT NULL CHECK(entry_type IN (
+            'EARN_TX',
+            'REDEEM_ORDER_DEBIT',
+            'REDEEM_REFUND_CREDIT',
+            'YEARLY_RESET_DEBIT',
+            'ADMIN_ADJUSTMENT_CREDIT',
+            'ADMIN_ADJUSTMENT_DEBIT'
+          )),
+          points_delta INTEGER NOT NULL,
+          description TEXT NOT NULL,
+          actor_id TEXT NOT NULL,
+          actor_source TEXT NOT NULL,
+          idempotency_key TEXT NOT NULL UNIQUE,
+          created_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_loyalty_point_ledger_customer
+          ON loyalty_point_ledger(customer_id, id DESC);
+        CREATE INDEX IF NOT EXISTS idx_loyalty_point_ledger_tx
+          ON loyalty_point_ledger(transaction_id);
+
+        CREATE TRIGGER IF NOT EXISTS prevent_loyalty_point_ledger_update
+        BEFORE UPDATE ON loyalty_point_ledger
+        BEGIN
+          SELECT RAISE(ABORT, 'loyalty_point_ledger is immutable and cannot be updated');
+        END;
+
+        CREATE TRIGGER IF NOT EXISTS prevent_loyalty_point_ledger_delete
+        BEFORE DELETE ON loyalty_point_ledger
+        BEGIN
+          SELECT RAISE(ABORT, 'loyalty_point_ledger is immutable and cannot be deleted');
+        END;
+      `);
+
+      const defaultLoyaltyConfig = JSON.stringify({
+        enabled: true,
+        pointValueRupiah: 1,
+        minRedeemPoints: 0,
+        maxRedeemMarginPercent: 50,
+        resetMonth: 1,
+        resetDay: 1,
+        tiers: {
+          Member: { maintainAmount: 0, upgradeAmount: 0, earnPer1000: 1 },
+          Silver: { maintainAmount: 75000, upgradeAmount: 300000, earnPer1000: 2 },
+          Gold: { maintainAmount: 100000, upgradeAmount: 400000, earnPer1000: 3 },
+          Platinum: { maintainAmount: 125000, upgradeAmount: 500000, earnPer1000: 5 },
+        },
+        updatedAt: now,
+      });
+
+      db.prepare(
+        `INSERT OR IGNORE INTO settings (setting_key, setting_value, updated_at)
+         VALUES ('loyalty_config', ?, ?)`
+      ).run(defaultLoyaltyConfig, now);
+
+      const newGuideContent =
+        `*Tingkatan Tier & Target Belanja*\n` +
+        `• *Member* (default): Tanpa syarat minimum • *1 poin* / Rp1.000\n` +
+        `• *Silver*: Pertahankan *Rp75.000/bulan* • Naik dari Member *Rp300.000* (3 bulan) • *2 poin* / Rp1.000\n` +
+        `• *Gold*: Pertahankan *Rp100.000/bulan* • Naik dari Silver *Rp400.000* (3 bulan) • *3 poin* / Rp1.000\n` +
+        `• *Platinum*: Pertahankan *Rp125.000/bulan* • Naik dari Gold *Rp500.000* (3 bulan) • *5 poin* / Rp1.000\n\n` +
+        `*Cara Naik & Pertahankan Tier*\n` +
+        `• Perhitungan target pertahankan direset setiap *tanggal 1 awal bulan* (00:00 WIB) dan direset juga saat naik tier.\n` +
+        `• Akumulasi naik tier dihitung dalam rentang *3 bulan kalender* dan direset ke 0 setiap berhasil naik tier.\n` +
+        `• Jika baru naik tier di tengah bulan, tier baru langsung aman hingga bulan berikutnya sebelum evaluasi pertahankan dimulai.\n\n` +
+        `*Nilai Tukar & Penggunaan Poin*\n` +
+        `• *1 koin loyalitas = Rp1* dan dapat digunakan sebagai potongan harga langsung saat checkout (tombol pilihan *Pakai Poin* sebelum konfirmasi).\n` +
+        `• Minimal penukaran bebas, dengan batas keamanan margin otomatis agar transaksi tetap aman.\n` +
+        `• Apabila pesanan dibatalkan, kedaluwarsa, atau gagal diproses, poin yang terpakai otomatis dikembalikan.\n\n` +
+        `*Masa Berlaku Poin*\n` +
+        `• Seluruh sisa koin loyalitas akan direset setiap *1 Januari* (00:00 WIB).\n` +
+        `• Status tier, saldo poin, dan progres aktual dapat dipantau di menu *Profil Saya → Poin & Loyalitas*.`;
+
+      const existingGuide = db
+        .prepare(`SELECT id FROM guides WHERE slug = 'poin-loyalitas' LIMIT 1`)
+        .get() as { id: number } | undefined;
+
+      if (existingGuide) {
+        db.prepare(
+          `UPDATE guides
+           SET title = ?, summary = ?, content = ?, updated_at = ?
+           WHERE slug = 'poin-loyalitas'`
+        ).run(
+          'Poin Loyalitas & Tier',
+          'Aturan tier Member–Platinum, target bulanan & 3 bulan, rasio poin, penukaran 1:1, dan reset tahunan.',
+          newGuideContent,
+          now
+        );
+      } else {
+        db.prepare(
+          `INSERT INTO guides (slug, title, summary, content, icon, sort_order, is_active, created_at, updated_at)
+           VALUES ('poin-loyalitas', ?, ?, ?, '💠', 30, 1, ?, ?)`
+        ).run(
+          'Poin Loyalitas & Tier',
+          'Aturan tier Member–Platinum, target bulanan & 3 bulan, rasio poin, penukaran 1:1, dan reset tahunan.',
+          newGuideContent,
+          now,
+          now
+        );
+      }
+    },
+  },
 ];
 
 export function runMigrations(customDb?: Database.Database): void {
@@ -1084,6 +1228,7 @@ export function verifyDatabaseIntegrity(customDb?: Database.Database): boolean {
     'support_ticket_messages',
     'guides',
     'referral_commissions',
+    'loyalty_point_ledger',
   ];
 
   const rows = db

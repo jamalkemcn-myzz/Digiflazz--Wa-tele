@@ -4,6 +4,7 @@ import { generateLinkToken } from '../database/migrate';
 import { config } from '../config/env';
 import { extractWhatsappPhoneFromJid } from '../domain/masking';
 import { recordAuditLog } from './audit.service';
+import { getCustomerLoyaltySummary, type LoyaltyTier, type LoyaltySummary } from './loyalty.service';
 
 export type CustomerPlatform = 'WHATSAPP' | 'TELEGRAM' | 'DASHBOARD';
 
@@ -648,11 +649,11 @@ export function getTotalBotUsersCount(): number {
   return row.cnt;
 }
 
-export function calculateCustomerTier(totalSpent: number): 'Bronze' | 'Silver' | 'Gold' | 'Platinum' {
-  if (totalSpent >= 5_000_000) return 'Platinum';
-  if (totalSpent >= 1_000_000) return 'Gold';
-  if (totalSpent >= 250_000) return 'Silver';
-  return 'Bronze';
+export function calculateCustomerTier(totalSpent: number): LoyaltyTier {
+  if (totalSpent >= 1_200_000) return 'Platinum';
+  if (totalSpent >= 700_000) return 'Gold';
+  if (totalSpent >= 300_000) return 'Silver';
+  return 'Member';
 }
 
 export interface CustomerProfileSummary {
@@ -663,9 +664,10 @@ export interface CustomerProfileSummary {
   joinedAt: string;
   balance: number;
   loyaltyPoints: number;
-  tier: 'Bronze' | 'Silver' | 'Gold' | 'Platinum';
+  tier: LoyaltyTier;
   totalSpent: number;
   successCount: number;
+  loyalty?: LoyaltySummary;
 }
 
 export function getCustomerProfileSummary(params: {
@@ -702,7 +704,7 @@ export function getCustomerProfileSummary(params: {
       joinedAt: new Date().toISOString(),
       balance: 0,
       loyaltyPoints: 0,
-      tier: 'Bronze',
+      tier: 'Member',
       totalSpent: 0,
       successCount: 0,
     };
@@ -722,8 +724,9 @@ export function getCustomerProfileSummary(params: {
   const balance = getCustomerRefundCreditTotal(resolved.customer.id);
   const totalSpent = Number(stats?.total_spent || 0);
   const successCount = Number(stats?.success_count || 0);
-  const loyaltyPoints = Math.floor(totalSpent / 1000);
-  const tier = calculateCustomerTier(totalSpent);
+  const loyalty = getCustomerLoyaltySummary(resolved.customer.id, { dryRun: params.dryRun });
+  const loyaltyPoints = loyalty.pointsBalance;
+  const tier = loyalty.tier;
 
   const storedUsername = (resolved.identity.platform_username || '').trim();
   const resolvedUsername = cleanUsername || storedUsername || cleanDisplay || resolved.identity.platform_user_id;
@@ -743,6 +746,7 @@ export function getCustomerProfileSummary(params: {
     tier,
     totalSpent,
     successCount,
+    loyalty,
   };
 }
 

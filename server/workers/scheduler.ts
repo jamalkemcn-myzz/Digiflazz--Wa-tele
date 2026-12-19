@@ -10,6 +10,7 @@ import { runDatabaseBackup } from '../services/backup.service';
 import { runAutomaticMemoryCleanup } from '../services/memory-cleanup.service';
 import { checkOutboundIpChange, isOutboundIpMonitorEnabled } from '../services/outbound-ip-monitor.service';
 import { purgeExpiredSupportTickets } from '../services/support-ticket.service';
+import { runScheduledLoyaltyMaintenance } from '../services/loyalty.service';
 import {
   formatProductAutoRefreshSummary,
   getProductAutoRefreshConfig,
@@ -47,6 +48,7 @@ class CentralScheduler {
     memoryCleanup: false,
     productSync: false,
     outboundIp: false,
+    loyalty: false,
   };
 
   private status: SchedulerStatus = {
@@ -167,6 +169,26 @@ class CentralScheduler {
       );
       this.cronTasks.push(backupTask);
     }
+
+    // 10. Loyalty Maintenance (monthly tier rollover & Jan 1 yearly point reset)
+    if (config.nodeEnv !== 'test') {
+      const loyaltyStartup = setTimeout(() => {
+        void this.runGuarded('loyalty', async () => {
+          runScheduledLoyaltyMaintenance();
+        });
+      }, 20_000);
+      this.startupTimeouts.push(loyaltyStartup);
+    }
+    const loyaltyCronTask = cron.schedule(
+      '5 * * * *',
+      () => {
+        void this.runGuarded('loyalty', async () => {
+          runScheduledLoyaltyMaintenance();
+        });
+      },
+      { timezone: config.timezone }
+    );
+    this.cronTasks.push(loyaltyCronTask);
 
     logger.info('Central scheduler started', { service: 'scheduler' });
     emitServiceLogToGroups(

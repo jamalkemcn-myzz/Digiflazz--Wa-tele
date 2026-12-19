@@ -12,6 +12,13 @@ async function main() {
     process.exit(1);
   }
   console.log(`Backup created: ${res.filePath} (${res.sizeBytes} bytes)`);
+  if (res.telegram) {
+    console.log(
+      `Telegram delivery: ${res.telegram.status}` +
+        (res.telegram.fileName ? ` (${res.telegram.fileName}, ${res.telegram.sizeBytes} bytes)` : '') +
+        (res.telegram.errorMessage ? ` — ${res.telegram.errorMessage}` : '')
+    );
+  }
   closeDb();
 }
 

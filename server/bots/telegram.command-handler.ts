@@ -624,27 +624,40 @@ export async function sendTelegramLoyaltyPage(
     dryRun: params.dryRun,
   });
 
-  let nextTierLine: string;
-  if (summary.tier === 'Bronze') {
-    const remaining = Math.max(0, 250_000 - summary.totalSpent);
-    nextTierLine = `• Progres ke *Silver*: kurang ${formatRupiah(remaining)} belanja sukses`;
-  } else if (summary.tier === 'Silver') {
-    const remaining = Math.max(0, 1_000_000 - summary.totalSpent);
-    nextTierLine = `• Progres ke *Gold*: kurang ${formatRupiah(remaining)} belanja sukses`;
-  } else if (summary.tier === 'Gold') {
-    const remaining = Math.max(0, 5_000_000 - summary.totalSpent);
-    nextTierLine = `• Progres ke *Platinum*: kurang ${formatRupiah(remaining)} belanja sukses`;
-  } else {
-    nextTierLine = `• Anda telah mencapai tier tertinggi (*Platinum*).`;
-  }
+  const loyalty = summary.loyalty;
+  const maintainLine = !loyalty
+    ? ''
+    : loyalty.maintainTarget <= 0
+      ? `• Target Pertahankan Bulan Ini: Tanpa syarat minimum`
+      : loyalty.maintainGraceActive
+        ? `• Status Bulan Ini: Aman hingga bulan berikutnya (masa awal naik tier)`
+        : loyalty.maintainRemaining === 0
+          ? `• Target Pertahankan Bulan Ini: *Tercapai* (${formatRupiah(loyalty.currentMonthSpend)} / ${formatRupiah(loyalty.maintainTarget)})`
+          : `• Belanja Bulan Ini: ${formatRupiah(loyalty.currentMonthSpend)} / ${formatRupiah(loyalty.maintainTarget)} (kurang ${formatRupiah(loyalty.maintainRemaining)})`;
+
+  const nextTierLine = !loyalty
+    ? ''
+    : loyalty.nextTier
+      ? `• Progres Naik ke *${loyalty.nextTier}* (3 bulan): ${formatRupiah(loyalty.upgradeWindowSpend)} / ${formatRupiah(loyalty.upgradeTarget)} (kurang ${formatRupiah(loyalty.upgradeRemaining)})`
+      : `• Anda berada di tier tertinggi (*Platinum*).`;
+
+  const rateLine = loyalty ? `• Perolehan Aktif: *${loyalty.earnPer1000} poin* / Rp1.000\n` : '';
+  const resetLine = loyalty ? `\n• Reset Poin Berikutnya: *${loyalty.nextResetDateLabel}*` : '';
+  const worthLine =
+    loyalty && loyalty.pointsBalance > 0
+      ? ` (≈ ${formatRupiah(loyalty.pointsWorthRupiah)})`
+      : '';
 
   await transport.reply(
     `💠 *Poin & Loyalitas*\n\n` +
       `*Ringkasan Aktual*\n` +
       `• Tier Saat Ini: *${summary.tier}*\n` +
-      `• Poin Loyalitas: *${summary.loyaltyPoints.toLocaleString('id-ID')} poin*\n` +
+      `• Koin Loyalitas: *${summary.loyaltyPoints.toLocaleString('id-ID')} poin*${worthLine}\n` +
+      rateLine +
       `• Total Belanja Sukses: ${formatRupiah(summary.totalSpent)} (${summary.successCount} transaksi)\n` +
-      `${nextTierLine}`,
+      `${maintainLine}\n` +
+      `${nextTierLine}` +
+      resetLine,
     [
       [
         { text: '👤 Kembali ke Profil', callbackData: 'MY_PROFILE' },
@@ -2092,17 +2105,20 @@ export async function promptTelegramOrderConfirmation(
     sku: string;
     destination: string;
     couponCode?: string | null;
+    useLoyaltyPoints?: boolean;
     dryRun?: boolean;
   }
 ): Promise<void> {
   const resolvedCoupon =
     params.couponCode?.trim() || getPendingVoucher('TELEGRAM', params.userId, params.dryRun) || null;
+  const useLoyaltyPoints = Boolean(params.useLoyaltyPoints);
   const preview = previewOrderDryRun({
     platform: 'TELEGRAM',
     platformUserId: params.userId,
     productSkuOrId: params.sku,
     destination: params.destination,
     couponCode: resolvedCoupon,
+    useLoyaltyPoints,
   });
 
   if (!preview.ok || !preview.transaction) {
@@ -2115,13 +2131,17 @@ export async function promptTelegramOrderConfirmation(
   }
 
   const p = preview.transaction;
+  const loyaltyPreview = preview.loyaltyPreview;
   const sellingPrice = p.supplier_price_snapshot + p.margin_snapshot;
-  const exactTotal = Math.max(0, sellingPrice - p.discount_snapshot);
+  const loyaltyDiscount = p.loyalty_discount_snapshot ?? 0;
+  const loyaltyPointsUsed = p.loyalty_points_used ?? 0;
+  const exactTotal = Math.max(0, sellingPrice - p.discount_snapshot - loyaltyDiscount);
   const customerBalance = preview.customerBalance ?? 0;
   const canPayWithBalance = customerBalance >= exactTotal;
   const productRow = getProductBySkuOrId(p.product_sku_snapshot);
   const productDesc = productRow?.description?.trim() || null;
   const globalDesc = getConfirmationDescription();
+  const canTogglePoints = Boolean(loyaltyPreview?.enabled && (loyaltyPreview?.maxUsablePoints ?? 0) > 0);
 
   setBotSession(
     'TELEGRAM',
@@ -2136,6 +2156,10 @@ export async function promptTelegramOrderConfirmation(
       exactTotal,
       customerBalance,
       canPayWithBalance,
+      useLoyaltyPoints: loyaltyPointsUsed > 0,
+      availableLoyaltyPoints: loyaltyPreview?.availablePoints ?? 0,
+      maxLoyaltyPointsUsable: loyaltyPreview?.maxUsablePoints ?? 0,
+      loyaltyDiscountAmount: loyaltyDiscount,
       destination: params.destination.trim(),
       couponCode: p.coupon_code_snapshot,
       updatedAt: Date.now(),
@@ -2151,22 +2175,46 @@ export async function promptTelegramOrderConfirmation(
 
   const globalDescLine = globalDesc ? `\n• Catatan: ${globalDesc}` : '';
 
-  const confirmButtons: TelegramInlineButton[][] = canPayWithBalance
+  const pointsToggleRow: TelegramInlineButton[] | null = canTogglePoints
     ? [
-        [
-          { text: '💳 Bayar Saldo', callbackData: 'CONFIRM_ORDER_BALANCE' },
-          { text: '✅ Bayar QRIS', callbackData: 'CONFIRM_ORDER' },
-        ],
-        [{ text: '❌ Batal Pesanan', callbackData: 'CANCEL_CONFIRM_ORDER' }],
+        loyaltyPointsUsed > 0
+          ? {
+              text: `🚫 Batal Pakai Poin (-${formatRupiah(loyaltyDiscount)})`,
+              callbackData: 'TOGGLE_ORDER_POINTS',
+            }
+          : {
+              text: `🪙 Pakai Poin (-${formatRupiah((loyaltyPreview?.maxUsablePoints ?? 0) * (loyaltyPreview?.pointValueRupiah ?? 1))})`,
+              callbackData: 'TOGGLE_ORDER_POINTS',
+            },
       ]
-    : [
-        [{ text: '✅ Buat QRIS Sekarang', callbackData: 'CONFIRM_ORDER' }],
-        [{ text: '❌ Batal Pesanan', callbackData: 'CANCEL_CONFIRM_ORDER' }],
-      ];
+    : null;
+
+  const confirmButtons: TelegramInlineButton[][] = [
+    ...(pointsToggleRow ? [pointsToggleRow] : []),
+    ...(canPayWithBalance
+      ? [
+          [
+            { text: '💳 Bayar Saldo', callbackData: 'CONFIRM_ORDER_BALANCE' },
+            { text: '✅ Bayar QRIS', callbackData: 'CONFIRM_ORDER' },
+          ],
+          [{ text: '❌ Batal Pesanan', callbackData: 'CANCEL_CONFIRM_ORDER' }],
+        ]
+      : [
+          [{ text: '✅ Buat QRIS Sekarang', callbackData: 'CONFIRM_ORDER' }],
+          [{ text: '❌ Batal Pesanan', callbackData: 'CANCEL_CONFIRM_ORDER' }],
+        ]),
+  ];
 
   const promptLine = canPayWithBalance
     ? `Saldo Anda mencukupi. Pilih metode pembayaran di bawah (atau ketik *saldo* / *ya*):`
     : `Pastikan produk dan nomor tujuan sudah benar, lalu lanjutkan untuk membuat invoice QRIS:`;
+
+  const loyaltyLine =
+    loyaltyPointsUsed > 0
+      ? `• Koin Loyalitas: ${loyaltyPointsUsed.toLocaleString('id-ID')} poin (-${formatRupiah(loyaltyDiscount)})\n`
+      : canTogglePoints
+        ? `• Koin Tersedia: ${(loyaltyPreview?.availablePoints ?? 0).toLocaleString('id-ID')} poin (bisa dipakai maks ${(loyaltyPreview?.maxUsablePoints ?? 0).toLocaleString('id-ID')} poin)\n`
+        : '';
 
   await transport.reply(
     `🗒️ *Konfirmasi Pesanan Anda*\n\n` +
@@ -2177,6 +2225,7 @@ export async function promptTelegramOrderConfirmation(
       (p.coupon_code_snapshot
         ? `• Kupon: ${p.coupon_code_snapshot} (-${formatRupiah(p.discount_snapshot)})\n`
         : '') +
+      loyaltyLine +
       `• *Total Bayar: ${formatRupiah(p.payment_amount)}*\n` +
       `• Saldo Anda: ${formatRupiah(customerBalance)}` +
       productDescLine +
@@ -2196,6 +2245,7 @@ export async function executeTelegramOrder(
     destination: string;
     couponCode?: string | null;
     paymentMethod?: PaymentMethod;
+    useLoyaltyPoints?: boolean;
     dryRun?: boolean;
   }
 ): Promise<void> {
@@ -2223,6 +2273,7 @@ export async function executeTelegramOrder(
           destination: params.destination,
           couponCode: resolvedCoupon,
           paymentMethod,
+          useLoyaltyPoints: params.useLoyaltyPoints,
         })
       : await createOrder({
           platform: 'TELEGRAM',
@@ -2232,6 +2283,7 @@ export async function executeTelegramOrder(
           destination: params.destination,
           couponCode: resolvedCoupon,
           paymentMethod,
+          useLoyaltyPoints: params.useLoyaltyPoints,
         });
 
     if (!result.ok || !result.transaction) {
@@ -2274,7 +2326,10 @@ export async function executeTelegramOrder(
           `• ID Transaksi: ${tx.transaction_id}\n` +
           `• Produk: ${tx.product_name_snapshot}\n` +
           `• Nomor Tujuan: ${tx.destination}\n` +
-          (tx.discount_snapshot > 0 ? `• Diskon: -${formatRupiah(tx.discount_snapshot)}\n` : '') +
+          (tx.discount_snapshot > 0 ? `• Diskon Kupon: -${formatRupiah(tx.discount_snapshot)}\n` : '') +
+          ((tx.loyalty_discount_snapshot ?? 0) > 0
+            ? `• Koin Loyalitas: ${(tx.loyalty_points_used ?? 0).toLocaleString('id-ID')} poin (-${formatRupiah(tx.loyalty_discount_snapshot ?? 0)})\n`
+            : '') +
           `• *Total Dibayar (Saldo): ${formatRupiah(tx.payment_amount)}*\n` +
           `• Sisa Saldo: ${formatRupiah(balanceAfter)}\n\n` +
           `Pesanan sedang diteruskan ke supplier untuk diproses otomatis ya Kak.` +
@@ -2303,7 +2358,10 @@ export async function executeTelegramOrder(
       `• ID Transaksi: ${tx.transaction_id}\n` +
       `• Produk: ${tx.product_name_snapshot}\n` +
       `• Nomor Tujuan: ${tx.destination}\n` +
-      (tx.discount_snapshot > 0 ? `• Diskon: -${formatRupiah(tx.discount_snapshot)}\n` : '') +
+      (tx.discount_snapshot > 0 ? `• Diskon Kupon: -${formatRupiah(tx.discount_snapshot)}\n` : '') +
+      ((tx.loyalty_discount_snapshot ?? 0) > 0
+        ? `• Koin Loyalitas: ${(tx.loyalty_points_used ?? 0).toLocaleString('id-ID')} poin (-${formatRupiah(tx.loyalty_discount_snapshot ?? 0)})\n`
+        : '') +
       `• Kedaluwarsa: ${expiryTime} (${config.transaction.invoiceExpiryMinutes} menit)\n` +
       (originalPaymentUrl ? `• Tautan Bayar: ${originalPaymentUrl}\n` : '') +
       `\n🗒️ *Instruksi Pembayaran*\n` +
@@ -2534,6 +2592,18 @@ export async function dispatchTelegramCommand(
 
     if (session?.mode === 'AWAITING_ORDER_CONFIRMATION') {
       const lowerRaw = trimmed.toLowerCase();
+      if (['poin', 'point', 'koin'].includes(cmd) || lowerRaw === 'pakai poin') {
+        await promptTelegramOrderConfirmation(transport, {
+          userId: input.userId,
+          username: input.username,
+          sku: session.sku,
+          destination: session.destination,
+          couponCode: session.couponCode || null,
+          useLoyaltyPoints: !session.useLoyaltyPoints,
+          dryRun,
+        });
+        return;
+      }
       if (['saldo', 'balance'].includes(cmd) || lowerRaw === 'bayar saldo' || lowerRaw === 'pakai saldo') {
         if (!acquireOrderExecutionLock('TELEGRAM', input.userId, dryRun)) {
           return;
@@ -2547,6 +2617,7 @@ export async function dispatchTelegramCommand(
             destination: session.destination,
             couponCode: session.couponCode || null,
             paymentMethod: 'BALANCE',
+            useLoyaltyPoints: Boolean(session.useLoyaltyPoints),
             dryRun,
           });
         } finally {
@@ -2567,6 +2638,7 @@ export async function dispatchTelegramCommand(
             destination: session.destination,
             couponCode: session.couponCode || null,
             paymentMethod: 'QRIS',
+            useLoyaltyPoints: Boolean(session.useLoyaltyPoints),
             dryRun,
           });
         } finally {

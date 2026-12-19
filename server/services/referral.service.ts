@@ -418,7 +418,7 @@ export function processReferralCommissionForTransaction(transactionId: string): 
   const outcome = withTransaction((txDb) => {
     const tx = txDb
       .prepare(
-        `SELECT transaction_id, customer_id, product_name_snapshot, payment_amount, margin_snapshot, discount_snapshot, transaction_status
+        `SELECT transaction_id, customer_id, product_name_snapshot, payment_amount, margin_snapshot, discount_snapshot, COALESCE(loyalty_discount_snapshot, 0) as loyalty_discount_snapshot, transaction_status
          FROM transactions
          WHERE transaction_id = ?`
       )
@@ -430,6 +430,7 @@ export function processReferralCommissionForTransaction(transactionId: string): 
           payment_amount: number;
           margin_snapshot: number;
           discount_snapshot: number;
+          loyalty_discount_snapshot: number;
           transaction_status: string;
         }
       | undefined;
@@ -483,7 +484,10 @@ export function processReferralCommissionForTransaction(transactionId: string): 
       }
     }
 
-    const netMargin = Math.max(0, Number(tx.margin_snapshot || 0) - Number(tx.discount_snapshot || 0));
+    const netMargin = Math.max(
+      0,
+      Number(tx.margin_snapshot || 0) - Number(tx.discount_snapshot || 0) - Number(tx.loyalty_discount_snapshot || 0)
+    );
     if (netMargin <= 0 || netMargin < cfg.minMargin) {
       return { awarded: false as const, reason: 'MARGIN_TOO_LOW' };
     }

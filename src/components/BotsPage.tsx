@@ -303,6 +303,14 @@ export function BotsPage({ permissions }: { permissions: string[] }) {
                 waReady: status.logChannels.whatsapp?.outboundIpLog,
                 tgReady: status.logChannels.telegram?.outboundIpLog,
               },
+              {
+                title: '7. Backup Database Terenkripsi',
+                desc: 'File .sqlite.gz.enc (AES-256-GCM) otomatis dikirim setelah backup selesai (khusus Telegram)',
+                waKey: '-',
+                tgKey: 'TELEGRAM_BACKUP_CHAT_ID',
+                waReady: false,
+                tgReady: status.logChannels.telegram?.backupLog,
+              },
             ].map((ch) => (
               <div key={ch.title} className="p-3.5 rounded-lg bg-[#0f1727] border border-[#1f2b42] space-y-2">
                 <div>

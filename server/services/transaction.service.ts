@@ -39,6 +39,14 @@ import {
 } from './notification.service';
 import { processAutomaticRefund } from './refund.service';
 import { processReferralCommissionForTransaction } from './referral.service';
+import {
+  calculateLoyaltyRedemptionPreviewInDb,
+  debitLoyaltyPointsForOrderInTx,
+  previewLoyaltyRedemption,
+  processLoyaltyForSuccessfulTransaction,
+  refundLoyaltyPointsForTransactionInTx,
+  type LoyaltyRedemptionPreview,
+} from './loyalty.service';
 import { defaultPaymentGateway, type PaymentGatewayPort } from '../integrations/myzzstore.gateway';
 import { digiflazzService, type DigiflazzService } from '../integrations/digiflazz.service';
 import type { ParsedDigiflazzWebhook } from '../integrations/digiflazz.client';
@@ -56,6 +64,9 @@ export interface TransactionRow {
   margin_snapshot: number;
   coupon_code_snapshot: string | null;
   discount_snapshot: number;
+  loyalty_points_used?: number;
+  loyalty_discount_snapshot?: number;
+  loyalty_points_earned?: number;
   payment_amount: number;
   payment_method: string;
   payment_status: PaymentStatus;
@@ -86,6 +97,7 @@ export interface CreateOrderInput {
   couponCode?: string | null;
   idempotencyKey?: string | null;
   paymentMethod?: PaymentMethod;
+  useLoyaltyPoints?: boolean;
 }
 
 export interface CreateOrderResult {
@@ -104,6 +116,7 @@ export interface CreateOrderResult {
   cooldownRemainingSeconds?: number;
   customerBalance?: number;
   balanceAfter?: number;
+  loyaltyPreview?: LoyaltyRedemptionPreview;
   transaction?: TransactionRow;
   activeInvoice?: TransactionRow;
   qris?: {
@@ -222,6 +235,15 @@ export function transitionTransactionStatus(
          VALUES (?, ?, ?, ?, ?, ?)`
       )
       .run(transactionId, tx.transaction_status, newStatus, source, description, now);
+
+    if (newStatus === 'CANCELLED' || newStatus === 'EXPIRED' || newStatus === 'FAILED' || newStatus === 'REFUNDED') {
+      refundLoyaltyPointsForTransactionInTx(txDb, {
+        transactionId,
+        reason: `Transaksi berstatus ${newStatus}`,
+        actorId: source,
+        actorSource: 'SYSTEM_LOYALTY_REFUND',
+      });
+    }
 
     return txDb.prepare('SELECT * FROM transactions WHERE transaction_id = ?').get(transactionId) as TransactionRow;
   });
@@ -396,8 +418,19 @@ export async function createOrder(
       const now = new Date();
       const nowIso = now.toISOString();
 
+      const loyaltyPreview = calculateLoyaltyRedemptionPreviewInDb(txDb, {
+        customerId: customer.id,
+        sellingPrice: marginCalc.sellingPrice,
+        supplierPrice: product.supplier_price,
+        couponDiscount: discountAmount,
+        paymentMethod,
+        usePoints: input.useLoyaltyPoints,
+        now,
+      });
+      const totalDiscountAmount = discountAmount + loyaltyPreview.discountAmount;
+
       if (paymentMethod === 'BALANCE') {
-        const paymentAmount = computeBalancePaymentAmount(marginCalc.sellingPrice, discountAmount);
+        const paymentAmount = computeBalancePaymentAmount(marginCalc.sellingPrice, totalDiscountAmount);
 
         const balRow = txDb
           .prepare(
@@ -429,10 +462,11 @@ export async function createOrder(
             `INSERT INTO transactions (
               transaction_id, idempotency_key, customer_id, platform, product_id,
               product_sku_snapshot, product_name_snapshot, supplier_price_snapshot, margin_snapshot,
-              coupon_code_snapshot, discount_snapshot, unique_code, payment_amount,
+              coupon_code_snapshot, discount_snapshot, loyalty_points_used, loyalty_discount_snapshot,
+              unique_code, payment_amount,
               payment_method, payment_status, supplier_status, transaction_status,
               destination, created_at, updated_at, expired_at, paid_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 'BALANCE', 'PAID', 'NONE', 'PAID_PROCESSING', ?, ?, ?, NULL, ?)`
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 'BALANCE', 'PAID', 'NONE', 'PAID_PROCESSING', ?, ?, ?, NULL, ?)`
           )
           .run(
             transactionId,
@@ -446,12 +480,30 @@ export async function createOrder(
             marginCalc.marginAmount,
             couponCodeSnapshot,
             discountAmount,
+            loyaltyPreview.pointsUsed,
+            loyaltyPreview.discountAmount,
             paymentAmount,
             destination,
             nowIso,
             nowIso,
             nowIso
           );
+
+        if (loyaltyPreview.pointsUsed > 0) {
+          debitLoyaltyPointsForOrderInTx(txDb, {
+            customerId: customer.id,
+            transactionId,
+            productName: product.name,
+            sellingPrice: marginCalc.sellingPrice,
+            supplierPrice: product.supplier_price,
+            couponDiscount: discountAmount,
+            paymentMethod,
+            usePoints: input.useLoyaltyPoints,
+            actorId: customer.customer_code,
+            actorSource: `${input.platform}_LOYALTY_REDEEM`,
+            now,
+          });
+        }
 
         if (paymentAmount > 0) {
           const ledgerId = `LDG-${crypto.randomBytes(6).toString('hex').toUpperCase()}`;
@@ -497,8 +549,8 @@ export async function createOrder(
         };
       }
 
-      // 5. Compute exact final payment amount (selling price minus coupon discount)
-      const paymentAmount = computeFinalPaymentAmount(marginCalc.sellingPrice, discountAmount);
+      // 5. Compute exact final payment amount (selling price minus coupon & loyalty discount)
+      const paymentAmount = computeFinalPaymentAmount(marginCalc.sellingPrice, totalDiscountAmount);
 
       const expiredAt = new Date(now.getTime() + config.transaction.invoiceExpiryMinutes * 60 * 1000).toISOString();
 
@@ -507,10 +559,11 @@ export async function createOrder(
           `INSERT INTO transactions (
             transaction_id, idempotency_key, customer_id, platform, product_id,
             product_sku_snapshot, product_name_snapshot, supplier_price_snapshot, margin_snapshot,
-            coupon_code_snapshot, discount_snapshot, unique_code, payment_amount,
+            coupon_code_snapshot, discount_snapshot, loyalty_points_used, loyalty_discount_snapshot,
+            unique_code, payment_amount,
             payment_method, payment_status, supplier_status, transaction_status,
             destination, created_at, updated_at, expired_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 'QRIS', 'CREATED', 'NONE', 'CREATED', ?, ?, ?, ?)`
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 'QRIS', 'CREATED', 'NONE', 'CREATED', ?, ?, ?, ?)`
         )
         .run(
           transactionId,
@@ -524,12 +577,30 @@ export async function createOrder(
           marginCalc.marginAmount,
           couponCodeSnapshot,
           discountAmount,
+          loyaltyPreview.pointsUsed,
+          loyaltyPreview.discountAmount,
           paymentAmount,
           destination,
           nowIso,
           nowIso,
           expiredAt
         );
+
+      if (loyaltyPreview.pointsUsed > 0) {
+        debitLoyaltyPointsForOrderInTx(txDb, {
+          customerId: customer.id,
+          transactionId,
+          productName: product.name,
+          sellingPrice: marginCalc.sellingPrice,
+          supplierPrice: product.supplier_price,
+          couponDiscount: discountAmount,
+          paymentMethod,
+          usePoints: input.useLoyaltyPoints,
+          actorId: customer.customer_code,
+          actorSource: `${input.platform}_LOYALTY_REDEEM`,
+          now,
+        });
+      }
 
       txDb
         .prepare(
@@ -933,6 +1004,16 @@ export function emitSupplierSuccessEffects(
   } catch (err) {
     logger.warn('Referral commission processing skipped due to error', {
       service: 'referral',
+      transactionId: tx.transaction_id,
+      details: { error: err instanceof Error ? err.message : 'unknown' },
+    });
+  }
+
+  try {
+    processLoyaltyForSuccessfulTransaction(tx.transaction_id, new Date(finishNow));
+  } catch (err) {
+    logger.warn('Loyalty processing skipped due to error', {
+      service: 'loyalty',
       transactionId: tx.transaction_id,
       details: { error: err instanceof Error ? err.message : 'unknown' },
     });
@@ -2153,6 +2234,7 @@ export function previewOrderDryRun(input: {
   destination: string;
   couponCode?: string | null;
   paymentMethod?: PaymentMethod;
+  useLoyaltyPoints?: boolean;
 }): CreateOrderResult {
   if (isMaintenanceMode()) {
     return {
@@ -2234,16 +2316,26 @@ export function previewOrderDryRun(input: {
 
   const customerBalance = existingCustomer ? getCustomerRefundCreditTotal(existingCustomer.customer.id) : 0;
   const paymentMethod: PaymentMethod = input.paymentMethod ?? 'QRIS';
+  const loyaltyPreview = previewLoyaltyRedemption({
+    customerId: existingCustomer?.customer.id ?? null,
+    sellingPrice: marginCalc.sellingPrice,
+    supplierPrice: product.supplier_price,
+    couponDiscount: discountAmount,
+    paymentMethod,
+    usePoints: input.useLoyaltyPoints,
+  });
+  const totalDiscount = discountAmount + loyaltyPreview.discountAmount;
   const now = new Date();
   const previewTxId = `TRX-DEMO-${now.toISOString().slice(0, 10).replace(/-/g, '')}`;
 
   if (paymentMethod === 'BALANCE') {
-    const paymentAmount = computeBalancePaymentAmount(marginCalc.sellingPrice, discountAmount);
+    const paymentAmount = computeBalancePaymentAmount(marginCalc.sellingPrice, totalDiscount);
     if (customerBalance < paymentAmount) {
       return {
         ok: false,
         code: 'INSUFFICIENT_BALANCE',
         customerBalance,
+        loyaltyPreview,
         errorMessage: `Saldo Anda tidak mencukupi (Saldo: Rp${customerBalance.toLocaleString('id-ID')}, Total: Rp${paymentAmount.toLocaleString('id-ID')}).`,
       };
     }
@@ -2261,6 +2353,8 @@ export function previewOrderDryRun(input: {
       margin_snapshot: marginCalc.marginAmount,
       coupon_code_snapshot: couponCodeSnapshot,
       discount_snapshot: discountAmount,
+      loyalty_points_used: loyaltyPreview.pointsUsed,
+      loyalty_discount_snapshot: loyaltyPreview.discountAmount,
       payment_amount: paymentAmount,
       payment_method: 'BALANCE',
       payment_status: 'PAID',
@@ -2285,13 +2379,11 @@ export function previewOrderDryRun(input: {
       transaction: previewBalanceTx,
       customerBalance,
       balanceAfter: customerBalance - paymentAmount,
+      loyaltyPreview,
     };
   }
 
-  const paymentAmount = computeFinalPaymentAmount(
-    marginCalc.sellingPrice,
-    discountAmount
-  );
+  const paymentAmount = computeFinalPaymentAmount(marginCalc.sellingPrice, totalDiscount);
 
   const expiredAt = new Date(now.getTime() + config.transaction.invoiceExpiryMinutes * 60 * 1000).toISOString();
   const qrString = `00020101021226590014ID.CO.DEMO.PPOB0215${previewTxId}540${paymentAmount}5802ID5912PPOB BOT DEMO6007JAKARTA6304DEMO`;
@@ -2309,6 +2401,8 @@ export function previewOrderDryRun(input: {
     margin_snapshot: marginCalc.marginAmount,
     coupon_code_snapshot: couponCodeSnapshot,
     discount_snapshot: discountAmount,
+    loyalty_points_used: loyaltyPreview.pointsUsed,
+    loyalty_discount_snapshot: loyaltyPreview.discountAmount,
     payment_amount: paymentAmount,
     payment_method: 'QRIS',
     payment_status: 'PENDING',
@@ -2332,6 +2426,7 @@ export function previewOrderDryRun(input: {
     ok: true,
     transaction: previewTransaction,
     customerBalance,
+    loyaltyPreview,
     qris: { qrString },
   };
 }

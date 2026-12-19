@@ -80,6 +80,10 @@ export type BotConversationState =
       exactTotal?: number;
       customerBalance?: number;
       canPayWithBalance?: boolean;
+      useLoyaltyPoints?: boolean;
+      availableLoyaltyPoints?: number;
+      maxLoyaltyPointsUsable?: number;
+      loyaltyDiscountAmount?: number;
       destination: string;
       couponCode?: string | null;
       updatedAt: number;

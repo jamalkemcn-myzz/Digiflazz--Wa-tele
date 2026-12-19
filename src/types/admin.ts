@@ -107,6 +107,10 @@ export interface SafeConfigSummary {
     enabled: boolean;
     cron: string;
     retentionDays: number;
+    telegramChatConfigured?: boolean;
+    telegramReady?: boolean;
+    encryptionConfigured?: boolean;
+    encryptionSource?: 'BACKUP_PASSWORD' | 'DASHBOARD_AUTH_PASSWORD' | 'NONE';
   };
   digiflazz: {
     baseUrl: string;
@@ -458,3 +462,31 @@ export interface ReferralAdminOverview {
   recentCommissions: ReferralCommissionItem[];
 }
 
+export type LoyaltyTier = 'Member' | 'Silver' | 'Gold' | 'Platinum';
+
+export interface LoyaltyTierRule {
+  maintainAmount: number;
+  upgradeAmount: number;
+  earnPer1000: number;
+}
+
+export interface LoyaltyConfig {
+  enabled: boolean;
+  pointValueRupiah: number;
+  minRedeemPoints: number;
+  maxRedeemMarginPercent: number;
+  resetMonth: number;
+  resetDay: number;
+  tiers: Record<LoyaltyTier, LoyaltyTierRule>;
+  updatedAt: string;
+}
+
+export interface LoyaltyAdminOverview {
+  config: LoyaltyConfig;
+  stats: {
+    totalActivePoints: number;
+    totalEarnedPoints: number;
+    totalRedeemedPoints: number;
+    tierCounts: Record<LoyaltyTier, number>;
+  };
+}
