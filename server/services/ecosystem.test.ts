@@ -1101,18 +1101,80 @@ test('Product sync deletes unavailable items and preserves ordered SKU safety; d
   assert.equal(tselAfter.status, 'INACTIVE');
   assert.equal(tselAfter.is_available, 0);
 
-  // Re-activate TSEL10 for subsequent tests
-  upsertProduct(
+  // When TSEL10 becomes available again in Digiflazz, sync automatically restores status = ACTIVE & is_available = 1
+  const manualOffProd = upsertProduct(
     {
-      sku: 'TSEL10',
-      name: 'Pulsa Telkomsel 10.000',
+      sku: 'MANUAL_OFF_TEST',
+      name: 'Produk Manual Off',
       categoryId: catId,
-      supplierPrice: 10200,
+      supplierPrice: 5000,
       marginType: 'FIXED',
-      marginValue: 1000,
+      marginValue: 500,
     },
     actor
   );
+  const { updateProductStatus } = await import('./product.service');
+  updateProductStatus(manualOffProd.id, 'INACTIVE', actor);
+  const recoverySyncMock: DigiflazzPort = {
+    isConfigured: () => true,
+    async fetchPriceList() {
+      return {
+        ok: true,
+        items: [
+          {
+            buyer_sku_code: 'PLN20',
+            product_name: 'Token PLN 20.000',
+            category: 'PLN',
+            brand: 'PLN',
+            type: 'Umum',
+            price: 20100,
+            buyer_product_status: true,
+            seller_product_status: true,
+          },
+          {
+            buyer_sku_code: 'TSEL10',
+            product_name: 'Pulsa Telkomsel 10.000',
+            category: 'Pulsa',
+            brand: 'TELKOMSEL',
+            type: 'Umum',
+            price: 10200,
+            buyer_product_status: true,
+            seller_product_status: true,
+          },
+          {
+            buyer_sku_code: 'MANUAL_OFF_TEST',
+            product_name: 'Produk Manual Off',
+            category: 'Pulsa',
+            brand: 'TELKOMSEL',
+            type: 'Umum',
+            price: 5000,
+            buyer_product_status: true,
+            seller_product_status: true,
+          },
+        ],
+      };
+    },
+    async createTransaction(p) {
+      return { ok: true, mappedStatus: 'SUCCESS', refId: p.refId };
+    },
+    async inquireTransaction(p) {
+      return { ok: true, mappedStatus: 'SUCCESS', refId: p.refId };
+    },
+    async checkBalance() {
+      return { ok: true, balance: 100000 };
+    },
+  };
+  const recoveryRes = await runDigiflazzPriceSync(recoverySyncMock, 'MANUAL');
+  assert.equal(recoveryRes.ok, true);
+  const tselRecovered = getProductBySkuOrId('TSEL10')!;
+  assert.equal(tselRecovered.status, 'ACTIVE');
+  assert.equal(tselRecovered.is_available, 1);
+  // Manually deactivated product (status=INACTIVE, is_available=1) must remain INACTIVE
+  const manualOffAfter = getProductBySkuOrId('MANUAL_OFF_TEST')!;
+  assert.equal(manualOffAfter.status, 'INACTIVE');
+  assert.equal(manualOffAfter.is_available, 1);
+  // Clean up helper product
+  getDb().prepare('DELETE FROM products WHERE id = ?').run(manualOffProd.id);
 });
 
 test('Customer cancel enforces 30s delay rule after creation and succeeds once elapsed', async () => {
@@ -8286,9 +8348,9 @@ test('64. Referral program: deep-link claim, anti-self-referral, margin guard, S
     platformUsername: 'referrer_boss',
   });
   const refCode = ensureCustomerReferralCode(referrer.customer.id);
-  assert.match(refCode, /^REF[A-Z0-9]{6,}$/);
+  assert.equal(refCode, referrerTgId);
 
-  // Guide for Program Referral exists cleanly in database & HELP menu
+  // Guide for Program Referral exists cleanly in database & HELP menu, and leaks NO margin/internal terms
   const helpReplies: string[] = [];
   const helpButtons: any[] = [];
   await dispatchTelegramCallback(
@@ -8302,13 +8364,27 @@ test('64. Referral program: deep-link claim, anti-self-referral, margin guard, S
     { data: 'HELP', userId: referrerTgId, username: 'referrer_boss' }
   );
   assert.ok(helpButtons.some((b) => b.callbackData === 'GUIDE_program-referral'));
+  const refGuide = db.prepare(`SELECT summary, content FROM guides WHERE slug = 'program-referral'`).get() as {
+    summary: string;
+    content: string;
+  };
+  assert.match(refGuide.content, /Telegram/i);
+  assert.equal(/margin|modal|supplier|digiflazz/i.test(`${refGuide.summary}\n${refGuide.content}`), false);
+  const loyGuide = db.prepare(`SELECT summary, content FROM guides WHERE slug = 'poin-loyalitas'`).get() as {
+    summary: string;
+    content: string;
+  };
+  assert.equal(/margin|modal|supplier|digiflazz/i.test(`${loyGuide.summary}\n${loyGuide.content}`), false);
+
+  const { formatReferralRuleSummary } = await import('./referral.service');
+  assert.equal(/margin|modal|supplier|digiflazz|%/i.test(formatReferralRuleSummary(savedCfg)), false);
 
   // Self-referral blocked
   const selfClaim = claimReferralCode({ customerId: referrer.customer.id, rawCode: refCode });
   assert.equal(selfClaim.ok, false);
   assert.match(selfClaim.errorMessage || '', /sendiri/i);
 
-  // Invitee joins via Telegram /start REF_<CODE> deep-link
+  // Invitee joins via Telegram /start ref_<TELEGRAM_ID> deep-link (lowercase ref_)
   const inviteeTgId = '771100222';
   const startReplies: Array<{ text: string; buttons?: any[][] }> = [];
   await dispatchTelegramCommand(
@@ -8317,7 +8393,7 @@ test('64. Referral program: deep-link claim, anti-self-referral, margin guard, S
         startReplies.push({ text, buttons });
       },
     },
-    { userId: inviteeTgId, username: 'invitee_baru', displayName: 'Teman Baru', text: `/start REF_${refCode}` }
+    { userId: inviteeTgId, username: 'invitee_baru', displayName: 'Teman Baru', text: `/start ref_${refCode}` }
   );
   assert.match(startReplies[0].text, /Undangan Referral Diterima/i);
 
@@ -8330,20 +8406,55 @@ test('64. Referral program: deep-link claim, anti-self-referral, margin guard, S
   assert.equal(inviteeSummary.referredBy?.customerId, referrer.customer.id);
   assert.equal(inviteeSummary.canClaimCode, false);
 
-  // Anti-self-referral across account linking: cannot merge an invited WA placeholder into referrer's TG account
+  // WhatsApp-only users CANNOT use or claim referral codes (Telegram-only program)
   const waSelfAttempt = resolveOrCreateCustomer({
     platform: 'WHATSAPP',
     platformUserId: '6281999888777',
     platformUsername: 'wa_clone',
   });
+  assert.equal(waSelfAttempt.customer.referral_code ?? null, null);
   const waSelfClaim = claimReferralCode({ customerId: waSelfAttempt.customer.id, rawCode: refCode });
-  assert.equal(waSelfClaim.ok, true);
-  const linkReqWaClone = requestAccountLinkCode({ platform: 'WHATSAPP', platformUserId: '6281999888777' });
-  assert.equal(linkReqWaClone.ok, true);
+  assert.equal(waSelfClaim.ok, false);
+  assert.match(waSelfClaim.errorMessage || '', /Telegram/i);
+
+  const { handleWhatsappCommand } = await import('../bots/whatsapp.command-handler');
+  const waReplies: string[] = [];
+  await handleWhatsappCommand(
+    {
+      sendMessage: async (_jid: string, payload: any) => {
+        waReplies.push(String(payload?.text || ''));
+      },
+    } as any,
+    '6281999888777@s.whatsapp.net',
+    '!reff',
+    'WA User'
+  );
+  assert.match(waReplies[0] || '', /khusus tersedia melalui bot Telegram/i);
+
+  // Anti-self-referral across account linking: cannot merge an invited TG account into referrer's WA account
+  const inviteeCloneTg = resolveOrCreateCustomer({
+    platform: 'TELEGRAM',
+    platformUserId: '771100229',
+    platformUsername: 'tg_clone',
+  });
+  const tgCloneClaim = claimReferralCode({ customerId: inviteeCloneTg.customer.id, rawCode: refCode });
+  assert.equal(tgCloneClaim.ok, true);
+  // First link referrer's TG account with their own WA number (code generated from TG)
+  const referrerWaLinkReq = requestAccountLinkCode({ platform: 'TELEGRAM', platformUserId: referrerTgId });
+  assert.equal(referrerWaLinkReq.ok, true);
+  const referrerWaLinked = verifyAndLinkAccount({
+    targetPlatform: 'WHATSAPP',
+    targetPlatformUserId: '6281888777666',
+    rawCode: referrerWaLinkReq.code!,
+  });
+  assert.equal(referrerWaLinked.ok, true);
+  // Now attacker tries to link invited TG clone to referrer's WA account -> blocked by anti-self-referral guard
+  const linkReqTgClone = requestAccountLinkCode({ platform: 'TELEGRAM', platformUserId: '771100229' });
+  assert.equal(linkReqTgClone.ok, true);
   const crossLink = verifyAndLinkAccount({
-    targetPlatform: 'TELEGRAM',
-    targetPlatformUserId: referrerTgId,
-    rawCode: linkReqWaClone.code!,
+    targetPlatform: 'WHATSAPP',
+    targetPlatformUserId: '6281888777666',
+    rawCode: linkReqTgClone.code!,
   });
   assert.equal(crossLink.ok, false);
   assert.match(crossLink.errorMessage || '', /referral/i);
@@ -8540,14 +8651,14 @@ test('64. Referral program: deep-link claim, anti-self-referral, margin guard, S
   assert.match(refLinkReplies[0].text, /🔗 \*Link Referral\*/);
   assert.match(refLinkReplies[0].text, /Tekan lama link di bawah untuk menyalin:/);
   assert.ok(
-    refLinkReplies[0].text.includes(`\`https://t.me/PulsaSyncTestBot?start=REF_${refCode}\``)
+    refLinkReplies[0].text.includes(`\`https://t.me/PulsaSyncTestBot?start=ref_${refCode}\``)
   );
   const linkButtons = (refLinkReplies[0].buttons || []).flat();
   assert.equal(linkButtons.length, 1);
   assert.equal(linkButtons[0].callbackData, 'PROF_REFERRAL');
   const renderedHtml = toTelegramHtml(refLinkReplies[0].text);
   assert.ok(
-    renderedHtml.includes(`<code>https://t.me/PulsaSyncTestBot?start=REF_${refCode}</code>`)
+    renderedHtml.includes(`<code>https://t.me/PulsaSyncTestBot?start=ref_${refCode}</code>`)
   );
 
   // Verify Daftar Teman Terundang sub-menu
@@ -8566,7 +8677,7 @@ test('64. Referral program: deep-link claim, anti-self-referral, margin guard, S
   assert.match(refFriendsReplies[0].text, /Aktif Transaksi/);
   assert.match(refFriendsReplies[0].text, /Belum Transaksi/);
   assert.match(refFriendsReplies[0].text, /Rp3\.500/);
-  assert.equal(/Skema Komisi:/i.test(refUiReplies[0].text), false);
+  assert.equal(/Skema Komisi:|margin|modal|supplier|digiflazz/i.test(refUiReplies[0].text), false);
 
   const refHistReplies: Array<{ text: string }> = [];
   await dispatchTelegramCallback(

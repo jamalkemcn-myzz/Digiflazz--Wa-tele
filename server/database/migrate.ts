@@ -1158,6 +1158,105 @@ const MIGRATIONS: Migration[] = [
       }
     },
   },
+  {
+    id: '016',
+    name: 'telegram_only_referral_and_clean_guides',
+    up(db) {
+      const now = new Date().toISOString();
+
+      // Sync existing Telegram customers to static numeric Telegram ID referral codes
+      const tgIdentities = db
+        .prepare(
+          `SELECT customer_id, platform_user_id
+           FROM customer_identities
+           WHERE platform = 'TELEGRAM'
+           ORDER BY id ASC`
+        )
+        .all() as Array<{ customer_id: number; platform_user_id: string }>;
+
+      const tgByCustomer = new Map<number, string>();
+      for (const row of tgIdentities) {
+        if (!tgByCustomer.has(row.customer_id)) {
+          const clean = String(row.platform_user_id || '').trim();
+          if (/^\d{4,24}$/.test(clean)) {
+            tgByCustomer.set(row.customer_id, clean);
+          }
+        }
+      }
+
+      // First clear non-Telegram customers' referral codes so WA-only accounts cannot be claimed
+      const allCustomers = db
+        .prepare('SELECT id FROM customers')
+        .all() as Array<{ id: number }>;
+      const clearCodeStmt = db.prepare('UPDATE customers SET referral_code = NULL, updated_at = ? WHERE id = ?');
+      for (const c of allCustomers) {
+        if (!tgByCustomer.has(c.id)) {
+          clearCodeStmt.run(now, c.id);
+        }
+      }
+
+      const usedCodes = new Set<string>();
+      const setCodeStmt = db.prepare('UPDATE customers SET referral_code = ?, updated_at = ? WHERE id = ?');
+      for (const [customerId, tgId] of tgByCustomer.entries()) {
+        if (usedCodes.has(tgId)) continue;
+        const clash = db
+          .prepare('SELECT id FROM customers WHERE UPPER(referral_code) = ? AND id != ?')
+          .get(tgId.toUpperCase(), customerId) as { id: number } | undefined;
+        if (clash) {
+          clearCodeStmt.run(now, clash.id);
+        }
+        setCodeStmt.run(tgId, now, customerId);
+        usedCodes.add(tgId);
+      }
+
+      // Clean customer-facing guides so no margin/internal business rules are ever leaked
+      const referralGuideContent =
+        `*Cara Kerja Program Referral (Khusus Telegram)*\n` +
+        `1. Program referral khusus tersedia melalui bot *Telegram*.\n` +
+        `2. Buka menu *Profil Saya → Program Referral → Link Referral* untuk menyalin tautan undangan Telegram Anda (format \`ref_<ID_Telegram>\`).\n` +
+        `3. Teman baru yang membuka tautan undangan atau memasukkan kode referral Anda sebelum transaksi pertama akan otomatis terhubung ke akun Anda.\n` +
+        `4. Setiap kali teman menyelesaikan transaksi berstatus *Berhasil* yang memenuhi syarat, Anda otomatis memperoleh komisi langsung ke *Saldo Akun*.\n\n` +
+        `*Ketentuan & Keamanan*\n` +
+        `• Klaim kode pengundang hanya berlaku untuk pengguna Telegram baru dalam batas waktu klaim dan sebelum transaksi pertama.\n` +
+        `• Tidak diperbolehkan mengundang akun milik sendiri.\n` +
+        `• Komisi masuk ke saldo akun hanya setelah transaksi teman benar-benar *Berhasil*.`;
+
+      db.prepare(
+        `UPDATE guides
+         SET title = ?, summary = ?, content = ?, updated_at = ?
+         WHERE slug = 'program-referral'`
+      ).run(
+        'Program Referral & Komisi',
+        'Khusus pengguna Telegram: cara mengajak teman, klaim kode pengundang, dan komisi otomatis ke saldo.',
+        referralGuideContent,
+        now
+      );
+
+      const loyaltyGuideContent =
+        `*Tingkatan Tier & Target Belanja*\n` +
+        `• *Member* (default): Tanpa syarat minimum • *1 poin* / Rp1.000\n` +
+        `• *Silver*: Pertahankan *Rp75.000/bulan* • Naik dari Member *Rp300.000* (3 bulan) • *2 poin* / Rp1.000\n` +
+        `• *Gold*: Pertahankan *Rp100.000/bulan* • Naik dari Silver *Rp400.000* (3 bulan) • *3 poin* / Rp1.000\n` +
+        `• *Platinum*: Pertahankan *Rp125.000/bulan* • Naik dari Gold *Rp500.000* (3 bulan) • *5 poin* / Rp1.000\n\n` +
+        `*Cara Naik & Pertahankan Tier*\n` +
+        `• Perhitungan target pertahankan direset setiap *tanggal 1 awal bulan* (00:00 WIB) dan direset juga saat naik tier.\n` +
+        `• Akumulasi naik tier dihitung dalam rentang *3 bulan kalender* dan direset ke 0 setiap berhasil naik tier.\n` +
+        `• Jika baru naik tier di tengah bulan, tier baru langsung aman hingga bulan berikutnya sebelum evaluasi pertahankan dimulai.\n\n` +
+        `*Nilai Tukar & Penggunaan Poin*\n` +
+        `• *1 koin loyalitas = Rp1* dan dapat digunakan sebagai potongan harga langsung saat checkout (tombol pilihan *Pakai Poin* sebelum konfirmasi).\n` +
+        `• Minimal penukaran bebas, dengan batas penggunaan per transaksi sesuai ketentuan yang berlaku.\n` +
+        `• Apabila pesanan dibatalkan, kedaluwarsa, atau gagal diproses, poin yang terpakai otomatis dikembalikan.\n\n` +
+        `*Masa Berlaku Poin*\n` +
+        `• Seluruh sisa koin loyalitas akan direset setiap *1 Januari* (00:00 WIB).\n` +
+        `• Status tier, saldo poin, dan progres aktual dapat dipantau di menu *Profil Saya → Poin & Loyalitas*.`;
+
+      db.prepare(
+        `UPDATE guides
+         SET content = ?, updated_at = ?
+         WHERE slug = 'poin-loyalitas'`
+      ).run(loyaltyGuideContent, now);
+    },
+  },
 ];
 
 export function runMigrations(customDb?: Database.Database): void {

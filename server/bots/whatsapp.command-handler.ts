@@ -34,13 +34,6 @@ import {
 } from '../services/customer.service';
 import { previewVoucherRedeem } from '../services/coupon.service';
 import {
-  claimReferralCode,
-  getCustomerReferralCommissionsPaginated,
-  getCustomerReferralSummary,
-  getCustomerReferredFriendsPaginated,
-  getReferralConfig,
-} from '../services/referral.service';
-import {
   createOrder,
   previewOrderDryRun,
   cancelCustomerTransaction,
@@ -1639,144 +1632,11 @@ export async function handleWhatsappCommand(
 
   if (cmd === 'referral' || cmd === 'reff' || cmd === 'ref') {
     clearBotSession('WHATSAPP', jid, dryRun);
-    const subArg = (args[0] || '').trim().toLowerCase();
-    const isSubView =
-      subArg === 'link' ||
-      subArg === 'tautan' ||
-      subArg === 'teman' ||
-      subArg === 'friends' ||
-      subArg === 'komisi' ||
-      subArg === 'riwayat' ||
-      subArg === 'history';
-
-    if (args[0] && !isSubView) {
-      if (dryRun) {
-        await sock.sendMessage(jid, {
-          text: `_[Mode Demo: pratinjau klaim kode referral \`${args[0].toUpperCase()}\` tidak menyimpan perubahan]_`,
-          quickReplies: NAV_BACK_BUTTONS,
-        });
-        return;
-      }
-      const { customer } = resolveOrCreateCustomer({
-        platform: 'WHATSAPP',
-        platformUserId: jid,
-        platformUsername: pushName || null,
-      });
-      const outcome = claimReferralCode({ customerId: customer.id, rawCode: args[0] });
-      await sock.sendMessage(jid, {
-        text: outcome.ok
-          ? outcome.alreadyBound
-            ? `🤝 Akun Anda sudah terhubung dengan pengundang *${outcome.referrerDisplayId}* (${outcome.referralCode}).`
-            : `✅ *Referral Berhasil Terhubung!*\nPengundang Anda: *${outcome.referrerDisplayId}* (${outcome.referralCode}).`
-          : `❌ ${outcome.errorMessage || 'Kode referral tidak dapat digunakan.'}`,
-        quickReplies: NAV_BACK_BUTTONS,
-      });
-      return;
-    }
-
-    const resolved = dryRun
-      ? findCustomerByPlatform({ platform: 'WHATSAPP', platformUserId: jid })
-      : resolveOrCreateCustomer({
-          platform: 'WHATSAPP',
-          platformUserId: jid,
-          platformUsername: pushName || null,
-        });
-
-    if (!resolved) {
-      const cfg = getReferralConfig();
-      await sock.sendMessage(jid, {
-        text:
-          `🤝 *Program Referral*\n` +
-          `• Status: ${cfg.enabled ? 'Aktif' : 'Nonaktif'}\n\n` +
-          `_[Mode Demo: akun uji belum memiliki data referral tersimpan]_`,
-        quickReplies: NAV_BACK_BUTTONS,
-      });
-      return;
-    }
-
-    const summary = getCustomerReferralSummary(resolved.customer.id);
-    const refButtons: WhatsappQuickButton[][] = [
-      [
-        { text: '🔗 Link Referral', replyText: '!reff link' },
-        { text: '👥 Daftar Teman', replyText: '!reff teman' },
-      ],
-      [{ text: '🗒️ Riwayat Komisi', replyText: '!reff komisi' }],
-      NAV_BACK_BUTTONS[0],
-    ];
-
-    if (subArg === 'link' || subArg === 'tautan') {
-      const copyTarget = summary.shareLink || summary.referralCode;
-      const copyHint = summary.shareLink
-        ? 'Tekan lama link di bawah untuk menyalin:'
-        : 'Tekan lama kode di bawah untuk menyalin:';
-      await sock.sendMessage(jid, {
-        text:
-          `🔗 *Link Referral*\n\n` +
-          `${copyHint}\n\n` +
-          `\`\`\`${copyTarget}\`\`\``,
-        quickReplies: [[{ text: '⬅️ Referral Saya', replyText: '!reff' }], NAV_BACK_BUTTONS[0]],
-      });
-      return;
-    }
-
-    if (subArg === 'teman' || subArg === 'friends') {
-      const page = Number(args[1]) || 1;
-      const friends = getCustomerReferredFriendsPaginated(resolved.customer.id, page, 5);
-      const lines =
-        friends.items.length === 0
-          ? 'Belum ada teman yang terdaftar melalui undangan Anda.'
-          : friends.items
-              .map((item, idx) => {
-                const statusLabel = item.success_tx_count > 0 ? 'Aktif' : 'Belum Transaksi';
-                return (
-                  `${(friends.pagination.page - 1) * friends.pagination.limit + idx + 1}. *${item.display_id}* (${statusLabel})\n` +
-                  `   • Sukses: ${item.success_tx_count}x · Komisi: Rp${item.total_commission_earned.toLocaleString('id-ID')}`
-                );
-              })
-              .join('\n');
-      await sock.sendMessage(jid, {
-        text:
-          `👥 *Daftar Teman Terundang* (${friends.pagination.page}/${friends.pagination.totalPages})\n\n` +
-          lines,
-        quickReplies: refButtons,
-      });
-      return;
-    }
-
-    if (subArg === 'komisi' || subArg === 'riwayat' || subArg === 'history') {
-      const page = Number(args[1]) || 1;
-      const history = getCustomerReferralCommissionsPaginated(resolved.customer.id, page, 5);
-      const lines =
-        history.items.length === 0
-          ? 'Belum ada komisi referral yang masuk.'
-          : history.items
-              .map(
-                (item, idx) =>
-                  `${(history.pagination.page - 1) * history.pagination.limit + idx + 1}. +*Rp${item.commission_amount.toLocaleString('id-ID')}* (${item.referred_display_id})\n` +
-                  `   • ${item.product_name_snapshot || '-'} · ${item.transaction_id}`
-              )
-              .join('\n');
-      await sock.sendMessage(jid, {
-        text:
-          `🗒️ *Riwayat Komisi Referral* (${history.pagination.page}/${history.pagination.totalPages})\n\n` +
-          lines,
-        quickReplies: refButtons,
-      });
-      return;
-    }
-
     await sock.sendMessage(jid, {
       text:
         `🤝 *Program Referral*\n\n` +
-        `• Status Program: *${summary.config.enabled ? 'Aktif' : 'Nonaktif'}*\n` +
-        `• Teman Terundang: *${summary.stats.totalInvited}* (${summary.stats.activeInvited} aktif)\n` +
-        `• Total Komisi: *Rp${summary.stats.totalCommissionEarned.toLocaleString('id-ID')}* (${summary.stats.totalCommissionCount}x)\n` +
-        (summary.referredBy
-          ? `• Pengundang: ${summary.referredBy.displayId} (${summary.referredBy.referralCode || '-'})`
-          : summary.canClaimCode
-            ? `• Pengundang: Belum terhubung (klaim: *!reff KODE*)`
-            : `• Status Klaim: ${summary.claimBlockedReason || '-'}`),
-      quickReplies: refButtons,
+        `Maaf Kak, Program Referral saat ini *khusus tersedia melalui bot Telegram*. Silakan gunakan akun Telegram untuk mengakses link referral, mengklaim kode undangan, dan melihat riwayat komisi.`,
+      quickReplies: NAV_BACK_BUTTONS,
     });
     return;
   }
@@ -2144,7 +2004,7 @@ export async function handleWhatsappCommand(
           await sock.sendMessage(jid, {
             text:
               `*Status Transaksi ${txId} (Mode Demo)*\n` +
-              `Status: *PENDING_PAYMENT*\nPembayaran: PENDING | Supplier: NONE`,
+              `Status: *MENUNGGU PEMBAYARAN*`,
             quickReplies: NAV_BACK_BUTTONS,
           });
           return;

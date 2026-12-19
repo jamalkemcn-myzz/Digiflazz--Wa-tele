@@ -119,7 +119,9 @@ export async function runDigiflazzPriceSync(
       );
       const updateProduct = txDb.prepare(
         `UPDATE products
-         SET name = ?, description = ?, supplier_description = ?, category_id = ?, brand = ?, type = ?, supplier_price = ?, selling_price = ?, is_available = ?, last_price_sync_at = ?, updated_at = ?
+         SET name = ?, description = ?, supplier_description = ?, category_id = ?, brand = ?, type = ?, supplier_price = ?, selling_price = ?,
+             status = CASE WHEN status = 'INACTIVE' AND is_available = 0 THEN 'ACTIVE' ELSE status END,
+             is_available = ?, last_price_sync_at = ?, updated_at = ?
          WHERE id = ?`
       );
 

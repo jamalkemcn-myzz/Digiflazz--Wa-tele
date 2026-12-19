@@ -837,7 +837,7 @@ export function handleVerifiedPaymentPaid(
         `Produk   : ${result.transaction.product_name_snapshot}\n` +
         `Tujuan   : ${result.transaction.destination}\n` +
         `Total    : Rp ${result.transaction.payment_amount.toLocaleString('id-ID')}\n\n` +
-        `Pesanan sedang diteruskan ke supplier untuk diproses otomatis.`,
+        `Pesanan sedang diproses secara otomatis.`,
     });
 
     emitTransactionLogToGroups({

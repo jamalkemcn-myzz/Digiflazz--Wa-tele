@@ -66,25 +66,14 @@ export function resolveOrCreateCustomer(params: {
     }
 
     const customerCode = `CUS-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
-    const referralAlphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-    let referralCode = '';
-    for (let attempt = 0; attempt < 10; attempt++) {
-      const bytes = crypto.randomBytes(6);
-      let suffix = '';
-      for (let i = 0; i < 6; i++) {
-        suffix += referralAlphabet[bytes[i] % referralAlphabet.length];
-      }
-      const candidate = `REF${suffix}`;
+    let referralCode: string | null = null;
+    if (params.platform === 'TELEGRAM' && /^\d{4,24}$/.test(normalizedUserId)) {
       const exists = txDb
         .prepare('SELECT 1 FROM customers WHERE UPPER(referral_code) = ?')
-        .get(candidate);
+        .get(normalizedUserId.toUpperCase());
       if (!exists) {
-        referralCode = candidate;
-        break;
+        referralCode = normalizedUserId;
       }
-    }
-    if (!referralCode) {
-      referralCode = `REF${crypto.randomBytes(5).toString('hex').toUpperCase()}`;
     }
 
     const cusRes = txDb
@@ -432,6 +421,27 @@ export function verifyAndLinkAccount(params: {
           ok: false,
           errorMessage:
             'Akun yang saling terhubung lewat referral tidak dapat ditautkan untuk mencegah referral mandiri.',
+        };
+      }
+
+      const targetHasReferralActivity = (
+        txDb
+          .prepare(
+            `SELECT
+               (SELECT COUNT(*) FROM customers WHERE referred_by_customer_id = ?) +
+               (SELECT COUNT(*) FROM referral_commissions WHERE referrer_customer_id = ? OR referred_customer_id = ?) as cnt`
+          )
+          .get(
+            existingTargetIdentity.customer_id,
+            existingTargetIdentity.customer_id,
+            existingTargetIdentity.customer_id
+          ) as { cnt: number }
+      ).cnt;
+      if (targetHasReferralActivity > 0 || targetCusRef?.referred_by_customer_id) {
+        return {
+          ok: false,
+          errorMessage:
+            'Akun tujuan sudah terhubung dengan data referral. Silakan buat kode penautan dari akun Telegram Anda.',
         };
       }
 

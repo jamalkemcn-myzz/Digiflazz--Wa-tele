@@ -504,7 +504,7 @@ export function SettingsPage({ permissions }: { permissions: string[] }) {
                     </span>
                   </h3>
                   <p className="text-xs text-slate-400 mt-0.5">
-                    Komisi dihitung aman dari margin bersih setelah transaksi teman berstatus SUKSES, langsung masuk ke Saldo Akun pengundang.
+                    Khusus pengguna Telegram (link statis <span className="font-mono text-slate-300">ref_&lt;ID_Telegram&gt;</span>). Komisi dihitung aman dari margin bersih setelah transaksi teman SUKSES — aturan margin tidak ditampilkan ke pelanggan.
                   </p>
                 </div>
               </div>

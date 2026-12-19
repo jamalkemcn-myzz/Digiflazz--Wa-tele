@@ -918,7 +918,7 @@ export async function promptTelegramReferralClaim(
   setBotSession('TELEGRAM', params.userId, { mode: 'AWAITING_REFERRAL_CODE', updatedAt: Date.now() }, params.dryRun);
   await transport.reply(
     `🎁 *Masukkan Kode Pengundang*\n\n` +
-      `Kirimkan *kode referral* teman yang mengundang Anda sekarang (contoh: \`REF8K2M9Q\`).\n\n` +
+      `Kirimkan *ID Telegram / kode referral* teman yang mengundang Anda sekarang (contoh: \`8306925526\`).\n\n` +
       `🔹 Hanya berlaku untuk pengguna baru sebelum transaksi pertama dan tidak boleh menggunakan kode sendiri.`,
     [
       [
@@ -2322,7 +2322,7 @@ export async function executeTelegramOrder(
       const balanceAfter = result.balanceAfter ?? 0;
       await transport.reply(
         `💠 *Pembayaran via Saldo Berhasil!*\n\n` +
-          `• Status: ⏳ Diproses Supplier\n` +
+          `• Status: ⏳ Sedang Diproses\n` +
           `• ID Transaksi: ${tx.transaction_id}\n` +
           `• Produk: ${tx.product_name_snapshot}\n` +
           `• Nomor Tujuan: ${tx.destination}\n` +
@@ -2332,7 +2332,7 @@ export async function executeTelegramOrder(
             : '') +
           `• *Total Dibayar (Saldo): ${formatRupiah(tx.payment_amount)}*\n` +
           `• Sisa Saldo: ${formatRupiah(balanceAfter)}\n\n` +
-          `Pesanan sedang diteruskan ke supplier untuk diproses otomatis ya Kak.` +
+          `Pesanan sedang diproses secara otomatis ya Kak.` +
           (params.dryRun
             ? `\n\n[Mode Demo: pratinjau pembayaran saldo, saldo & transaksi tidak disimpan ke database]`
             : ''),

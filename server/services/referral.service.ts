@@ -187,7 +187,29 @@ export function saveReferralConfig(
   return next;
 }
 
-export function generateUniqueReferralCodeInTx(txDb: ReturnType<typeof getDb>): string {
+function getCustomerTelegramIdInTx(txDb: ReturnType<typeof getDb>, customerId: number): string | null {
+  const row = txDb
+    .prepare(
+      `SELECT platform_user_id FROM customer_identities
+       WHERE customer_id = ? AND platform = 'TELEGRAM'
+       ORDER BY id ASC LIMIT 1`
+    )
+    .get(customerId) as { platform_user_id: string } | undefined;
+  const tgId = row?.platform_user_id?.trim() || '';
+  return /^\d{4,24}$/.test(tgId) ? tgId : null;
+}
+
+export function generateUniqueReferralCodeInTx(
+  txDb: ReturnType<typeof getDb>,
+  preferredTelegramId?: string | null
+): string {
+  const cleanTg = (preferredTelegramId || '').trim();
+  if (/^\d{4,24}$/.test(cleanTg)) {
+    const clash = txDb
+      .prepare('SELECT 1 FROM customers WHERE UPPER(referral_code) = ?')
+      .get(cleanTg.toUpperCase());
+    if (!clash) return cleanTg;
+  }
   for (let attempt = 0; attempt < 15; attempt++) {
     const bytes = crypto.randomBytes(6);
     let suffix = '';
@@ -211,12 +233,23 @@ export function ensureCustomerReferralCode(customerId: number): string {
     if (!row) {
       throw new Error('Pelanggan tidak ditemukan');
     }
-    if (row.referral_code) return row.referral_code;
-    const code = generateUniqueReferralCodeInTx(txDb);
-    txDb
-      .prepare('UPDATE customers SET referral_code = ?, updated_at = ? WHERE id = ?')
-      .run(code, new Date().toISOString(), customerId);
-    return code;
+    const tgId = getCustomerTelegramIdInTx(txDb, customerId);
+    if (!tgId) {
+      return '';
+    }
+    if (row.referral_code === tgId) {
+      return tgId;
+    }
+    const clash = txDb
+      .prepare('SELECT id FROM customers WHERE UPPER(referral_code) = ? AND id != ?')
+      .get(tgId.toUpperCase(), customerId) as { id: number } | undefined;
+    if (!clash) {
+      txDb
+        .prepare('UPDATE customers SET referral_code = ?, updated_at = ? WHERE id = ?')
+        .run(tgId, new Date().toISOString(), customerId);
+      return tgId;
+    }
+    return row.referral_code || '';
   });
 }
 
@@ -246,8 +279,9 @@ export function extractReferralStartPayload(rawArgs: string[]): string | null {
 
 export function buildTelegramReferralShareLink(referralCode: string): string | null {
   const username = getEffectiveTelegramBotUsername();
-  if (!username) return null;
-  return `https://t.me/${username}?start=REF_${referralCode}`;
+  const cleanCode = referralCode.trim();
+  if (!username || !cleanCode) return null;
+  return `https://t.me/${username}?start=ref_${cleanCode}`;
 }
 
 export function claimReferralCode(params: {
@@ -273,7 +307,7 @@ export function claimReferralCode(params: {
   if (!normalizedCode) {
     return {
       ok: false,
-      errorMessage: 'Format kode referral tidak valid. Contoh kode yang benar: REF8K2M9Q.',
+      errorMessage: 'Format kode referral tidak valid. Contoh kode yang benar: 8306925526.',
     };
   }
 
@@ -298,21 +332,62 @@ export function claimReferralCode(params: {
       return { ok: false, errorMessage: 'Akun Anda sedang dinonaktifkan dan tidak dapat mengklaim referral.' };
     }
 
-    const referrer = txDb
+    const buyerTgId = getCustomerTelegramIdInTx(txDb, buyer.id);
+    if (!buyerTgId) {
+      return {
+        ok: false,
+        errorMessage: 'Program Referral khusus hanya tersedia untuk pengguna Telegram.',
+      };
+    }
+
+    let referrer = txDb
       .prepare('SELECT id, customer_code, status, referral_code, referred_by_customer_id FROM customers WHERE UPPER(referral_code) = ?')
       .get(normalizedCode) as
       | {
           id: number;
           customer_code: string;
           status: string;
-          referral_code: string;
+          referral_code: string | null;
           referred_by_customer_id: number | null;
         }
       | undefined;
 
+    if (!referrer && /^\d{4,24}$/.test(normalizedCode)) {
+      const tgMatch = txDb
+        .prepare(
+          `SELECT c.id, c.customer_code, c.status, c.referral_code, c.referred_by_customer_id
+           FROM customer_identities ci
+           JOIN customers c ON c.id = ci.customer_id
+           WHERE ci.platform = 'TELEGRAM' AND ci.platform_user_id = ?
+           LIMIT 1`
+        )
+        .get(normalizedCode) as
+        | {
+            id: number;
+            customer_code: string;
+            status: string;
+            referral_code: string | null;
+            referred_by_customer_id: number | null;
+          }
+        | undefined;
+      if (tgMatch) {
+        referrer = tgMatch;
+      }
+    }
+
     if (!referrer) {
       return { ok: false, errorMessage: `Kode referral "${normalizedCode}" tidak ditemukan.` };
     }
+
+    const referrerTgId = getCustomerTelegramIdInTx(txDb, referrer.id);
+    if (!referrerTgId) {
+      return {
+        ok: false,
+        errorMessage: 'Kode referral hanya berlaku untuk akun pengundang Telegram.',
+      };
+    }
+
+    const effectiveReferrerCode = referrer.referral_code || referrerTgId;
 
     if (referrer.id === buyer.id) {
       return {
@@ -333,7 +408,7 @@ export function claimReferralCode(params: {
         return {
           ok: true,
           alreadyBound: true,
-          referralCode: referrer.referral_code,
+          referralCode: effectiveReferrerCode,
           referrerCustomerId: referrer.id,
           referrerDisplayId: resolveCustomerDisplayId(referrer.id),
         };
@@ -389,14 +464,14 @@ export function claimReferralCode(params: {
       .run(
         buyer.customer_code,
         buyer.customer_code,
-        JSON.stringify({ referrerCustomerCode: referrer.customer_code, referralCode: referrer.referral_code }),
+        JSON.stringify({ referrerCustomerCode: referrer.customer_code, referralCode: effectiveReferrerCode }),
         now
       );
 
     return {
       ok: true,
       alreadyBound: false,
-      referralCode: referrer.referral_code,
+      referralCode: effectiveReferrerCode,
       referrerCustomerId: referrer.id,
       referrerDisplayId: resolveCustomerDisplayId(referrer.id),
     };
@@ -467,6 +542,9 @@ export function processReferralCommissionForTransaction(transactionId: string): 
       | undefined;
     if (!referrer || referrer.status !== 'ACTIVE') {
       return { awarded: false as const, reason: 'REFERRER_INACTIVE' };
+    }
+    if (!getCustomerTelegramIdInTx(txDb, referrer.id)) {
+      return { awarded: false as const, reason: 'REFERRER_NOT_TELEGRAM' };
     }
 
     if (cfg.maxRewardedTxPerInvitee > 0) {
@@ -592,7 +670,7 @@ export function processReferralCommissionForTransaction(transactionId: string): 
       `Komisi telah otomatis ditambahkan ke *Saldo Akun* Anda dan siap dipakai bertransaksi.`;
 
     for (const identity of identities) {
-      if (identity.platform === 'TELEGRAM' || identity.platform === 'WHATSAPP') {
+      if (identity.platform === 'TELEGRAM') {
         enqueueNotification({
           dedupeKey: `ref-comm-${identity.platform}-${transactionId}`,
           transactionId,
@@ -945,17 +1023,11 @@ export function formatReferralRuleSummary(cfg: ReferralConfig): string {
   if (!cfg.enabled) return 'Program Referral sedang dinonaktifkan sementara';
   const rewardPart =
     cfg.commissionMode === 'FIXED'
-      ? `Rp${cfg.commissionFixed.toLocaleString('id-ID')} per transaksi sukses`
-      : `${cfg.commissionPercent}% dari margin bersih transaksi${
-          cfg.maxCommissionPerTx > 0 ? ` (maks. Rp${cfg.maxCommissionPerTx.toLocaleString('id-ID')}/trx)` : ''
-        }`;
-  const marginPart =
-    cfg.minMargin > 0
-      ? `syarat margin min. Rp${cfg.minMargin.toLocaleString('id-ID')}`
-      : 'tanpa syarat margin minimum';
+      ? `Rp${cfg.commissionFixed.toLocaleString('id-ID')} per transaksi teman yang berhasil`
+      : 'Komisi saldo otomatis untuk transaksi teman yang memenuhi syarat';
   const capPart =
     cfg.maxRewardedTxPerInvitee > 0
       ? `hingga ${cfg.maxRewardedTxPerInvitee}x transaksi per teman`
       : 'berlaku berkelanjutan tiap transaksi teman';
-  return `${rewardPart}, ${marginPart}, ${capPart}`;
+  return `${rewardPart}, ${capPart}`;
 }
