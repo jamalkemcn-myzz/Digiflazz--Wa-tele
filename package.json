@@ -20,7 +20,10 @@
     "lint": "tsc --noEmit"
   },
   "dependencies": {
+    "@fontsource/jetbrains-mono": "^5.3.1",
+    "@fontsource/plus-jakarta-sans": "^5.3.1",
     "@google/genai": "^2.4.0",
+    "@resvg/resvg-js": "^2.6.2",
     "@tailwindcss/vite": "^4.3.3",
     "@types/better-sqlite3": "^9.6.0",
     "@types/cors": "^2.8.19",
@@ -41,6 +44,7 @@
     "qrcode": "^1.5.4",
     "react": "^19.0.1",
     "react-dom": "^19.0.1",
+    "satori": "^0.67.1",
     "telegraf": "^4.16.3",
     "vite": "^8.3.0"
   },

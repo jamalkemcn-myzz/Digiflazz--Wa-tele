@@ -6,7 +6,12 @@ import { config } from '../config/env';
 import { logger } from '../logging/logger';
 import { registerTelegramCommands } from './telegram.command-handler';
 import { registerTelegramCallbacks } from './telegram.callback-handler';
-import { deleteTelegramMessageSafely, sendTelegramText } from './telegram.notification.service';
+import {
+  deleteTelegramMessageSafely,
+  sendTelegramPhotoCard,
+  sendTelegramText,
+} from './telegram.notification.service';
+import { renderChannelCardPng, type ChannelRenderSpec } from '../services/channel-image.service';
 import {
   registerNotificationSender,
   emitServiceLogToGroups,
@@ -185,12 +190,35 @@ class TelegramService {
       this.lastError = null;
       this.startedAt = new Date().toISOString();
 
-      registerNotificationSender('TELEGRAM', async ({ recipientId, payload }) => {
+      registerNotificationSender('TELEGRAM', async ({ recipientId, messageType, payload }) => {
         if (!this.bot || this.state !== 'CONNECTED') return false;
         const text = typeof payload.text === 'string' ? payload.text : JSON.stringify(payload);
         const buttons = Array.isArray(payload.buttons)
           ? (payload.buttons as Array<Array<{ text: string; callbackData?: string; url?: string }>>)
           : undefined;
+        const renderSpec =
+          payload.renderSpec && typeof payload.renderSpec === 'object' && 'type' in payload.renderSpec
+            ? (payload.renderSpec as ChannelRenderSpec)
+            : null;
+
+        if (renderSpec) {
+          try {
+            const pngBuffer = await renderChannelCardPng(renderSpec);
+            const sentPhoto = await sendTelegramPhotoCard(this.bot, recipientId, pngBuffer, text, buttons);
+            if (sentPhoto) {
+              if (messageType === 'PRICELIST_CHANNEL') {
+                await new Promise((r) => setTimeout(r, 600));
+              }
+              return true;
+            }
+          } catch (renderErr) {
+            logger.warn('Channel card render/send failed; falling back to text message', {
+              service: 'telegram',
+              details: { error: renderErr instanceof Error ? renderErr.message : 'unknown' },
+            });
+          }
+        }
+
         return sendTelegramText(this.bot, recipientId, text, buttons);
       });
 

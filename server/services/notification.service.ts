@@ -927,9 +927,13 @@ async function drainPendingNotificationsPass(): Promise<{ sent: number; failed: 
         throw new Error('Sender returned false');
       }
     } catch (err) {
+      const errMsg = err instanceof Error ? err.message : 'Send failed';
+      const retryAfterMatch = /retry[_ ]after[^\d]*(\d+)/i.exec(errMsg);
       const nextAttempt = job.attempts + 1;
       const isFinal = nextAttempt >= maxAttempts;
-      const backoffMs = Math.min(300000, 15000 * Math.pow(2, nextAttempt - 1));
+      const backoffMs = retryAfterMatch
+        ? Math.min(300000, Math.max(2000, Number(retryAfterMatch[1]) * 1000 + 500))
+        : Math.min(300000, 15000 * Math.pow(2, nextAttempt - 1));
       db.prepare(
         `UPDATE notification_jobs
          SET status = ?, attempts = ?, next_attempt_at = ?, last_error = ?
@@ -938,7 +942,7 @@ async function drainPendingNotificationsPass(): Promise<{ sent: number; failed: 
         isFinal ? 'FAILED' : 'PENDING',
         nextAttempt,
         new Date(Date.now() + backoffMs).toISOString(),
-        err instanceof Error ? err.message.slice(0, 200) : 'Send failed',
+        errMsg.slice(0, 200),
         job.id
       );
       failed++;

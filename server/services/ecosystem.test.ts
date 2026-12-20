@@ -9369,11 +9369,21 @@ test('68. Saluran Info & Saluran Pricelist emit maintenance, product changes (no
       .all() as Array<{ recipient_id: string; payload_json: string }>;
     assert.equal(priceJobs.length, 1);
     assert.equal(priceJobs[0].recipient_id, '@pricelist_uji_toko');
-    const priceText = (JSON.parse(priceJobs[0].payload_json) as { text: string }).text;
+    const pricePayload = JSON.parse(priceJobs[0].payload_json) as {
+      text: string;
+      renderSpec?: {
+        type: string;
+        items?: Array<{ name: string; oldPrice: number; newPrice: number }>;
+      };
+    };
+    const priceText = pricePayload.text;
+    assert.match(priceText, /CH_KEEP/);
     assert.match(priceText, /Produk Tetap Uji/);
-    assert.match(priceText, /11\.000/);
     assert.match(priceText, /12\.500/);
-    assert.match(priceText, /Naik Rp1\.500/);
+    assert.match(priceText, /\+Rp1\.500/);
+    assert.equal(pricePayload.renderSpec?.type, 'PRICE_CHANGES_CARD');
+    assert.equal(pricePayload.renderSpec?.items?.[0]?.oldPrice, 11000);
+    assert.equal(pricePayload.renderSpec?.items?.[0]?.newPrice, 12500);
     assert.equal(/digiflazz|supplier|margin|modal/i.test(priceText), false);
 
     // 3. Daily pricelist generator & chunk splitter stay strictly under Telegram 4096-char limit
@@ -9552,6 +9562,151 @@ test('69. Force-join Saluran Info gates /start & catalog, preserves ref_ payload
   } finally {
     updateCustomerChannelsConfig({ infoChatId: '', infoChannelInviteUrl: '', requireInfoJoin: false }, actor);
     void db;
+  }
+});
+
+test('Customer channel Dark Slate cards, _italic_ HTML fix, brand grouping, and preview PNG generation', async () => {
+  const { toTelegramHtml } = await import('../bots/bot-messages');
+  const {
+    buildDailyPricelistCards,
+    buildDailyPricelistMessages,
+    emitMaintenanceInfoToChannel,
+    emitPriceChangesToPricelistChannel,
+    formatChannelTimestamp,
+    renderCustomerChannelPreview,
+    updateCustomerChannelsConfig,
+  } = await import('./customer-channel.service');
+  const { config } = await import('../config/env');
+  const db = getDb();
+  const actor = { id: 'owner_cards_test', role: 'OWNER' };
+  const prevTgEnabled = config.telegram.enabled;
+  config.telegram.enabled = true;
+
+  try {
+    // 1. toTelegramHtml converts standalone _italic_ without mangling @handles or snake_case
+    const html = toTelegramHtml(
+      'Telkomsel 10.000 — *Rp11.150* _(Turun Rp150)_\nBot: @pulsa_sync_bot | key: user_id_1\n_Harga dapat berubah sewaktu-waktu._'
+    );
+    assert.match(html, /<i>\(Turun Rp150\)<\/i>/);
+    assert.match(html, /<i>Harga dapat berubah sewaktu-waktu\.<\/i>/);
+    assert.match(html, /@pulsa_sync_bot/);
+    assert.match(html, /user_id_1/);
+    assert.match(html, /<b>Rp11\.150<\/b>/);
+
+    // 2. Clean friendly channel timestamp omits seconds
+    const stamp = formatChannelTimestamp('2026-12-20T00:15:49.000Z');
+    assert.doesNotMatch(stamp, /:\d{2}:\d{2}/);
+    assert.match(stamp, /WIB|WITA|WIT|2026/);
+
+    // 3. Brand grouping & card specs respect excludedPricelistCategoryIds
+    const now = new Date().toISOString();
+    const catA = Number(
+      db
+        .prepare("INSERT INTO categories (name, slug, status, created_at, updated_at) VALUES (?, ?, 'ACTIVE', ?, ?)")
+        .run('Pulsa Uji Card', 'pulsa-uji-card', now, now).lastInsertRowid
+    );
+    const catB = Number(
+      db
+        .prepare("INSERT INTO categories (name, slug, status, created_at, updated_at) VALUES (?, ?, 'ACTIVE', ?, ?)")
+        .run('Hidden Uji Card', 'hidden-uji-card', now, now).lastInsertRowid
+    );
+    db.prepare(
+      `INSERT INTO products (sku, name, category_id, brand, supplier_price, selling_price, status, is_available, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, 'ACTIVE', 1, ?, ?)`
+    ).run('UJI-TSEL5', 'Telkomsel Uji 5.000', catA, 'Telkomsel', 5000, 6200, now, now);
+    db.prepare(
+      `INSERT INTO products (sku, name, category_id, brand, supplier_price, selling_price, status, is_available, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, 'ACTIVE', 1, ?, ?)`
+    ).run('UJI-XL5', 'XL Uji 5.000', catA, 'XL', 5100, 6300, now, now);
+    db.prepare(
+      `INSERT INTO products (sku, name, category_id, brand, supplier_price, selling_price, status, is_available, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, 'ACTIVE', 1, ?, ?)`
+    ).run('UJI-HID1', 'Hidden Item 1', catB, 'SecretBrand', 1000, 2000, now, now);
+
+    updateCustomerChannelsConfig(
+      {
+        infoChatId: '-100555666777',
+        pricelistChatId: '-100555666888',
+        useImageCards: true,
+        excludedPricelistCategoryIds: [catB],
+      },
+      actor
+    );
+
+    const textChunks = buildDailyPricelistMessages();
+    const joinedText = textChunks.join('\n\n');
+    assert.match(joinedText, /▸ \*Telkomsel\*/);
+    assert.match(joinedText, /▸ \*XL\*/);
+    assert.doesNotMatch(joinedText, /Hidden Item 1/);
+    for (const chunk of textChunks) {
+      assert.ok(chunk.length <= 3200, `Chunk exceeded 3200 chars: ${chunk.length}`);
+    }
+
+    const cards = buildDailyPricelistCards();
+    assert.equal(cards[0].renderSpec.type, 'PRICELIST_INDEX_CARD');
+    const brandCards = cards.filter((c) => c.renderSpec.type === 'PRICELIST_CARD');
+    assert.ok(brandCards.some((c) => c.renderSpec.type === 'PRICELIST_CARD' && c.renderSpec.brandName === 'Telkomsel'));
+    assert.ok(brandCards.some((c) => c.renderSpec.type === 'PRICELIST_CARD' && c.renderSpec.brandName === 'XL'));
+    assert.ok(!brandCards.some((c) => c.renderSpec.type === 'PRICELIST_CARD' && c.renderSpec.brandName === 'SecretBrand'));
+
+    // 4. Lightweight renderSpec stored in notification_jobs (no raw PNG base64 in SQLite)
+    db.prepare("DELETE FROM notification_jobs WHERE message_type IN ('INFO_CHANNEL', 'PRICELIST_CHANNEL')").run();
+    assert.equal(emitMaintenanceInfoToChannel(true, 'card-test-1'), true);
+    const infoJob = db
+      .prepare("SELECT payload_json FROM notification_jobs WHERE message_type = 'INFO_CHANNEL' ORDER BY id DESC LIMIT 1")
+      .get() as { payload_json: string };
+    const parsedInfo = JSON.parse(infoJob.payload_json) as { renderSpec?: { type: string; variant?: string }; text: string };
+    assert.equal(parsedInfo.renderSpec?.type, 'INFO_CARD');
+    assert.equal(parsedInfo.renderSpec?.variant, 'MAINTENANCE_ON');
+    assert.ok(!infoJob.payload_json.includes('data:image/png;base64'));
+    assert.doesNotMatch(parsedInfo.text, /margin|modal|supplier|digiflazz|dihapus/i);
+
+    assert.equal(
+      emitPriceChangesToPricelistChannel(
+        [
+          {
+            sku: 'UJI-TSEL5',
+            name: 'Telkomsel Uji 5.000',
+            categoryName: 'Pulsa Uji Card',
+            brand: 'Telkomsel',
+            oldPrice: 6400,
+            newPrice: 6200,
+          },
+        ],
+        'card-chg-1'
+      ),
+      true
+    );
+    const chgJob = db
+      .prepare("SELECT payload_json FROM notification_jobs WHERE message_type = 'PRICELIST_CHANNEL' ORDER BY id DESC LIMIT 1")
+      .get() as { payload_json: string };
+    const parsedChg = JSON.parse(chgJob.payload_json) as { renderSpec?: { type: string }; text: string };
+    assert.equal(parsedChg.renderSpec?.type, 'PRICE_CHANGES_CARD');
+    assert.match(parsedChg.text, /`UJI-TSEL5`/);
+
+    // 5. Render real Dark Slate PNGs cleanly
+    const pngMaint = await renderCustomerChannelPreview('info-maintenance');
+    const pngProd = await renderCustomerChannelPreview('info-product');
+    const pngPl = await renderCustomerChannelPreview('pricelist');
+    const pngChg = await renderCustomerChannelPreview('price-changes');
+    for (const buf of [pngMaint, pngProd, pngPl, pngChg]) {
+      assert.ok(buf.length > 10_000, `Expected substantial PNG buffer, got ${buf.length}`);
+      assert.equal(buf[0], 0x89);
+      assert.equal(buf[1], 0x50);
+      assert.equal(buf[2], 0x4e);
+      assert.equal(buf[3], 0x47);
+    }
+
+    // Cleanup test rows
+    db.prepare("DELETE FROM products WHERE sku IN ('UJI-TSEL5', 'UJI-XL5', 'UJI-HID1')").run();
+    db.prepare('DELETE FROM categories WHERE id IN (?, ?)').run(catA, catB);
+    db.prepare("DELETE FROM notification_jobs WHERE message_type IN ('INFO_CHANNEL', 'PRICELIST_CHANNEL')").run();
+  } finally {
+    config.telegram.enabled = prevTgEnabled;
+    updateCustomerChannelsConfig(
+      { infoChatId: '', pricelistChatId: '', useImageCards: true, excludedPricelistCategoryIds: [] },
+      actor
+    );
   }
 });
 

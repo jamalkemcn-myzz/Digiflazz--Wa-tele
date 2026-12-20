@@ -506,6 +506,8 @@ export interface CustomerChannelsConfig {
   notifyPriceChanges: boolean;
   dailyPricelistEnabled: boolean;
   dailyPricelistTime: string;
+  useImageCards: boolean;
+  excludedPricelistCategoryIds: number[];
   updatedAt: string | null;
 }
 
@@ -519,5 +521,6 @@ export interface CustomerChannelsOverview {
     pricelistChatId: string | null;
     pricelistSource: 'SETTING' | 'ENV' | 'UNCONFIGURED';
   };
+  availableCategories: Array<{ id: number; name: string }>;
   lastDailyPricelistSentAt: string | null;
 }

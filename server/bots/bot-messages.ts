@@ -410,6 +410,18 @@ export function toTelegramHtml(raw: string): string {
     (_m, token: string | undefined, bold: string | undefined) => (token ? token : `<b>${bold}</b>`)
   );
 
+  // 4b. Convert standalone _italic_ spans safely (skip snake_case, @handles, URLs, and placeholders)
+  result = result
+    .split(/(https?:\/\/\S+|tg:\/\/\S+|@[A-Za-z0-9_]+|\u0001PH_\d+\u0002)/g)
+    .map((seg, idx) => {
+      if (idx % 2 === 1) return seg;
+      return seg.replace(
+        /(^|[\s([{"'])_([^\n_]+?)_(?=$|[\s.,!?;:)\]}"'])/g,
+        (_m, prefix: string, italic: string) => (italic.trim() ? `${prefix}<i>${italic}</i>` : _m)
+      );
+    })
+    .join('');
+
   // 5. Restore protected HTML snippets
   result = result.replace(/\u0001PH_(\d+)\u0002/g, (_m, idxStr: string) => placeholders[Number(idxStr)] ?? '');
   return result;

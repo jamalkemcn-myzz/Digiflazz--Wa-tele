@@ -82,6 +82,7 @@ import {
   getCustomerChannelsOverview,
   getEffectiveInfoChatId,
   getEffectivePricelistChatId,
+  renderCustomerChannelPreview,
   sendDailyPricelistBroadcast,
   sendInfoChannelTestMessage,
   updateCustomerChannelsConfig,
@@ -880,11 +881,33 @@ adminRouter.put('/settings/customer-channels', requirePermission('settings:write
         dailyPricelistEnabled:
           typeof req.body?.dailyPricelistEnabled === 'boolean' ? req.body.dailyPricelistEnabled : undefined,
         dailyPricelistTime: req.body?.dailyPricelistTime,
+        useImageCards:
+          typeof req.body?.useImageCards === 'boolean' ? req.body.useImageCards : undefined,
+        excludedPricelistCategoryIds: Array.isArray(req.body?.excludedPricelistCategoryIds)
+          ? req.body.excludedPricelistCategoryIds
+          : undefined,
       },
       { id: req.admin!.username, role: req.admin!.role }
     );
     centralScheduler.rescheduleDailyPricelist();
     res.json({ ok: true, data: overview });
+  } catch (err) {
+    next(err);
+  }
+});
+
+adminRouter.get('/settings/customer-channels/preview/:kind', requirePermission('settings:read'), async (req: Request, res: Response, next) => {
+  try {
+    const rawKind = String(req.params.kind || '').trim();
+    const allowed = ['info-maintenance', 'info-product', 'pricelist', 'price-changes'] as const;
+    if (!allowed.includes(rawKind as (typeof allowed)[number])) {
+      res.status(400).json({ ok: false, error: 'Jenis pratinjau tidak valid' });
+      return;
+    }
+    const png = await renderCustomerChannelPreview(rawKind as (typeof allowed)[number]);
+    res.setHeader('Content-Type', 'image/png');
+    res.setHeader('Cache-Control', 'no-store');
+    res.send(png);
   } catch (err) {
     next(err);
   }

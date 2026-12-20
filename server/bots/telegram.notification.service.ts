@@ -29,24 +29,24 @@ export function parseTelegramTarget(raw: string | number): ParsedTelegramTarget 
   return { chatId: clean };
 }
 
-function detectImageMeta(buf: Buffer): { filename: string; mimeType: string } {
+function detectImageMeta(buf: Buffer, defaultBase = 'image'): { filename: string; mimeType: string } {
   if (buf.length >= 8 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
-    return { filename: 'qris.png', mimeType: 'image/png' };
+    return { filename: `${defaultBase}.png`, mimeType: 'image/png' };
   }
   if (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
-    return { filename: 'qris.jpg', mimeType: 'image/jpeg' };
+    return { filename: `${defaultBase}.jpg`, mimeType: 'image/jpeg' };
   }
   if (
     buf.length >= 12 &&
     buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
     buf.subarray(8, 12).toString('ascii') === 'WEBP'
   ) {
-    return { filename: 'qris.webp', mimeType: 'image/webp' };
+    return { filename: `${defaultBase}.webp`, mimeType: 'image/webp' };
   }
   if (buf.length >= 6 && buf.subarray(0, 3).toString('ascii') === 'GIF') {
-    return { filename: 'qris.gif', mimeType: 'image/gif' };
+    return { filename: `${defaultBase}.gif`, mimeType: 'image/gif' };
   }
-  return { filename: 'qris.png', mimeType: 'image/png' };
+  return { filename: `${defaultBase}.png`, mimeType: 'image/png' };
 }
 
 function buildTelegramMultipartBody(params: {
@@ -386,15 +386,16 @@ export async function sendTelegramMessageDirectIpv4(params: {
   });
 }
 
-async function uploadPhotoResilient(
+export async function uploadPhotoResilient(
   bot: Telegraf,
   chatId: string | number,
   imageBuffer: Buffer,
   caption: string,
-  replyMarkup?: Parameters<Telegraf['telegram']['sendMessage']>[2]
+  replyMarkup?: Parameters<Telegraf['telegram']['sendMessage']>[2],
+  defaultBase = 'qris'
 ): Promise<number> {
-  const { filename, mimeType } = detectImageMeta(imageBuffer);
-  // Truncate raw text BEFORE HTML conversion so <code>/<b> tags are never cut mid-tag
+  const { filename, mimeType } = detectImageMeta(imageBuffer, defaultBase);
+  // Truncate raw text BEFORE HTML conversion so <code>/<b>/<i> tags are never cut mid-tag
   const rawSafeCaption = caption.length > 860 ? `${caption.slice(0, 857)}...` : caption;
   const htmlCaptionCandidate = toTelegramHtml(rawSafeCaption);
   const useHtml = htmlCaptionCandidate.length <= 1020;
@@ -514,6 +515,9 @@ export async function sendTelegramText(
     // Split raw text BEFORE HTML conversion so tags are never split across chunks
     const chunks = splitTelegramTextChunks(text, 3200);
     for (let i = 0; i < chunks.length; i++) {
+      if (i > 0) {
+        await new Promise((r) => setTimeout(r, 450));
+      }
       const isLast = i === chunks.length - 1;
       const htmlChunk = toTelegramHtml(chunks[i]);
       try {
@@ -537,6 +541,55 @@ export async function sendTelegramText(
     return true;
   } catch (err) {
     logger.warn('Telegram sendMessage failed', {
+      service: 'telegram-notify',
+      details: { error: err instanceof Error ? err.message : 'unknown' },
+    });
+    return false;
+  }
+}
+
+export async function sendTelegramPhotoCard(
+  bot: Telegraf,
+  chatId: string,
+  imageBuffer: Buffer,
+  caption: string,
+  buttons?: Array<Array<{ text: string; callbackData?: string; url?: string }>>,
+  options?: { disableNotification?: boolean }
+): Promise<boolean> {
+  try {
+    const parsedTarget = parseTelegramTarget(chatId);
+    const extra: Record<string, unknown> = {};
+    if (parsedTarget.threadId && parsedTarget.threadId > 0) {
+      extra.message_thread_id = parsedTarget.threadId;
+    }
+    if (options?.disableNotification) {
+      extra.disable_notification = true;
+    }
+    if (buttons && buttons.length > 0) {
+      extra.reply_markup = {
+        inline_keyboard: buttons.map((row) =>
+          row.map((btn) =>
+            btn.url
+              ? { text: btn.text, url: btn.url }
+              : { text: btn.text, callback_data: btn.callbackData || btn.text }
+          )
+        ),
+      };
+    }
+
+    await uploadPhotoResilient(
+      bot,
+      parsedTarget.threadId ? `${parsedTarget.chatId}:${parsedTarget.threadId}` : parsedTarget.chatId,
+      imageBuffer,
+      caption,
+      Object.keys(extra).length > 0
+        ? (extra as Parameters<Telegraf['telegram']['sendMessage']>[2])
+        : undefined,
+      'pulsa-sync-card'
+    );
+    return true;
+  } catch (err) {
+    logger.warn('Telegram sendTelegramPhotoCard failed', {
       service: 'telegram-notify',
       details: { error: err instanceof Error ? err.message : 'unknown' },
     });

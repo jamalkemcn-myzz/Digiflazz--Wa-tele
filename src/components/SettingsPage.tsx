@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { HardDriveDownload, ShieldAlert, UserPlus, RefreshCw, RotateCcw, Plus, X, Activity, Globe, Power, Users, Award, Megaphone, Send } from 'lucide-react';
+import { HardDriveDownload, ShieldAlert, UserPlus, RefreshCw, RotateCcw, Plus, X, Activity, Globe, Power, Users, Award, Megaphone, Send, Eye } from 'lucide-react';
 import { api } from '../api/client';
 import { CopyButton } from './CopyButton';
 import type {
@@ -48,6 +48,11 @@ export function SettingsPage({ permissions }: { permissions: string[] }) {
   const [loyaltyBusy, setLoyaltyBusy] = useState(false);
   const [channelsDraft, setChannelsDraft] = useState<CustomerChannelsConfig | null>(null);
   const [channelsBusy, setChannelsBusy] = useState(false);
+  const [channelPreview, setChannelPreview] = useState<{
+    kind: 'info-maintenance' | 'info-product' | 'pricelist' | 'price-changes';
+    label: string;
+    nonce: number;
+  } | null>(null);
 
   const canManageAdmins = permissions.includes('admins:manage');
   const canWriteSettings = permissions.includes('settings:write');
@@ -253,6 +258,8 @@ export function SettingsPage({ permissions }: { permissions: string[] }) {
         notifyPriceChanges: channelsDraft!.notifyPriceChanges,
         dailyPricelistEnabled: channelsDraft!.dailyPricelistEnabled,
         dailyPricelistTime: channelsDraft!.dailyPricelistTime.trim(),
+        useImageCards: channelsDraft!.useImageCards,
+        excludedPricelistCategoryIds: channelsDraft!.excludedPricelistCategoryIds,
       };
       const res = await api.updateCustomerChannelsConfig(payload);
       setData((prev: any) => (prev ? { ...prev, customerChannels: res.data } : prev));
@@ -699,6 +706,122 @@ export function SettingsPage({ permissions }: { permissions: string[] }) {
                   </label>
                 ))}
               </div>
+
+              {/* Mode Kartu Gambar Dark Slate & Pratinjau */}
+              <div className="p-3.5 rounded-lg bg-[#0f1727] border border-[#1f2b42] space-y-3">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <label className="flex items-start gap-2.5 cursor-pointer text-xs text-slate-200 flex-1 min-w-[220px]">
+                    <input
+                      type="checkbox"
+                      disabled={!canWriteSettings || channelsBusy}
+                      checked={channelsDraft.useImageCards}
+                      onChange={(e) =>
+                        setChannelsDraft((d) => (d ? { ...d, useImageCards: e.target.checked } : d))
+                      }
+                      className="mt-0.5 rounded border-[#2a3852] bg-[#0d1422] text-[#1668ff]"
+                    />
+                    <span>
+                      <span className="font-semibold text-slate-100">Gunakan Kartu Gambar Dark Slate (Logo Pulsa Sync)</span>
+                      <span className="block text-[11px] text-slate-400 mt-0.5">
+                        Pengumuman Info, daftar harga per operator/brand, dan update perubahan harga dikirim sebagai gambar tajam bertema Dark Slate dengan caption kode SKU siap salin dan tombol Order via Bot.
+                      </span>
+                    </span>
+                  </label>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {(
+                      [
+                        { kind: 'info-maintenance', label: 'Info Maintenance' },
+                        { kind: 'info-product', label: 'Info Produk' },
+                        { kind: 'pricelist', label: 'Pricelist' },
+                        { kind: 'price-changes', label: 'Update Harga' },
+                      ] as const
+                    ).map((btn) => (
+                      <button
+                        key={btn.kind}
+                        type="button"
+                        onClick={() => setChannelPreview({ kind: btn.kind, label: btn.label, nonce: Date.now() })}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium text-slate-200 bg-[#192233] border border-[#2a3852] rounded-md hover:bg-[#232e42] cursor-pointer whitespace-nowrap"
+                      >
+                        <Eye className="w-3 h-3" />
+                        {btn.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {chOverview.availableCategories && chOverview.availableCategories.length > 0 && (
+                  <div className="pt-2.5 border-t border-[#1e293d]">
+                    <p className="text-[11px] font-medium text-slate-400 mb-2">
+                      Kategori yang disertakan dalam Pricelist Harian (centang untuk ikut dikirim):
+                    </p>
+                    <div className="flex flex-wrap gap-2">
+                      {chOverview.availableCategories.map((cat) => {
+                        const excluded = channelsDraft.excludedPricelistCategoryIds.includes(cat.id);
+                        return (
+                          <label
+                            key={cat.id}
+                            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-[11px] cursor-pointer ${
+                              excluded
+                                ? 'bg-[#0d1422] border-[#1f2b42] text-slate-500'
+                                : 'bg-[#162749] border-[#24417a] text-slate-100'
+                            }`}
+                          >
+                            <input
+                              type="checkbox"
+                              disabled={!canWriteSettings || channelsBusy}
+                              checked={!excluded}
+                              onChange={(e) =>
+                                setChannelsDraft((d) => {
+                                  if (!d) return d;
+                                  const nextSet = new Set(d.excludedPricelistCategoryIds);
+                                  if (e.target.checked) nextSet.delete(cat.id);
+                                  else nextSet.add(cat.id);
+                                  return { ...d, excludedPricelistCategoryIds: Array.from(nextSet) };
+                                })
+                              }
+                              className="rounded border-[#2a3852] bg-[#0d1422] text-[#1668ff]"
+                            />
+                            <span>{cat.name}</span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {channelPreview && (
+                <div
+                  className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
+                  onClick={() => setChannelPreview(null)}
+                >
+                  <div
+                    className="bg-[#131c2e] border border-[#2a3852] rounded-xl max-w-2xl w-full overflow-hidden shadow-2xl"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    <div className="px-4 py-3 border-b border-[#1f2b42] flex items-center justify-between">
+                      <span className="text-sm font-semibold text-slate-100">
+                        Pratinjau Kartu — {channelPreview.label}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setChannelPreview(null)}
+                        className="p-1 text-slate-400 hover:text-white cursor-pointer"
+                        aria-label="Tutup pratinjau"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
+                    <div className="p-4 bg-[#0b111e] flex items-center justify-center max-h-[75vh] overflow-auto">
+                      <img
+                        src={`/api/admin/settings/customer-channels/preview/${channelPreview.kind}?t=${channelPreview.nonce}`}
+                        alt={`Pratinjau ${channelPreview.label}`}
+                        className="max-w-full max-h-[68vh] rounded-lg border border-[#1f2b42]"
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
 
               <div className="flex flex-wrap items-end justify-between gap-4 pt-2 border-t border-[#1e293d]">
                 <div className="flex flex-wrap items-end gap-3">
