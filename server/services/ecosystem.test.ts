@@ -1173,6 +1173,36 @@ test('Product sync deletes unavailable items and preserves ordered SKU safety; d
   const manualOffAfter = getProductBySkuOrId('MANUAL_OFF_TEST')!;
   assert.equal(manualOffAfter.status, 'INACTIVE');
   assert.equal(manualOffAfter.is_available, 1);
+
+  // Verify empty category cleanup & status reconciliation during sync and product deletion
+  const { createCategory, listActiveCatalogCategories } = await import('./product.service');
+  const emptyCat = createCategory({ name: 'Kategori Kosong Uji' }, actor);
+  assert.equal(emptyCat.status, 'INACTIVE');
+  assert.equal(listActiveCatalogCategories().some((c) => c.id === emptyCat.id), false);
+
+  // Empty categories (including empty baseline ones) are deleted by sync; active categories stay ON
+  const emptyCatRes = await runDigiflazzPriceSync(recoverySyncMock, 'MANUAL');
+  assert.equal(emptyCatRes.ok, true);
+  assert.equal(listCategories(false).some((c) => c.id === emptyCat.id), false);
+  const plnCat = listCategories(false).find((c) => c.name === 'PLN');
+  assert.ok(plnCat);
+  assert.equal(plnCat.status, 'ACTIVE');
+  // Every category visible in bot catalog must actually have active available products
+  assert.equal(listActiveCatalogCategories().some((c) => c.id === plnCat.id), true);
+
+  // Category containing only an inactive product turns INACTIVE (cannot delete due to FK/product link)
+  const inactiveOnlyCat = createCategory({ name: 'Kategori Nonaktif Uji' }, actor);
+  const soloProd = upsertProduct(
+    { sku: 'SOLO_CAT_TEST', name: 'Produk Solo Kategori', categoryId: inactiveOnlyCat.id, supplierPrice: 3000 },
+    actor
+  );
+  assert.equal(listCategories(false).find((c) => c.id === inactiveOnlyCat.id)?.status, 'ACTIVE');
+  updateProductStatus(soloProd.id, 'INACTIVE', actor);
+  assert.equal(listCategories(false).find((c) => c.id === inactiveOnlyCat.id)?.status, 'INACTIVE');
+  // Deleting the last product in a category automatically deletes the empty category
+  deleteProductSafely(soloProd.id, actor);
+  assert.equal(listCategories(false).some((c) => c.id === inactiveOnlyCat.id), false);
+
   // Clean up helper product
   getDb().prepare('DELETE FROM products WHERE id = ?').run(manualOffProd.id);
 });
@@ -1216,7 +1246,8 @@ test('Customer cancel enforces 30s delay rule after creation and succeeds once e
 
 test('Product buttons display friendly product names instead of raw Digiflazz SKUs', async () => {
   const actor = { id: 'testowner', role: 'OWNER' as const };
-  const catId = listCategories(true)[0].id;
+  const { createCategory } = await import('./product.service');
+  const catId = createCategory({ name: 'Paket Tombol Uji' }, actor).id;
   upsertProduct(
     {
       sku: 'pre35866129',

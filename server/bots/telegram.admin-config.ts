@@ -31,7 +31,7 @@ import {
   formatAdminTransactionDetailReport,
   formatAdminTransactionSummaryReport,
 } from '../services/notification.service';
-import { getGlobalMarginRule, getProductBySkuOrId, listCategories, listProducts, updateProductDescription } from '../services/product.service';
+import { getGlobalMarginRule, getProductBySkuOrId, listActiveCatalogCategories, listProducts, updateProductDescription } from '../services/product.service';
 import { submitBalanceAdjustment } from '../services/refund.service';
 import { getConfirmationDescription, isMaintenanceMode, setConfirmationDescription, setMaintenanceMode } from '../services/settings.service';
 import { getTransactionDetail } from '../services/transaction.service';
@@ -759,7 +759,7 @@ async function sendProductManagementMenu(
   }
   clearTelegramAdminSession(userId, dryRun);
   trackAdminNavigation(userId, 'ADMIN_MGT_MENU', dryRun);
-  const categories = listCategories(true).length;
+  const categories = listActiveCatalogCategories().length;
   const totalProducts = listProducts({ page: 1, limit: 1 }).pagination.total;
   const activeProducts = listProducts({ onlyActive: true, page: 1, limit: 1 }).pagination.total;
 

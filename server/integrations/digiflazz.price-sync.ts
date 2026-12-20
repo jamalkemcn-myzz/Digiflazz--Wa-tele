@@ -1,6 +1,7 @@
 import { getDb, withTransaction } from '../database/connection';
 import { resolveEffectiveMargin, type MarginRule, type MarginType } from '../domain/pricing';
 import { logger } from '../logging/logger';
+import { reconcileCategoriesByProducts } from '../services/product.service';
 import { defaultDigiflazzClient, type DigiflazzPort } from './digiflazz.client';
 
 let syncInProgress = false;
@@ -83,6 +84,9 @@ export async function runDigiflazzPriceSync(
     let successCount = 0;
     let failureCount = 0;
     let deletedCount = 0;
+    let deletedCategoriesCount = 0;
+    let activatedCategoriesCount = 0;
+    let deactivatedCategoriesCount = 0;
     const now = new Date().toISOString();
 
     withTransaction((txDb) => {
@@ -257,6 +261,10 @@ export async function runDigiflazzPriceSync(
             }
           }
         }
+        const catReconcile = reconcileCategoriesByProducts(txDb, now);
+        deletedCategoriesCount = catReconcile.deletedCount;
+        activatedCategoriesCount = catReconcile.activatedCount;
+        deactivatedCategoriesCount = catReconcile.deactivatedCount;
       }
     }, db);
 
@@ -268,13 +276,28 @@ export async function runDigiflazzPriceSync(
       new Date().toISOString(),
       successCount,
       failureCount,
-      JSON.stringify({ triggerSource, totalReceived: result.items.length, deletedCount }),
+      JSON.stringify({
+        triggerSource,
+        totalReceived: result.items.length,
+        deletedCount,
+        deletedCategoriesCount,
+        activatedCategoriesCount,
+        deactivatedCategoriesCount,
+      }),
       syncLogId
     );
 
     logger.info('Digiflazz price sync completed', {
       service: 'digiflazz-price-sync',
-      details: { triggerSource, successCount, failureCount, deletedCount },
+      details: {
+        triggerSource,
+        successCount,
+        failureCount,
+        deletedCount,
+        deletedCategoriesCount,
+        activatedCategoriesCount,
+        deactivatedCategoriesCount,
+      },
     });
 
     return { ok: true, syncLogId, successCount, failureCount, deletedCount };

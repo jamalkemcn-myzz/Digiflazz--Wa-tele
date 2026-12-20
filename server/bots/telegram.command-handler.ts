@@ -2,7 +2,7 @@ import { Markup, type Telegraf, type Context } from 'telegraf';
 import { getEffectivePermissions, type AdminRole } from '../domain/rbac';
 import { config } from '../config/env';
 import {
-  listCategories,
+  listActiveCatalogCategories,
   getCategoryById,
   listActiveBrandsInCategory,
   analyzeBrandCatalog,
@@ -1488,7 +1488,7 @@ export async function handleTelegramVoucherCommand(
 }
 
 export async function sendTelegramCategoryList(transport: TelegramReplyTransport): Promise<void> {
-  const cats = listCategories(true);
+  const cats = listActiveCatalogCategories();
   if (cats.length === 0) {
     await transport.reply(
       '💠 *Kategori Produk*\n\nMaaf Kak, belum ada kategori produk aktif saat ini. Silakan coba lagi nanti ya.',
@@ -2961,7 +2961,7 @@ export async function dispatchTelegramCommand(
   }
 
   if (cmd === 'pulsa') {
-    const pulsaCat = listCategories(true).find((c) => /pulsa/i.test(c.name));
+    const pulsaCat = listActiveCatalogCategories().find((c) => /pulsa/i.test(c.name));
     if (pulsaCat) {
       const phoneArg = args[0]?.trim();
       if (phoneArg) {

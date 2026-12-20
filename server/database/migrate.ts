@@ -1257,6 +1257,42 @@ const MIGRATIONS: Migration[] = [
       ).run(loyaltyGuideContent, now);
     },
   },
+  {
+    id: '017',
+    name: 'cleanup_empty_categories',
+    up: (db) => {
+      const productCount = (db.prepare('SELECT COUNT(*) as cnt FROM products').get() as { cnt: number }).cnt;
+      if (productCount === 0) return;
+
+      const now = new Date().toISOString();
+      const categories = db.prepare('SELECT id, status FROM categories').all() as Array<{
+        id: number;
+        status: 'ACTIVE' | 'INACTIVE';
+      }>;
+      const countStmt = db.prepare(
+        `SELECT
+           COUNT(*) as totalCount,
+           SUM(CASE WHEN status = 'ACTIVE' AND is_available = 1 THEN 1 ELSE 0 END) as activeCount
+         FROM products
+         WHERE category_id = ?`
+      );
+      const deleteStmt = db.prepare('DELETE FROM categories WHERE id = ?');
+      const updateStatusStmt = db.prepare('UPDATE categories SET status = ?, updated_at = ? WHERE id = ?');
+
+      for (const cat of categories) {
+        const counts = countStmt.get(cat.id) as { totalCount: number; activeCount: number | null };
+        const totalCount = counts.totalCount || 0;
+        const activeCount = counts.activeCount || 0;
+        if (totalCount === 0) {
+          deleteStmt.run(cat.id);
+        } else if (activeCount > 0 && cat.status !== 'ACTIVE') {
+          updateStatusStmt.run('ACTIVE', now, cat.id);
+        } else if (activeCount === 0 && cat.status !== 'INACTIVE') {
+          updateStatusStmt.run('INACTIVE', now, cat.id);
+        }
+      }
+    },
+  },
 ];
 
 export function runMigrations(customDb?: Database.Database): void {

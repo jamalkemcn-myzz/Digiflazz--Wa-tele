@@ -76,6 +76,83 @@ export function listCategories(onlyActive = false): CategoryRow[] {
   return db.prepare(`SELECT * FROM categories ${where} ORDER BY name ASC`).all() as CategoryRow[];
 }
 
+export function listActiveCatalogCategories(): CategoryRow[] {
+  const db = getDb();
+  return db
+    .prepare(
+      `SELECT c.*
+       FROM categories c
+       WHERE c.status = 'ACTIVE'
+         AND EXISTS (
+           SELECT 1
+           FROM products p
+           WHERE p.category_id = c.id
+             AND p.status = 'ACTIVE'
+             AND p.is_available = 1
+         )
+       ORDER BY c.name ASC`
+    )
+    .all() as CategoryRow[];
+}
+
+export function reconcileCategoriesByProducts(
+  txDb: ReturnType<typeof getDb>,
+  now = new Date().toISOString(),
+  categoryIds?: number[]
+): { deletedCount: number; activatedCount: number; deactivatedCount: number } {
+  let categories: Array<{ id: number; status: 'ACTIVE' | 'INACTIVE' }>;
+  if (categoryIds) {
+    const uniqueIds = Array.from(new Set(categoryIds.filter((id) => Number.isInteger(id) && id > 0)));
+    if (uniqueIds.length === 0) {
+      return { deletedCount: 0, activatedCount: 0, deactivatedCount: 0 };
+    }
+    const placeholders = uniqueIds.map(() => '?').join(', ');
+    categories = txDb
+      .prepare(`SELECT id, status FROM categories WHERE id IN (${placeholders})`)
+      .all(...uniqueIds) as Array<{ id: number; status: 'ACTIVE' | 'INACTIVE' }>;
+  } else {
+    categories = txDb.prepare('SELECT id, status FROM categories').all() as Array<{
+      id: number;
+      status: 'ACTIVE' | 'INACTIVE';
+    }>;
+  }
+
+  const countStmt = txDb.prepare(
+    `SELECT
+       COUNT(*) as totalCount,
+       SUM(CASE WHEN status = 'ACTIVE' AND is_available = 1 THEN 1 ELSE 0 END) as activeCount
+     FROM products
+     WHERE category_id = ?`
+  );
+  const deleteStmt = txDb.prepare('DELETE FROM categories WHERE id = ?');
+  const updateStatusStmt = txDb.prepare('UPDATE categories SET status = ?, updated_at = ? WHERE id = ?');
+
+  let deletedCount = 0;
+  let activatedCount = 0;
+  let deactivatedCount = 0;
+
+  for (const cat of categories) {
+    const counts = countStmt.get(cat.id) as { totalCount: number; activeCount: number | null };
+    const totalCount = counts.totalCount || 0;
+    const activeCount = counts.activeCount || 0;
+
+    if (totalCount === 0) {
+      deleteStmt.run(cat.id);
+      deletedCount++;
+    } else if (activeCount > 0) {
+      if (cat.status !== 'ACTIVE') {
+        updateStatusStmt.run('ACTIVE', now, cat.id);
+        activatedCount++;
+      }
+    } else if (cat.status !== 'INACTIVE') {
+      updateStatusStmt.run('INACTIVE', now, cat.id);
+      deactivatedCount++;
+    }
+  }
+
+  return { deletedCount, activatedCount, deactivatedCount };
+}
+
 export function getCategoryById(id: number): CategoryRow | null {
   const db = getDb();
   return (db.prepare('SELECT * FROM categories WHERE id = ?').get(id) as CategoryRow | undefined) ?? null;
@@ -177,7 +254,7 @@ export function createCategory(
     const res = txDb
       .prepare(
         `INSERT INTO categories (name, slug, margin_type, margin_value, max_margin, status, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, 'ACTIVE', ?, ?)`
+         VALUES (?, ?, ?, ?, ?, 'INACTIVE', ?, ?)`
       )
       .run(name, slug, input.marginType ?? null, input.marginValue ?? null, maxMargin, now, now);
     return txDb.prepare('SELECT * FROM categories WHERE id = ?').get(Number(res.lastInsertRowid)) as CategoryRow;
@@ -464,8 +541,12 @@ export function upsertProduct(
   const now = new Date().toISOString();
   const product = withTransaction((txDb) => {
     const existing = txDb
-      .prepare('SELECT id, description FROM products WHERE sku = ?')
-      .get(sku) as { id: number; description: string | null } | undefined;
+      .prepare('SELECT id, description, category_id FROM products WHERE sku = ?')
+      .get(sku) as { id: number; description: string | null; category_id: number | null } | undefined;
+    const affectedCategoryIds: number[] = [];
+    if (existing?.category_id) affectedCategoryIds.push(existing.category_id);
+    if (input.categoryId) affectedCategoryIds.push(input.categoryId);
+
     if (existing) {
       const nextDescription = hasDescriptionField ? (normalizedDescription ?? null) : existing.description;
       txDb
@@ -489,6 +570,9 @@ export function upsertProduct(
           now,
           existing.id
         );
+      if (affectedCategoryIds.length > 0) {
+        reconcileCategoriesByProducts(txDb, now, affectedCategoryIds);
+      }
       return txDb.prepare('SELECT * FROM products WHERE id = ?').get(existing.id) as ProductRow;
     }
 
@@ -513,6 +597,9 @@ export function upsertProduct(
         now,
         now
       );
+    if (affectedCategoryIds.length > 0) {
+      reconcileCategoriesByProducts(txDb, now, affectedCategoryIds);
+    }
     return txDb.prepare('SELECT * FROM products WHERE id = ?').get(Number(res.lastInsertRowid)) as ProductRow;
   });
 
@@ -582,6 +669,9 @@ export function updateProductStatus(
     } else {
       txDb.prepare('UPDATE products SET status = ?, updated_at = ? WHERE id = ?').run(status, now, id);
     }
+    if (existing.category_id) {
+      reconcileCategoriesByProducts(txDb, now, [existing.category_id]);
+    }
     return txDb.prepare('SELECT * FROM products WHERE id = ?').get(id) as ProductRow;
   });
 
@@ -617,6 +707,9 @@ export function deleteProductSafely(
 
   withTransaction((txDb) => {
     txDb.prepare('DELETE FROM products WHERE id = ?').run(id);
+    if (existing.category_id) {
+      reconcileCategoriesByProducts(txDb, new Date().toISOString(), [existing.category_id]);
+    }
   });
 
   recordAuditLog({

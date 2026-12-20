@@ -4,7 +4,7 @@ import { config } from '../config/env';
 import { logger } from '../logging/logger';
 import { extractWhatsappPhoneFromJid } from '../domain/masking';
 import {
-  listCategories,
+  listActiveCatalogCategories,
   getCategoryById,
   listActiveBrandsInCategory,
   analyzeBrandCatalog,
@@ -383,7 +383,7 @@ async function handleWhatsappVoucherCommand(
 }
 
 async function sendCategoryList(sock: WhatsappReplyTransport, jid: string, dryRun?: boolean) {
-  const cats = listCategories(true);
+  const cats = listActiveCatalogCategories();
   if (cats.length === 0) {
     await sock.sendMessage(jid, {
       text: 'Maaf Kak, belum ada kategori produk yang aktif saat ini. Silakan coba lagi nanti ya.',
@@ -1850,7 +1850,7 @@ export async function handleWhatsappCommand(
   }
 
   if (cmd === 'pulsa') {
-    const pulsaCat = listCategories(true).find((c) => /pulsa/i.test(c.name));
+    const pulsaCat = listActiveCatalogCategories().find((c) => /pulsa/i.test(c.name));
     if (pulsaCat) {
       const phoneArg = args[0]?.trim();
       if (phoneArg) {
