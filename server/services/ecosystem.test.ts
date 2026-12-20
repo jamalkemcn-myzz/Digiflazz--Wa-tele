@@ -9226,24 +9226,22 @@ test('68. Saluran Info & Saluran Pricelist emit maintenance, product changes (no
   const db = getDb();
   const actor = { id: 'testowner', role: 'OWNER' as const };
   const prevTgEnabled = config.telegram.enabled;
+  const prevInfoChatId = config.telegram.infoChatId;
+  const prevPricelistChatId = config.telegram.pricelistChatId;
   config.telegram.enabled = true;
 
   try {
-    // Reject invalid chat ID and time format
-    assert.throws(
-      () => updateCustomerChannelsConfig({ infoChatId: 'bukan_channel' }, actor),
-      /tidak valid/i
-    );
+    // Reject invalid time format
     assert.throws(
       () => updateCustomerChannelsConfig({ dailyPricelistTime: '25:99' }, actor),
       /tidak valid/i
     );
 
-    // Accept CHAT_ID:TOPIC_ID and @channel formats
+    // Channel IDs come strictly from .env (config.telegram)
+    config.telegram.infoChatId = '-100777888999:10';
+    config.telegram.pricelistChatId = '@pricelist_uji_toko';
     const saved = updateCustomerChannelsConfig(
       {
-        infoChatId: '-100777888999:10',
-        pricelistChatId: '@pricelist_uji_toko',
         notifyMaintenance: true,
         notifyNewProducts: true,
         notifyUnavailableProducts: true,
@@ -9255,7 +9253,9 @@ test('68. Saluran Info & Saluran Pricelist emit maintenance, product changes (no
       actor
     );
     assert.equal(saved.effective.infoChatId, '-100777888999:10');
+    assert.equal(saved.effective.infoSource, 'ENV');
     assert.equal(saved.effective.pricelistChatId, '@pricelist_uji_toko');
+    assert.equal(saved.effective.pricelistSource, 'ENV');
     assert.equal(getCustomerChannelsOverview().config.dailyPricelistTime, '07:30');
 
     // Clear any existing queued channel messages
@@ -9405,10 +9405,11 @@ test('68. Saluran Info & Saluran Pricelist emit maintenance, product changes (no
 
     // Cleanup test products/config
     void oldTemp;
-    updateCustomerChannelsConfig({ infoChatId: '', pricelistChatId: '' }, actor);
     db.prepare("DELETE FROM notification_jobs WHERE message_type IN ('INFO_CHANNEL', 'PRICELIST_CHANNEL')").run();
   } finally {
     config.telegram.enabled = prevTgEnabled;
+    config.telegram.infoChatId = prevInfoChatId;
+    config.telegram.pricelistChatId = prevPricelistChatId;
   }
 });
 
@@ -9417,26 +9418,19 @@ test('69. Force-join Saluran Info gates /start & catalog, preserves ref_ payload
   const { dispatchTelegramCommand } = await import('../bots/telegram.command-handler');
   const { dispatchTelegramCallback } = await import('../bots/telegram.callback-handler');
   const { getCustomerReferralSummary } = await import('./referral.service');
+  const { config } = await import('../config/env');
   const actor = { id: 'testowner', role: 'OWNER' as const };
   const db = getDb();
+  const prevInfoChatId = config.telegram.infoChatId;
+  const prevInfoInviteUrl = config.telegram.infoInviteUrl;
 
-  // Reject invalid invite URL
-  assert.throws(
-    () => updateCustomerChannelsConfig({ infoChannelInviteUrl: 'https://example.com/not-tg' }, actor),
-    /tidak valid/i
-  );
-
-  // Configure private forum topic ID + invite link with force-join enabled
-  const saved = updateCustomerChannelsConfig(
-    {
-      infoChatId: '-100999888777:25',
-      infoChannelInviteUrl: 'https://t.me/+InfoTestInvite',
-      requireInfoJoin: true,
-    },
-    actor
-  );
+  // Configure private forum topic ID + invite link via .env config with force-join enabled
+  config.telegram.infoChatId = '-100999888777:25';
+  config.telegram.infoInviteUrl = 'https://t.me/+InfoTestInvite';
+  const saved = updateCustomerChannelsConfig({ requireInfoJoin: true }, actor);
   assert.equal(saved.effective.forceJoinActive, true);
   assert.equal(saved.effective.infoJoinUrl, 'https://t.me/+InfoTestInvite');
+  assert.equal(saved.effective.infoInviteUrlSource, 'ENV');
 
   // Seed referrer with static Telegram ID
   const referrer = resolveOrCreateCustomer({
@@ -9553,15 +9547,17 @@ test('69. Force-join Saluran Info gates /start & catalog, preserves ref_ payload
     assert.equal(checkedTargets.length, beforeChecks);
     assert.doesNotMatch(replies[0]?.text || '', /Gabung Saluran Info Dulu/i);
 
-    // 7. Auto-derive joinUrl from @username when invite URL is blank
-    const pubCfg = updateCustomerChannelsConfig(
-      { infoChatId: '@infotokoku_resmi', infoChannelInviteUrl: '', requireInfoJoin: true },
-      actor
-    );
+    // 7. Auto-derive joinUrl from @username when invite URL is blank in .env
+    config.telegram.infoChatId = '@infotokoku_resmi';
+    config.telegram.infoInviteUrl = '';
+    const pubCfg = updateCustomerChannelsConfig({ requireInfoJoin: true }, actor);
     assert.equal(pubCfg.effective.infoJoinUrl, 'https://t.me/infotokoku_resmi');
+    assert.equal(pubCfg.effective.infoInviteUrlSource, 'AUTO');
     assert.equal(getCustomerChannelsOverview().effective.forceJoinActive, true);
   } finally {
-    updateCustomerChannelsConfig({ infoChatId: '', infoChannelInviteUrl: '', requireInfoJoin: false }, actor);
+    config.telegram.infoChatId = prevInfoChatId;
+    config.telegram.infoInviteUrl = prevInfoInviteUrl;
+    updateCustomerChannelsConfig({ requireInfoJoin: false }, actor);
     void db;
   }
 });
@@ -9581,6 +9577,8 @@ test('Customer channel Dark Slate cards, _italic_ HTML fix, brand grouping, and 
   const db = getDb();
   const actor = { id: 'owner_cards_test', role: 'OWNER' };
   const prevTgEnabled = config.telegram.enabled;
+  const prevInfoChatId = config.telegram.infoChatId;
+  const prevPricelistChatId = config.telegram.pricelistChatId;
   config.telegram.enabled = true;
 
   try {
@@ -9624,10 +9622,10 @@ test('Customer channel Dark Slate cards, _italic_ HTML fix, brand grouping, and 
        VALUES (?, ?, ?, ?, ?, ?, 'ACTIVE', 1, ?, ?)`
     ).run('UJI-HID1', 'Hidden Item 1', catB, 'SecretBrand', 1000, 2000, now, now);
 
+    config.telegram.infoChatId = '-100555666777';
+    config.telegram.pricelistChatId = '-100555666888';
     updateCustomerChannelsConfig(
       {
-        infoChatId: '-100555666777',
-        pricelistChatId: '-100555666888',
         useImageCards: true,
         excludedPricelistCategoryIds: [catB],
       },
@@ -9748,8 +9746,10 @@ test('Customer channel Dark Slate cards, _italic_ HTML fix, brand grouping, and 
     db.prepare("DELETE FROM notification_jobs WHERE message_type IN ('INFO_CHANNEL', 'PRICELIST_CHANNEL')").run();
   } finally {
     config.telegram.enabled = prevTgEnabled;
+    config.telegram.infoChatId = prevInfoChatId;
+    config.telegram.pricelistChatId = prevPricelistChatId;
     updateCustomerChannelsConfig(
-      { infoChatId: '', pricelistChatId: '', useImageCards: true, excludedPricelistCategoryIds: [] },
+      { useImageCards: true, excludedPricelistCategoryIds: [] },
       actor
     );
   }

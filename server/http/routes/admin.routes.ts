@@ -863,11 +863,8 @@ adminRouter.put('/settings/customer-channels', requirePermission('settings:write
   try {
     const overview = updateCustomerChannelsConfig(
       {
-        infoChatId: req.body?.infoChatId,
-        infoChannelInviteUrl: req.body?.infoChannelInviteUrl,
         requireInfoJoin:
           typeof req.body?.requireInfoJoin === 'boolean' ? req.body.requireInfoJoin : undefined,
-        pricelistChatId: req.body?.pricelistChatId,
         notifyMaintenance:
           typeof req.body?.notifyMaintenance === 'boolean' ? req.body.notifyMaintenance : undefined,
         notifyNewProducts:
@@ -894,6 +891,39 @@ adminRouter.put('/settings/customer-channels', requirePermission('settings:write
   } catch (err) {
     next(err);
   }
+});
+
+adminRouter.get('/settings/customer-channels/force-join-status', requirePermission('settings:read'), async (_req: Request, res: Response) => {
+  const overview = getCustomerChannelsOverview();
+  const botCheck = overview.effective.infoChatId
+    ? await telegramService.checkBotAdminInChannel(overview.effective.infoChatId)
+    : {
+        botConnected: telegramService.getStatus().state === 'CONNECTED',
+        botUsername: telegramService.getStatus().botUsername,
+        checked: false,
+        isAdmin: false,
+        status: null,
+        errorMessage: 'TELEGRAM_INFO_CHAT_ID belum diisi di .env.',
+      };
+
+  const active =
+    overview.config.requireInfoJoin &&
+    Boolean(overview.effective.infoChatId) &&
+    botCheck.botConnected &&
+    botCheck.isAdmin;
+
+  res.json({
+    ok: true,
+    data: {
+      active,
+      requireInfoJoin: overview.config.requireInfoJoin,
+      infoChatId: overview.effective.infoChatId,
+      infoJoinUrl: overview.effective.infoJoinUrl,
+      infoInviteUrlSource: overview.effective.infoInviteUrlSource,
+      ...botCheck,
+      checkedAt: new Date().toISOString(),
+    },
+  });
 });
 
 adminRouter.get('/settings/customer-channels/preview/:kind', requirePermission('settings:read'), async (req: Request, res: Response, next) => {

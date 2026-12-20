@@ -395,6 +395,10 @@ export const api = {
       '/api/admin/settings/customer-channels/test-info',
       { method: 'POST' }
     ),
+  checkForceJoinStatus: () =>
+    requestJson<{ ok: true; data: import('../types/admin').ForceJoinStatusResponse }>(
+      '/api/admin/settings/customer-channels/force-join-status'
+    ),
   runBackup: () => requestJson<{ ok: true; data: any }>('/api/admin/backups/run', { method: 'POST' }),
   createAdmin: (payload: {
     name: string;

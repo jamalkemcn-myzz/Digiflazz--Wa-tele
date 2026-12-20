@@ -305,6 +305,65 @@ class TelegramService {
     }
     logger.info('Telegram bot stopped cleanly', { service: 'telegram' });
   }
+  async checkBotAdminInChannel(rawTargetChatId: string): Promise<{
+    botConnected: boolean;
+    botUsername: string | null;
+    checked: boolean;
+    isAdmin: boolean;
+    status: string | null;
+    errorMessage?: string;
+  }> {
+    if (!this.bot || this.state !== 'CONNECTED') {
+      return {
+        botConnected: false,
+        botUsername: this.botUsername,
+        checked: false,
+        isAdmin: false,
+        status: null,
+        errorMessage: 'Bot Telegram belum terhubung.',
+      };
+    }
+    const baseChatId = rawTargetChatId.split(':')[0].trim();
+    if (!baseChatId) {
+      return {
+        botConnected: true,
+        botUsername: this.botUsername,
+        checked: false,
+        isAdmin: false,
+        status: null,
+        errorMessage: 'TELEGRAM_INFO_CHAT_ID belum diisi di .env.',
+      };
+    }
+    try {
+      const me = await this.bot.telegram.getMe();
+      const member = await this.bot.telegram.getChatMember(baseChatId, me.id);
+      const isAdmin = member.status === 'administrator' || member.status === 'creator';
+      return {
+        botConnected: true,
+        botUsername: me.username || this.botUsername,
+        checked: true,
+        isAdmin,
+        status: member.status,
+        ...(!isAdmin
+          ? {
+              errorMessage: `Bot sudah ada di saluran dengan status "${member.status}", tetapi belum dijadikan Admin.`,
+            }
+          : {}),
+      };
+    } catch (err) {
+      return {
+        botConnected: true,
+        botUsername: this.botUsername,
+        checked: true,
+        isAdmin: false,
+        status: null,
+        errorMessage:
+          err instanceof Error
+            ? err.message
+            : 'Gagal mengecek status bot di Saluran Info. Pastikan bot sudah ditambahkan sebagai Admin.',
+      };
+    }
+  }
 }
 
 export const telegramService = new TelegramService();

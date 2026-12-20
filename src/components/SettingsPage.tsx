@@ -11,7 +11,83 @@ import type {
   LoyaltyTier,
   CustomerChannelsConfig,
   CustomerChannelsOverview,
+  ForceJoinStatusResponse,
 } from '../types/admin';
+
+function sanitizeNumericDraft(raw: string): string {
+  const digits = raw.replace(/\D/g, '');
+  if (digits === '') return '';
+  return digits.replace(/^0+(?=\d)/, '');
+}
+
+type ReferralFormDraft = {
+  enabled: boolean;
+  commissionMode: 'PERCENT_MARGIN' | 'FIXED';
+  commissionPercent: string;
+  commissionFixed: string;
+  minMargin: string;
+  maxCommissionPerTx: string;
+  maxRewardedTxPerInvitee: string;
+  claimWindowHours: string;
+};
+
+function toReferralFormDraft(cfg: ReferralConfig): ReferralFormDraft {
+  return {
+    enabled: cfg.enabled,
+    commissionMode: cfg.commissionMode,
+    commissionPercent: String(cfg.commissionPercent ?? ''),
+    commissionFixed: String(cfg.commissionFixed ?? ''),
+    minMargin: String(cfg.minMargin ?? 0),
+    maxCommissionPerTx: String(cfg.maxCommissionPerTx ?? 0),
+    maxRewardedTxPerInvitee: String(cfg.maxRewardedTxPerInvitee ?? 0),
+    claimWindowHours: String(cfg.claimWindowHours ?? 0),
+  };
+}
+
+type LoyaltyTierFormDraft = {
+  maintainAmount: string;
+  upgradeAmount: string;
+  earnPer1000: string;
+};
+
+type LoyaltyFormDraft = {
+  enabled: boolean;
+  pointValueRupiah: string;
+  minRedeemPoints: string;
+  maxRedeemMarginPercent: string;
+  tiers: Record<LoyaltyTier, LoyaltyTierFormDraft>;
+};
+
+function toLoyaltyFormDraft(cfg: LoyaltyConfig): LoyaltyFormDraft {
+  return {
+    enabled: cfg.enabled,
+    pointValueRupiah: String(cfg.pointValueRupiah ?? ''),
+    minRedeemPoints: String(cfg.minRedeemPoints ?? 0),
+    maxRedeemMarginPercent: String(cfg.maxRedeemMarginPercent ?? 0),
+    tiers: {
+      Member: {
+        maintainAmount: String(cfg.tiers.Member.maintainAmount ?? 0),
+        upgradeAmount: String(cfg.tiers.Member.upgradeAmount ?? 0),
+        earnPer1000: String(cfg.tiers.Member.earnPer1000 ?? 0),
+      },
+      Silver: {
+        maintainAmount: String(cfg.tiers.Silver.maintainAmount ?? 0),
+        upgradeAmount: String(cfg.tiers.Silver.upgradeAmount ?? 0),
+        earnPer1000: String(cfg.tiers.Silver.earnPer1000 ?? 0),
+      },
+      Gold: {
+        maintainAmount: String(cfg.tiers.Gold.maintainAmount ?? 0),
+        upgradeAmount: String(cfg.tiers.Gold.upgradeAmount ?? 0),
+        earnPer1000: String(cfg.tiers.Gold.earnPer1000 ?? 0),
+      },
+      Platinum: {
+        maintainAmount: String(cfg.tiers.Platinum.maintainAmount ?? 0),
+        upgradeAmount: String(cfg.tiers.Platinum.upgradeAmount ?? 0),
+        earnPer1000: String(cfg.tiers.Platinum.earnPer1000 ?? 0),
+      },
+    },
+  };
+}
 
 export function SettingsPage({ permissions }: { permissions: string[] }) {
   const [data, setData] = useState<any | null>(null);
@@ -42,12 +118,14 @@ export function SettingsPage({ permissions }: { permissions: string[] }) {
   const [ipMonitorBusy, setIpMonitorBusy] = useState(false);
   const [confirmResetIpMonitor, setConfirmResetIpMonitor] = useState(false);
   const [resetIpTargetGroup, setResetIpTargetGroup] = useState(false);
-  const [referralDraft, setReferralDraft] = useState<ReferralConfig | null>(null);
+  const [referralDraft, setReferralDraft] = useState<ReferralFormDraft | null>(null);
   const [referralBusy, setReferralBusy] = useState(false);
-  const [loyaltyDraft, setLoyaltyDraft] = useState<LoyaltyConfig | null>(null);
+  const [loyaltyDraft, setLoyaltyDraft] = useState<LoyaltyFormDraft | null>(null);
   const [loyaltyBusy, setLoyaltyBusy] = useState(false);
   const [channelsDraft, setChannelsDraft] = useState<CustomerChannelsConfig | null>(null);
   const [channelsBusy, setChannelsBusy] = useState(false);
+  const [forceJoinStatus, setForceJoinStatus] = useState<ForceJoinStatusResponse | null>(null);
+  const [forceJoinChecking, setForceJoinChecking] = useState(false);
   const [channelPreview, setChannelPreview] = useState<{
     kind: 'info-maintenance' | 'info-product' | 'pricelist' | 'price-changes';
     label: string;
@@ -65,10 +143,10 @@ export function SettingsPage({ permissions }: { permissions: string[] }) {
       setData(res.data);
       setConfDesc(res.data.confirmationDescription ?? '');
       if (res.data.referral?.config) {
-        setReferralDraft(res.data.referral.config);
+        setReferralDraft(toReferralFormDraft(res.data.referral.config));
       }
       if (res.data.loyalty?.config) {
-        setLoyaltyDraft(res.data.loyalty.config);
+        setLoyaltyDraft(toLoyaltyFormDraft(res.data.loyalty.config));
       }
       if (res.data.customerChannels?.config) {
         setChannelsDraft(res.data.customerChannels.config);
@@ -241,16 +319,28 @@ export function SettingsPage({ permissions }: { permissions: string[] }) {
     }
   }
 
+  async function handleCheckForceJoinStatus() {
+    setForceJoinChecking(true);
+    try {
+      const res = await api.checkForceJoinStatus();
+      setForceJoinStatus(res.data);
+    } catch (err) {
+      setMessage({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Gagal mengecek status prasyarat wajib gabung.',
+      });
+    } finally {
+      setForceJoinChecking(false);
+    }
+  }
+
   async function handleSaveCustomerChannels(override?: Partial<CustomerChannelsConfig>) {
     if (!channelsDraft && !override) return;
     setChannelsBusy(true);
     setMessage(null);
     try {
       const payload = override ?? {
-        infoChatId: channelsDraft!.infoChatId.trim(),
-        infoChannelInviteUrl: channelsDraft!.infoChannelInviteUrl.trim(),
         requireInfoJoin: channelsDraft!.requireInfoJoin,
-        pricelistChatId: channelsDraft!.pricelistChatId.trim(),
         notifyMaintenance: channelsDraft!.notifyMaintenance,
         notifyNewProducts: channelsDraft!.notifyNewProducts,
         notifyUnavailableProducts: channelsDraft!.notifyUnavailableProducts,
@@ -264,6 +354,7 @@ export function SettingsPage({ permissions }: { permissions: string[] }) {
       const res = await api.updateCustomerChannelsConfig(payload);
       setData((prev: any) => (prev ? { ...prev, customerChannels: res.data } : prev));
       setChannelsDraft(res.data.config);
+      setForceJoinStatus(null);
       setMessage({ type: 'ok', text: 'Pengaturan Saluran Info & Pricelist berhasil disimpan.' });
     } catch (err) {
       setMessage({
@@ -315,9 +406,36 @@ export function SettingsPage({ permissions }: { permissions: string[] }) {
     setReferralBusy(true);
     setMessage(null);
     try {
-      const payload = { ...(referralDraft || {}), ...(override || {}) };
+      let payload: Partial<ReferralConfig>;
+      if (override) {
+        payload = { ...override };
+      } else {
+        const d = referralDraft!;
+        const pct = d.commissionPercent === '' ? 0 : Number(d.commissionPercent);
+        const fixed = d.commissionFixed === '' ? 0 : Number(d.commissionFixed);
+        if (d.commissionMode === 'PERCENT_MARGIN' && (pct < 1 || pct > 90)) {
+          setMessage({ type: 'err', text: 'Persentase margin referral harus antara 1 sampai 90%.' });
+          setReferralBusy(false);
+          return;
+        }
+        if (d.commissionMode === 'FIXED' && (fixed < 1 || fixed > 100000)) {
+          setMessage({ type: 'err', text: 'Nominal komisi tetap referral harus antara Rp1 sampai Rp100.000.' });
+          setReferralBusy(false);
+          return;
+        }
+        payload = {
+          enabled: d.enabled,
+          commissionMode: d.commissionMode,
+          commissionPercent: pct || 1,
+          commissionFixed: fixed || 1,
+          minMargin: d.minMargin === '' ? 0 : Number(d.minMargin),
+          maxCommissionPerTx: d.maxCommissionPerTx === '' ? 0 : Number(d.maxCommissionPerTx),
+          maxRewardedTxPerInvitee: d.maxRewardedTxPerInvitee === '' ? 0 : Number(d.maxRewardedTxPerInvitee),
+          claimWindowHours: d.claimWindowHours === '' ? 0 : Number(d.claimWindowHours),
+        };
+      }
       const res = await api.updateReferralConfig(payload);
-      setReferralDraft(res.data.config);
+      setReferralDraft(toReferralFormDraft(res.data.config));
       setData((prev: any) => (prev ? { ...prev, referral: res.data } : prev));
       setMessage({
         type: 'ok',
@@ -337,9 +455,49 @@ export function SettingsPage({ permissions }: { permissions: string[] }) {
     setLoyaltyBusy(true);
     setMessage(null);
     try {
-      const payload = { ...(loyaltyDraft || {}), ...(override || {}) };
+      let payload: Partial<LoyaltyConfig>;
+      if (override) {
+        payload = { ...override };
+      } else {
+        const d = loyaltyDraft!;
+        const pointVal = d.pointValueRupiah === '' ? 0 : Number(d.pointValueRupiah);
+        if (pointVal < 1 || pointVal > 10000) {
+          setMessage({ type: 'err', text: 'Nilai 1 poin harus antara Rp1 sampai Rp10.000.' });
+          setLoyaltyBusy(false);
+          return;
+        }
+        const toNum = (v: string) => (v === '' ? 0 : Number(v));
+        payload = {
+          enabled: d.enabled,
+          pointValueRupiah: pointVal,
+          minRedeemPoints: toNum(d.minRedeemPoints),
+          maxRedeemMarginPercent: toNum(d.maxRedeemMarginPercent),
+          tiers: {
+            Member: {
+              maintainAmount: toNum(d.tiers.Member.maintainAmount),
+              upgradeAmount: toNum(d.tiers.Member.upgradeAmount),
+              earnPer1000: toNum(d.tiers.Member.earnPer1000),
+            },
+            Silver: {
+              maintainAmount: toNum(d.tiers.Silver.maintainAmount),
+              upgradeAmount: toNum(d.tiers.Silver.upgradeAmount),
+              earnPer1000: toNum(d.tiers.Silver.earnPer1000),
+            },
+            Gold: {
+              maintainAmount: toNum(d.tiers.Gold.maintainAmount),
+              upgradeAmount: toNum(d.tiers.Gold.upgradeAmount),
+              earnPer1000: toNum(d.tiers.Gold.earnPer1000),
+            },
+            Platinum: {
+              maintainAmount: toNum(d.tiers.Platinum.maintainAmount),
+              upgradeAmount: toNum(d.tiers.Platinum.upgradeAmount),
+              earnPer1000: toNum(d.tiers.Platinum.earnPer1000),
+            },
+          },
+        };
+      }
       const res = await api.updateLoyaltyConfig(payload);
-      setLoyaltyDraft(res.data.config);
+      setLoyaltyDraft(toLoyaltyFormDraft(res.data.config));
       setData((prev: any) => (prev ? { ...prev, loyalty: res.data } : prev));
       setMessage({
         type: 'ok',
@@ -611,73 +769,97 @@ export function SettingsPage({ permissions }: { permissions: string[] }) {
             </div>
 
             <div className="p-5 space-y-4">
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <div>
-                  <label htmlFor="info-channel-id" className="block text-xs font-medium text-slate-300 mb-1">
-                    ID Saluran Info <span className="text-slate-500 font-mono">({chOverview.effective.infoSource})</span>
-                  </label>
-                  <input
-                    id="info-channel-id"
-                    type="text"
-                    disabled={!canWriteSettings || channelsBusy}
-                    value={channelsDraft.infoChatId}
-                    onChange={(e) => setChannelsDraft((d) => (d ? { ...d, infoChatId: e.target.value } : d))}
-                    placeholder={chOverview.effective.infoSource === 'ENV' ? `Dari .env: ${chOverview.effective.infoChatId}` : 'Contoh: @infotoko atau -1001234567890:12'}
-                    className="w-full px-3 py-2 text-sm bg-[#0d1422] border border-[#28354e] text-slate-100 placeholder:text-slate-500 rounded-lg font-mono disabled:opacity-60"
-                  />
+              {/* Read-only .env target summary (no duplicate ID inputs on Dashboard) */}
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+                <div className="p-3 rounded-lg bg-[#0f1727] border border-[#1f2b42]">
+                  <p className="text-[11px] text-slate-400 font-mono">TELEGRAM_INFO_CHAT_ID (.env)</p>
+                  <p className={`mt-1 font-mono font-medium truncate ${chOverview.effective.infoChatId ? 'text-emerald-400' : 'text-amber-400'}`}>
+                    {chOverview.effective.infoChatId || 'Belum diisi di .env'}
+                  </p>
                 </div>
-                <div>
-                  <label htmlFor="pricelist-channel-id" className="block text-xs font-medium text-slate-300 mb-1">
-                    ID Saluran Pricelist <span className="text-slate-500 font-mono">({chOverview.effective.pricelistSource})</span>
-                  </label>
-                  <input
-                    id="pricelist-channel-id"
-                    type="text"
-                    disabled={!canWriteSettings || channelsBusy}
-                    value={channelsDraft.pricelistChatId}
-                    onChange={(e) => setChannelsDraft((d) => (d ? { ...d, pricelistChatId: e.target.value } : d))}
-                    placeholder={chOverview.effective.pricelistSource === 'ENV' ? `Dari .env: ${chOverview.effective.pricelistChatId}` : 'Contoh: @pricelisttoko atau -1001234567890:15'}
-                    className="w-full px-3 py-2 text-sm bg-[#0d1422] border border-[#28354e] text-slate-100 placeholder:text-slate-500 rounded-lg font-mono disabled:opacity-60"
-                  />
+                <div className="p-3 rounded-lg bg-[#0f1727] border border-[#1f2b42]">
+                  <p className="text-[11px] text-slate-400 font-mono">TELEGRAM_PRICELIST_CHAT_ID (.env)</p>
+                  <p className={`mt-1 font-mono font-medium truncate ${chOverview.effective.pricelistChatId ? 'text-emerald-400' : 'text-amber-400'}`}>
+                    {chOverview.effective.pricelistChatId || 'Belum diisi di .env'}
+                  </p>
+                </div>
+                <div className="p-3 rounded-lg bg-[#0f1727] border border-[#1f2b42]">
+                  <p className="text-[11px] text-slate-400 font-mono">TELEGRAM_INFO_INVITE_URL (.env)</p>
+                  <p className={`mt-1 font-mono font-medium truncate ${chOverview.effective.infoJoinUrl ? 'text-slate-200' : 'text-slate-500'}`}>
+                    {chOverview.effective.infoJoinUrl
+                      ? chOverview.effective.infoInviteUrlSource === 'AUTO'
+                        ? `Otomatis (${chOverview.effective.infoJoinUrl})`
+                        : chOverview.effective.infoJoinUrl
+                      : 'Opsional (wajib jika -100... privat)'}
+                  </p>
                 </div>
               </div>
 
               <div className="p-3.5 rounded-lg bg-[#0f1727] border border-[#1f2b42] space-y-2.5">
-                <label className="flex items-start gap-2.5 cursor-pointer text-xs text-slate-200">
-                  <input
-                    type="checkbox"
-                    disabled={!canWriteSettings || channelsBusy}
-                    checked={channelsDraft.requireInfoJoin}
-                    onChange={(e) =>
-                      setChannelsDraft((d) => (d ? { ...d, requireInfoJoin: e.target.checked } : d))
-                    }
-                    className="mt-0.5 rounded border-[#2a3852] bg-[#0d1422] text-[#1668ff]"
-                  />
-                  <span>
-                    <span className="font-semibold text-slate-100">Wajib Gabung Saluran Info Sebelum Mulai Bot</span>
-                    <span className="block text-[11px] text-slate-400 mt-0.5">
-                      Bot wajib dijadikan <strong className="text-slate-300">Admin</strong> di Saluran Info agar bisa mengecek keanggotaan. Admin/Owner, cek status pesanan, dan tiket bantuan tetap bisa diakses tanpa diblokir. Link referral (<span className="font-mono text-slate-300">ref_...</span>) otomatis disimpan sampai user selesai bergabung.
-                    </span>
-                  </span>
-                </label>
-                {channelsDraft.requireInfoJoin && (
-                  <div>
-                    <label htmlFor="info-channel-invite-url" className="block text-[11px] font-medium text-slate-400 mb-1">
-                      Link Undangan Saluran Info (opsional jika ID sudah pakai @username)
-                    </label>
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <label className="flex items-start gap-2.5 cursor-pointer text-xs text-slate-200 flex-1 min-w-[240px]">
                     <input
-                      id="info-channel-invite-url"
-                      type="text"
+                      type="checkbox"
                       disabled={!canWriteSettings || channelsBusy}
-                      value={channelsDraft.infoChannelInviteUrl}
+                      checked={channelsDraft.requireInfoJoin}
                       onChange={(e) =>
-                        setChannelsDraft((d) => (d ? { ...d, infoChannelInviteUrl: e.target.value } : d))
+                        setChannelsDraft((d) => (d ? { ...d, requireInfoJoin: e.target.checked } : d))
                       }
-                      placeholder={chOverview.effective.infoJoinUrl || 'Contoh: https://t.me/+AbCdEfGhIjKl'}
-                      className="w-full max-w-md px-3 py-1.5 text-xs bg-[#0d1422] border border-[#28354e] text-slate-100 placeholder:text-slate-500 rounded-lg font-mono disabled:opacity-60"
+                      className="mt-0.5 rounded border-[#2a3852] bg-[#0d1422] text-[#1668ff]"
                     />
-                  </div>
-                )}
+                    <span>
+                      <span className="font-semibold text-slate-100">
+                        Wajib Gabung Saluran Info Sebelum Mulai Bot
+                      </span>
+                      <span className="block text-[11px] text-slate-400 mt-0.5">
+                        Bot wajib dijadikan <strong className="text-slate-300">Admin</strong> di Saluran Info agar bisa mengecek keanggotaan. Akun Admin/Owner otomatis dikecualikan agar tidak terkunci — uji pakai akun Telegram non-admin. Link referral (<span className="font-mono text-slate-300">ref_...</span>) otomatis disimpan sampai user selesai bergabung.
+                      </span>
+                    </span>
+                  </label>
+                  <button
+                    type="button"
+                    disabled={forceJoinChecking}
+                    onClick={() => void handleCheckForceJoinStatus()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-[11px] font-medium text-slate-200 bg-[#192233] border border-[#2a3852] rounded-md hover:bg-[#232e42] disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${forceJoinChecking ? 'animate-spin' : ''}`} />
+                    {forceJoinChecking ? 'Mengecek...' : 'Cek Status'}
+                  </button>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 text-[11px] pt-1 border-t border-[#1e293d]">
+                  {(() => {
+                    if (!channelsDraft.requireInfoJoin) {
+                      return <span className="font-mono text-slate-400">Status Prasyarat: NONAKTIF (dimatikan)</span>;
+                    }
+                    if (!chOverview.effective.infoChatId) {
+                      return (
+                        <span className="font-mono text-amber-400">
+                          Status Prasyarat: BELUM AKTIF — isi TELEGRAM_INFO_CHAT_ID di .env terlebih dahulu
+                        </span>
+                      );
+                    }
+                    if (forceJoinStatus) {
+                      if (forceJoinStatus.active) {
+                        return (
+                          <span className="font-mono text-emerald-400">
+                            Status Prasyarat: AKTIF — bot terkonfirmasi sebagai Admin di {forceJoinStatus.infoChatId}
+                          </span>
+                        );
+                      }
+                      return (
+                        <span className="font-mono text-amber-400">
+                          Status Prasyarat: BELUM AKTIF — {forceJoinStatus.errorMessage || 'Bot belum bisa mengecek anggota (fail-open)'}
+                        </span>
+                      );
+                    }
+                    return (
+                      <span className="font-mono text-sky-400">
+                        Status Prasyarat: SIAP (toggle ON &amp; TELEGRAM_INFO_CHAT_ID terpasang) — klik &quot;Cek Status&quot; untuk memverifikasi izin Admin bot
+                      </span>
+                    );
+                  })()}
+                </div>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 text-xs">
@@ -721,9 +903,9 @@ export function SettingsPage({ permissions }: { permissions: string[] }) {
                       className="mt-0.5 rounded border-[#2a3852] bg-[#0d1422] text-[#1668ff]"
                     />
                     <span>
-                      <span className="font-semibold text-slate-100">Gunakan Kartu Gambar Dark Slate (Logo Pulsa Sync)</span>
+                      <span className="font-semibold text-slate-100">Gunakan Kartu Gambar Dark Slate (Versi Ringkas)</span>
                       <span className="block text-[11px] text-slate-400 mt-0.5">
-                        Pengumuman Info, daftar harga per operator/brand, dan update perubahan harga dikirim sebagai gambar tajam bertema Dark Slate dengan caption kode SKU siap salin dan tombol Order via Bot.
+                        Pengumuman Info, pricelist per kategori/operator/seri (seperti Data | XL | FlexMax), dan update harga dikirim sebagai gambar ringkas yang langsung dibersihkan dari RAM setelah selesai, dengan caption nama produk dan tombol Order via Bot (khusus Pricelist).
                       </span>
                     </span>
                   </label>
@@ -948,12 +1130,14 @@ export function SettingsPage({ permissions }: { permissions: string[] }) {
                     <label htmlFor="ref-percent" className="block text-slate-400 mb-1">Persentase Margin (1–90%)</label>
                     <input
                       id="ref-percent"
-                      type="number"
-                      min={1}
-                      max={90}
+                      type="text"
+                      inputMode="numeric"
                       disabled={!canWriteSettings || referralBusy}
                       value={referralDraft.commissionPercent}
-                      onChange={(e) => setReferralDraft({ ...referralDraft, commissionPercent: Number(e.target.value) })}
+                      onChange={(e) =>
+                        setReferralDraft({ ...referralDraft, commissionPercent: sanitizeNumericDraft(e.target.value) })
+                      }
+                      placeholder="10"
                       className="w-full px-3 py-2 text-xs bg-[#0d1422] border border-[#28354e] text-slate-100 rounded-lg font-mono disabled:opacity-60"
                     />
                   </div>
@@ -962,12 +1146,14 @@ export function SettingsPage({ permissions }: { permissions: string[] }) {
                     <label htmlFor="ref-fixed" className="block text-slate-400 mb-1">Nominal Komisi Tetap (Rp)</label>
                     <input
                       id="ref-fixed"
-                      type="number"
-                      min={1}
-                      max={100000}
+                      type="text"
+                      inputMode="numeric"
                       disabled={!canWriteSettings || referralBusy}
                       value={referralDraft.commissionFixed}
-                      onChange={(e) => setReferralDraft({ ...referralDraft, commissionFixed: Number(e.target.value) })}
+                      onChange={(e) =>
+                        setReferralDraft({ ...referralDraft, commissionFixed: sanitizeNumericDraft(e.target.value) })
+                      }
+                      placeholder="500"
                       className="w-full px-3 py-2 text-xs bg-[#0d1422] border border-[#28354e] text-slate-100 rounded-lg font-mono disabled:opacity-60"
                     />
                   </div>
@@ -976,12 +1162,14 @@ export function SettingsPage({ permissions }: { permissions: string[] }) {
                   <label htmlFor="ref-min-margin" className="block text-slate-400 mb-1">Margin Minimum Transaksi (Rp)</label>
                   <input
                     id="ref-min-margin"
-                    type="number"
-                    min={0}
-                    max={1000000}
+                    type="text"
+                    inputMode="numeric"
                     disabled={!canWriteSettings || referralBusy}
                     value={referralDraft.minMargin}
-                    onChange={(e) => setReferralDraft({ ...referralDraft, minMargin: Number(e.target.value) })}
+                    onChange={(e) =>
+                      setReferralDraft({ ...referralDraft, minMargin: sanitizeNumericDraft(e.target.value) })
+                    }
+                    placeholder="0"
                     className="w-full px-3 py-2 text-xs bg-[#0d1422] border border-[#28354e] text-slate-100 rounded-lg font-mono disabled:opacity-60"
                   />
                 </div>
@@ -989,12 +1177,14 @@ export function SettingsPage({ permissions }: { permissions: string[] }) {
                   <label htmlFor="ref-max-comm" className="block text-slate-400 mb-1">Maks. Komisi/Transaksi (0 = tanpa batas)</label>
                   <input
                     id="ref-max-comm"
-                    type="number"
-                    min={0}
-                    max={1000000}
+                    type="text"
+                    inputMode="numeric"
                     disabled={!canWriteSettings || referralBusy}
                     value={referralDraft.maxCommissionPerTx}
-                    onChange={(e) => setReferralDraft({ ...referralDraft, maxCommissionPerTx: Number(e.target.value) })}
+                    onChange={(e) =>
+                      setReferralDraft({ ...referralDraft, maxCommissionPerTx: sanitizeNumericDraft(e.target.value) })
+                    }
+                    placeholder="0"
                     className="w-full px-3 py-2 text-xs bg-[#0d1422] border border-[#28354e] text-slate-100 rounded-lg font-mono disabled:opacity-60"
                   />
                 </div>
@@ -1002,12 +1192,14 @@ export function SettingsPage({ permissions }: { permissions: string[] }) {
                   <label htmlFor="ref-max-tx" className="block text-slate-400 mb-1">Maks. Trx Berkomisi/Teman (0 = tanpa batas)</label>
                   <input
                     id="ref-max-tx"
-                    type="number"
-                    min={0}
-                    max={10000}
+                    type="text"
+                    inputMode="numeric"
                     disabled={!canWriteSettings || referralBusy}
                     value={referralDraft.maxRewardedTxPerInvitee}
-                    onChange={(e) => setReferralDraft({ ...referralDraft, maxRewardedTxPerInvitee: Number(e.target.value) })}
+                    onChange={(e) =>
+                      setReferralDraft({ ...referralDraft, maxRewardedTxPerInvitee: sanitizeNumericDraft(e.target.value) })
+                    }
+                    placeholder="0"
                     className="w-full px-3 py-2 text-xs bg-[#0d1422] border border-[#28354e] text-slate-100 rounded-lg font-mono disabled:opacity-60"
                   />
                 </div>
@@ -1015,12 +1207,14 @@ export function SettingsPage({ permissions }: { permissions: string[] }) {
                   <label htmlFor="ref-window" className="block text-slate-400 mb-1">Batas Waktu Klaim Kode (Jam, 0 = bebas)</label>
                   <input
                     id="ref-window"
-                    type="number"
-                    min={0}
-                    max={720}
+                    type="text"
+                    inputMode="numeric"
                     disabled={!canWriteSettings || referralBusy}
                     value={referralDraft.claimWindowHours}
-                    onChange={(e) => setReferralDraft({ ...referralDraft, claimWindowHours: Number(e.target.value) })}
+                    onChange={(e) =>
+                      setReferralDraft({ ...referralDraft, claimWindowHours: sanitizeNumericDraft(e.target.value) })
+                    }
+                    placeholder="0"
                     className="w-full px-3 py-2 text-xs bg-[#0d1422] border border-[#28354e] text-slate-100 rounded-lg font-mono disabled:opacity-60"
                   />
                 </div>
@@ -1147,12 +1341,14 @@ export function SettingsPage({ permissions }: { permissions: string[] }) {
                   <label htmlFor="loy-val" className="block text-slate-400 mb-1">Nilai 1 Poin (Rp)</label>
                   <input
                     id="loy-val"
-                    type="number"
-                    min={1}
-                    max={10000}
+                    type="text"
+                    inputMode="numeric"
                     disabled={!canWriteSettings || loyaltyBusy}
                     value={loyaltyDraft.pointValueRupiah}
-                    onChange={(e) => setLoyaltyDraft({ ...loyaltyDraft, pointValueRupiah: Number(e.target.value) })}
+                    onChange={(e) =>
+                      setLoyaltyDraft({ ...loyaltyDraft, pointValueRupiah: sanitizeNumericDraft(e.target.value) })
+                    }
+                    placeholder="1"
                     className="w-full px-3 py-2 text-xs bg-[#0d1422] border border-[#28354e] text-slate-100 rounded-lg font-mono disabled:opacity-60"
                   />
                 </div>
@@ -1160,12 +1356,14 @@ export function SettingsPage({ permissions }: { permissions: string[] }) {
                   <label htmlFor="loy-min" className="block text-slate-400 mb-1">Minimal Tukar Poin (0 = bebas)</label>
                   <input
                     id="loy-min"
-                    type="number"
-                    min={0}
-                    max={1000000}
+                    type="text"
+                    inputMode="numeric"
                     disabled={!canWriteSettings || loyaltyBusy}
                     value={loyaltyDraft.minRedeemPoints}
-                    onChange={(e) => setLoyaltyDraft({ ...loyaltyDraft, minRedeemPoints: Number(e.target.value) })}
+                    onChange={(e) =>
+                      setLoyaltyDraft({ ...loyaltyDraft, minRedeemPoints: sanitizeNumericDraft(e.target.value) })
+                    }
+                    placeholder="0"
                     className="w-full px-3 py-2 text-xs bg-[#0d1422] border border-[#28354e] text-slate-100 rounded-lg font-mono disabled:opacity-60"
                   />
                 </div>
@@ -1173,14 +1371,17 @@ export function SettingsPage({ permissions }: { permissions: string[] }) {
                   <label htmlFor="loy-cap" className="block text-slate-400 mb-1">Batas Potongan dari Margin (%)</label>
                   <input
                     id="loy-cap"
-                    type="number"
-                    min={0}
-                    max={100}
+                    type="text"
+                    inputMode="numeric"
                     disabled={!canWriteSettings || loyaltyBusy}
                     value={loyaltyDraft.maxRedeemMarginPercent}
                     onChange={(e) =>
-                      setLoyaltyDraft({ ...loyaltyDraft, maxRedeemMarginPercent: Number(e.target.value) })
+                      setLoyaltyDraft({
+                        ...loyaltyDraft,
+                        maxRedeemMarginPercent: sanitizeNumericDraft(e.target.value),
+                      })
                     }
+                    placeholder="0"
                     className="w-full px-3 py-2 text-xs bg-[#0d1422] border border-[#28354e] text-slate-100 rounded-lg font-mono disabled:opacity-60"
                   />
                 </div>
@@ -1204,8 +1405,8 @@ export function SettingsPage({ permissions }: { permissions: string[] }) {
                           <td className="py-2 px-3 font-semibold text-slate-100">{tier}</td>
                           <td className="py-2 px-3">
                             <input
-                              type="number"
-                              min={0}
+                              type="text"
+                              inputMode="numeric"
                               disabled={!canWriteSettings || loyaltyBusy || tier === 'Member'}
                               value={rule.maintainAmount}
                               onChange={(e) =>
@@ -1213,17 +1414,18 @@ export function SettingsPage({ permissions }: { permissions: string[] }) {
                                   ...loyaltyDraft,
                                   tiers: {
                                     ...loyaltyDraft.tiers,
-                                    [tier]: { ...rule, maintainAmount: Number(e.target.value) },
+                                    [tier]: { ...rule, maintainAmount: sanitizeNumericDraft(e.target.value) },
                                   },
                                 })
                               }
+                              placeholder="0"
                               className="w-36 px-2.5 py-1.5 text-xs bg-[#0d1422] border border-[#28354e] text-slate-100 rounded font-mono disabled:opacity-50"
                             />
                           </td>
                           <td className="py-2 px-3">
                             <input
-                              type="number"
-                              min={0}
+                              type="text"
+                              inputMode="numeric"
                               disabled={!canWriteSettings || loyaltyBusy || tier === 'Member'}
                               value={rule.upgradeAmount}
                               onChange={(e) =>
@@ -1231,17 +1433,18 @@ export function SettingsPage({ permissions }: { permissions: string[] }) {
                                   ...loyaltyDraft,
                                   tiers: {
                                     ...loyaltyDraft.tiers,
-                                    [tier]: { ...rule, upgradeAmount: Number(e.target.value) },
+                                    [tier]: { ...rule, upgradeAmount: sanitizeNumericDraft(e.target.value) },
                                   },
                                 })
                               }
+                              placeholder="0"
                               className="w-36 px-2.5 py-1.5 text-xs bg-[#0d1422] border border-[#28354e] text-slate-100 rounded font-mono disabled:opacity-50"
                             />
                           </td>
                           <td className="py-2 px-3">
                             <input
-                              type="number"
-                              min={0}
+                              type="text"
+                              inputMode="numeric"
                               disabled={!canWriteSettings || loyaltyBusy}
                               value={rule.earnPer1000}
                               onChange={(e) =>
@@ -1249,10 +1452,11 @@ export function SettingsPage({ permissions }: { permissions: string[] }) {
                                   ...loyaltyDraft,
                                   tiers: {
                                     ...loyaltyDraft.tiers,
-                                    [tier]: { ...rule, earnPer1000: Number(e.target.value) },
+                                    [tier]: { ...rule, earnPer1000: sanitizeNumericDraft(e.target.value) },
                                   },
                                 })
                               }
+                              placeholder="0"
                               className="w-24 px-2.5 py-1.5 text-xs bg-[#0d1422] border border-[#28354e] text-slate-100 rounded font-mono disabled:opacity-50"
                             />
                           </td>

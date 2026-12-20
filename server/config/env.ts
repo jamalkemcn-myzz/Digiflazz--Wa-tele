@@ -77,6 +77,7 @@ export interface AppConfig {
     supportForumChatId: string;
     backupChatId: string;
     infoChatId: string;
+    infoInviteUrl: string;
     pricelistChatId: string;
   };
   transaction: {
@@ -456,6 +457,7 @@ export function validateAndLoadConfig(env: NodeJS.ProcessEnv = process.env): App
       supportForumChatId: (env.TELEGRAM_SUPPORT_FORUM_CHAT_ID || '').trim(),
       backupChatId: (env.TELEGRAM_BACKUP_CHAT_ID || '').trim(),
       infoChatId: (env.TELEGRAM_INFO_CHAT_ID || '').trim(),
+      infoInviteUrl: (env.TELEGRAM_INFO_INVITE_URL || '').trim(),
       pricelistChatId: (env.TELEGRAM_PRICELIST_CHAT_ID || '').trim(),
     },
     transaction: {
@@ -622,6 +624,7 @@ export function getSafeConfigSummary(cfg: AppConfig = config) {
         supportForum: Boolean(cfg.telegram.supportForumChatId),
         backupLog: Boolean(cfg.telegram.backupChatId),
         infoChannel: Boolean(cfg.telegram.infoChatId),
+        infoInviteUrl: Boolean(cfg.telegram.infoInviteUrl),
         pricelistChannel: Boolean(cfg.telegram.pricelistChatId),
       },
     },

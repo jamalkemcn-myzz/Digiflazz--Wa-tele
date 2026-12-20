@@ -495,10 +495,7 @@ export interface LoyaltyAdminOverview {
 }
 
 export interface CustomerChannelsConfig {
-  infoChatId: string;
-  infoChannelInviteUrl: string;
   requireInfoJoin: boolean;
-  pricelistChatId: string;
   notifyMaintenance: boolean;
   notifyNewProducts: boolean;
   notifyUnavailableProducts: boolean;
@@ -515,12 +512,28 @@ export interface CustomerChannelsOverview {
   config: CustomerChannelsConfig;
   effective: {
     infoChatId: string | null;
-    infoSource: 'SETTING' | 'ENV' | 'UNCONFIGURED';
+    infoSource: 'ENV' | 'UNCONFIGURED';
     infoJoinUrl: string | null;
+    infoInviteUrlSource: 'ENV' | 'AUTO' | 'UNCONFIGURED';
     forceJoinActive: boolean;
     pricelistChatId: string | null;
-    pricelistSource: 'SETTING' | 'ENV' | 'UNCONFIGURED';
+    pricelistSource: 'ENV' | 'UNCONFIGURED';
   };
   availableCategories: Array<{ id: number; name: string }>;
   lastDailyPricelistSentAt: string | null;
+}
+
+export interface ForceJoinStatusResponse {
+  active: boolean;
+  requireInfoJoin: boolean;
+  infoChatId: string | null;
+  infoJoinUrl: string | null;
+  infoInviteUrlSource: 'ENV' | 'AUTO' | 'UNCONFIGURED';
+  botConnected: boolean;
+  botUsername: string | null;
+  checked: boolean;
+  isAdmin: boolean;
+  status: string | null;
+  errorMessage?: string;
+  checkedAt: string;
 }

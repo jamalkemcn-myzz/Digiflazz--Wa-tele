@@ -17,10 +17,7 @@ import {
 } from './channel-image.service';
 
 export interface CustomerChannelsConfig {
-  infoChatId: string;
-  infoChannelInviteUrl: string;
   requireInfoJoin: boolean;
-  pricelistChatId: string;
   notifyMaintenance: boolean;
   notifyNewProducts: boolean;
   notifyUnavailableProducts: boolean;
@@ -37,11 +34,12 @@ export interface CustomerChannelsOverview {
   config: CustomerChannelsConfig;
   effective: {
     infoChatId: string | null;
-    infoSource: 'SETTING' | 'ENV' | 'UNCONFIGURED';
+    infoSource: 'ENV' | 'UNCONFIGURED';
     infoJoinUrl: string | null;
+    infoInviteUrlSource: 'ENV' | 'AUTO' | 'UNCONFIGURED';
     forceJoinActive: boolean;
     pricelistChatId: string | null;
-    pricelistSource: 'SETTING' | 'ENV' | 'UNCONFIGURED';
+    pricelistSource: 'ENV' | 'UNCONFIGURED';
   };
   availableCategories: Array<{ id: number; name: string }>;
   lastDailyPricelistSentAt: string | null;
@@ -66,7 +64,6 @@ export interface ChannelPriceChangeItem {
 
 const CUSTOMER_CHANNELS_SETTING_KEY = 'customer_channels_config';
 const LAST_DAILY_PRICELIST_KEY = 'customer_channels_last_daily_pricelist';
-const TELEGRAM_TARGET_PATTERN = /^(-?\d+|@[A-Za-z0-9_]{4,})(:\d+)?$/;
 const TIME_PATTERN = /^([01]\d|2[0-3]):([0-5]\d)$/;
 const MAX_ITEMS_PER_INFO_SECTION = 25;
 // Stay comfortably under sendTelegramText's 3200-char limit so pre-numbered (1/N) chunks never double-split.
@@ -173,10 +170,7 @@ function listAvailableCategoriesForChannels(): Array<{ id: number; name: string 
 
 function getDefaultConfig(): CustomerChannelsConfig {
   return {
-    infoChatId: '',
-    infoChannelInviteUrl: '',
     requireInfoJoin: true,
-    pricelistChatId: '',
     notifyMaintenance: true,
     notifyNewProducts: true,
     notifyUnavailableProducts: true,
@@ -216,12 +210,8 @@ export function getCustomerChannelsConfig(): CustomerChannelsConfig {
   try {
     const parsed = JSON.parse(raw) as Partial<CustomerChannelsConfig>;
     return {
-      infoChatId: typeof parsed.infoChatId === 'string' ? parsed.infoChatId.trim() : '',
-      infoChannelInviteUrl:
-        typeof parsed.infoChannelInviteUrl === 'string' ? parsed.infoChannelInviteUrl.trim() : '',
       requireInfoJoin:
         typeof parsed.requireInfoJoin === 'boolean' ? parsed.requireInfoJoin : defaults.requireInfoJoin,
-      pricelistChatId: typeof parsed.pricelistChatId === 'string' ? parsed.pricelistChatId.trim() : '',
       notifyMaintenance:
         typeof parsed.notifyMaintenance === 'boolean' ? parsed.notifyMaintenance : defaults.notifyMaintenance,
       notifyNewProducts:
@@ -254,11 +244,7 @@ export function getCustomerChannelsConfig(): CustomerChannelsConfig {
   }
 }
 
-export function getEffectiveInfoChatId(): { chatId: string | null; source: 'SETTING' | 'ENV' | 'UNCONFIGURED' } {
-  const cfg = getCustomerChannelsConfig();
-  if (cfg.infoChatId) {
-    return { chatId: cfg.infoChatId, source: 'SETTING' };
-  }
+export function getEffectiveInfoChatId(): { chatId: string | null; source: 'ENV' | 'UNCONFIGURED' } {
   const envId = (config.telegram.infoChatId || '').trim();
   if (envId) {
     return { chatId: envId, source: 'ENV' };
@@ -268,12 +254,8 @@ export function getEffectiveInfoChatId(): { chatId: string | null; source: 'SETT
 
 export function getEffectivePricelistChatId(): {
   chatId: string | null;
-  source: 'SETTING' | 'ENV' | 'UNCONFIGURED';
+  source: 'ENV' | 'UNCONFIGURED';
 } {
-  const cfg = getCustomerChannelsConfig();
-  if (cfg.pricelistChatId) {
-    return { chatId: cfg.pricelistChatId, source: 'SETTING' };
-  }
   const envId = (config.telegram.pricelistChatId || '').trim();
   if (envId) {
     return { chatId: envId, source: 'ENV' };
@@ -281,20 +263,25 @@ export function getEffectivePricelistChatId(): {
   return { chatId: null, source: 'UNCONFIGURED' };
 }
 
-export function resolveInfoChannelJoinUrl(
-  cfg = getCustomerChannelsConfig(),
+function resolveInfoJoinUrlWithSource(
   effectiveInfoId = getEffectiveInfoChatId().chatId
-): string | null {
-  const customUrl = (cfg.infoChannelInviteUrl || '').trim();
-  if (customUrl && /^https?:\/\/t\.me\//i.test(customUrl)) {
-    return customUrl;
+): { url: string | null; source: 'ENV' | 'AUTO' | 'UNCONFIGURED' } {
+  const envInvite = (config.telegram.infoInviteUrl || '').trim();
+  if (envInvite && /^https?:\/\/t\.me\//i.test(envInvite)) {
+    return { url: envInvite, source: 'ENV' };
   }
-  if (!effectiveInfoId) return null;
+  if (!effectiveInfoId) return { url: null, source: 'UNCONFIGURED' };
   const baseTarget = effectiveInfoId.split(':')[0].trim();
   if (baseTarget.startsWith('@') && /^@[A-Za-z0-9_]{4,}$/.test(baseTarget)) {
-    return `https://t.me/${baseTarget.slice(1)}`;
+    return { url: `https://t.me/${baseTarget.slice(1)}`, source: 'AUTO' };
   }
-  return null;
+  return { url: null, source: 'UNCONFIGURED' };
+}
+
+export function resolveInfoChannelJoinUrl(
+  effectiveInfoId = getEffectiveInfoChatId().chatId
+): string | null {
+  return resolveInfoJoinUrlWithSource(effectiveInfoId).url;
 }
 
 export function isInfoChannelForceJoinActive(): boolean {
@@ -307,12 +294,14 @@ export function getCustomerChannelsOverview(): CustomerChannelsOverview {
   const cfg = getCustomerChannelsConfig();
   const info = getEffectiveInfoChatId();
   const pricelist = getEffectivePricelistChatId();
+  const invite = resolveInfoJoinUrlWithSource(info.chatId);
   return {
     config: cfg,
     effective: {
       infoChatId: info.chatId,
       infoSource: info.source,
-      infoJoinUrl: resolveInfoChannelJoinUrl(cfg, info.chatId),
+      infoJoinUrl: invite.url,
+      infoInviteUrlSource: invite.source,
       forceJoinActive: cfg.requireInfoJoin && Boolean(info.chatId),
       pricelistChatId: pricelist.chatId,
       pricelistSource: pricelist.source,
@@ -322,46 +311,11 @@ export function getCustomerChannelsOverview(): CustomerChannelsOverview {
   };
 }
 
-function validateTelegramChannelTarget(raw: string, label: string): string {
-  const clean = raw.trim();
-  if (!clean) return '';
-  if (!TELEGRAM_TARGET_PATTERN.test(clean)) {
-    throw new Error(
-      `${label} tidak valid. Gunakan format @username_channel, -1001234567890, atau -1001234567890:TOPIC_ID`
-    );
-  }
-  return clean;
-}
-
-function validateTelegramInviteUrl(raw: string): string {
-  const clean = raw.trim();
-  if (!clean) return '';
-  if (!/^https?:\/\/t\.me\/.+/i.test(clean)) {
-    throw new Error('Link undangan Saluran Info tidak valid (harus diawali https://t.me/)');
-  }
-  return clean;
-}
-
 export function updateCustomerChannelsConfig(
   input: Partial<CustomerChannelsConfig>,
   actor: { id: string; role: string }
 ): CustomerChannelsOverview {
   const current = getCustomerChannelsConfig();
-
-  const infoChatId =
-    input.infoChatId !== undefined
-      ? validateTelegramChannelTarget(String(input.infoChatId ?? ''), 'ID Saluran Info')
-      : current.infoChatId;
-
-  const infoChannelInviteUrl =
-    input.infoChannelInviteUrl !== undefined
-      ? validateTelegramInviteUrl(String(input.infoChannelInviteUrl ?? ''))
-      : current.infoChannelInviteUrl;
-
-  const pricelistChatId =
-    input.pricelistChatId !== undefined
-      ? validateTelegramChannelTarget(String(input.pricelistChatId ?? ''), 'ID Saluran Pricelist')
-      : current.pricelistChatId;
 
   let dailyPricelistTime = current.dailyPricelistTime;
   if (input.dailyPricelistTime !== undefined) {
@@ -374,11 +328,8 @@ export function updateCustomerChannelsConfig(
 
   const now = new Date().toISOString();
   const next: CustomerChannelsConfig = {
-    infoChatId,
-    infoChannelInviteUrl,
     requireInfoJoin:
       typeof input.requireInfoJoin === 'boolean' ? input.requireInfoJoin : current.requireInfoJoin,
-    pricelistChatId,
     notifyMaintenance:
       typeof input.notifyMaintenance === 'boolean' ? input.notifyMaintenance : current.notifyMaintenance,
     notifyNewProducts:
@@ -424,8 +375,7 @@ export function updateCustomerChannelsConfig(
     targetType: 'SYSTEM_SETTINGS',
     targetId: CUSTOMER_CHANNELS_SETTING_KEY,
     details: {
-      infoConfigured: Boolean(infoChatId),
-      pricelistConfigured: Boolean(pricelistChatId),
+      requireInfoJoin: next.requireInfoJoin,
       dailyPricelistEnabled: next.dailyPricelistEnabled,
       dailyPricelistTime: next.dailyPricelistTime,
       useImageCards: next.useImageCards,
