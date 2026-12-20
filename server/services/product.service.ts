@@ -10,6 +10,7 @@ import {
 } from '../domain/catalog-filter';
 import { getSetting } from './settings.service';
 import { recordAuditLog } from './audit.service';
+import { logger } from '../logging/logger';
 import {
   emitPriceChangesToPricelistChannel,
   emitProductEventsToInfoChannel,
@@ -660,8 +661,11 @@ export function upsertProduct(
         ]);
       }
     }
-  } catch {
-    // Non-fatal channel broadcast failure
+  } catch (broadcastErr) {
+    logger.warn('Channel broadcast after product save failed', {
+      service: 'product',
+      details: { sku: product.sku, error: broadcastErr instanceof Error ? broadcastErr.message : 'unknown' },
+    });
   }
 
   recordAuditLog({

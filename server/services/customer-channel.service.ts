@@ -785,10 +785,12 @@ export function emitPriceChangesToPricelistChannel(
   const baseKey = `pricelist-chg-${eventKey || crypto.randomBytes(6).toString('hex')}`;
   const buttons = buildOrderCtaButtons();
 
+  const shouldFlushNow = validChanges.length <= MAX_PRICE_CHANGES_PER_CARD * 2;
+
   if (!cfg.useImageCards) {
     const text = formatPriceChangesMessage(validChanges);
     if (!text) return false;
-    return enqueueToPricelistChannel(text, baseKey, { buttons });
+    return enqueueToPricelistChannel(text, baseKey, { buttons, urgent: shouldFlushNow });
   }
 
   const sorted = sortPriceChanges(validChanges);
@@ -823,6 +825,7 @@ export function emitPriceChangesToPricelistChannel(
     const ok = enqueueToPricelistChannel(caption, totalPages > 1 ? `${baseKey}-${p + 1}` : baseKey, {
       renderSpec,
       buttons: p === totalPages - 1 ? buttons : undefined,
+      urgent: shouldFlushNow,
     });
     if (ok) enqueuedAny = true;
   }

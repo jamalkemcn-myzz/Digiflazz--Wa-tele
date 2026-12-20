@@ -23,7 +23,7 @@ refreshConfig(process.env);
 import { getDb, closeDb } from '../database/connection';
 import { runMigrations, verifyDatabaseIntegrity } from '../database/migrate';
 import { upsertProduct, listCategories, listProducts, getGlobalMarginRule, deleteProductSafely, updateProductDescription, getProductBySkuOrId } from './product.service';
-import { setGlobalMargin, setCategoryMargin, listMarginHistory } from './margin.service';
+import { setGlobalMargin, setCategoryMargin, setProductMargin, listMarginHistory } from './margin.service';
 import { createCoupon } from './coupon.service';
 import {
   createOrder,
@@ -9752,6 +9752,107 @@ test('Customer channel Dark Slate cards, _italic_ HTML fix, brand grouping, and 
       { useImageCards: true, excludedPricelistCategoryIds: [] },
       actor
     );
+  }
+});
+
+test('71. Margin updates (global, category, product) emit PRICE_CHANGES_CARD notifications to Saluran Pricelist for active products only', async () => {
+  const db = getDb();
+  const { config } = await import('../config/env');
+  const { updateCustomerChannelsConfig } = await import('./customer-channel.service');
+  const actor = { id: 'testowner', role: 'OWNER' as const };
+  const prevTgEnabled = config.telegram.enabled;
+  const prevPricelistChatId = config.telegram.pricelistChatId;
+  const prevGlobal = getGlobalMarginRule();
+
+  const catRes = db
+    .prepare(
+      "INSERT INTO categories (name, slug, status, created_at, updated_at) VALUES (?, ?, 'ACTIVE', datetime('now'), datetime('now'))"
+    )
+    .run('Kategori Uji Margin', 'kategori-uji-margin');
+  const catId = Number(catRes.lastInsertRowid);
+
+  try {
+    config.telegram.enabled = true;
+    config.telegram.pricelistChatId = '-1009998887776';
+    updateCustomerChannelsConfig({ notifyPriceChanges: true, useImageCards: true }, actor);
+
+    const activeProd = upsertProduct(
+      {
+        sku: 'MRG-ACT-1',
+        name: 'Pulsa Margin Aktif 10K',
+        categoryId: catId,
+        brand: 'Telkomsel',
+        supplierPrice: 10000,
+        status: 'ACTIVE',
+      },
+      actor
+    );
+    const inactiveProd = upsertProduct(
+      {
+        sku: 'MRG-INA-1',
+        name: 'Pulsa Margin Nonaktif 10K',
+        categoryId: catId,
+        brand: 'Telkomsel',
+        supplierPrice: 10000,
+        status: 'INACTIVE',
+      },
+      actor
+    );
+    db.prepare("DELETE FROM notification_jobs WHERE message_type IN ('INFO_CHANNEL', 'PRICELIST_CHANNEL')").run();
+
+    // Global margin change
+    setGlobalMargin('FIXED', 1500, actor, null);
+    let jobs = db
+      .prepare("SELECT payload_json FROM notification_jobs WHERE message_type = 'PRICELIST_CHANNEL' ORDER BY id ASC")
+      .all() as Array<{ payload_json: string }>;
+    assert.ok(jobs.length >= 1, 'Expected global margin change to enqueue PRICELIST_CHANNEL notification');
+    const globalPayload = JSON.parse(jobs[jobs.length - 1].payload_json) as {
+      renderSpec?: { type: string; items?: Array<{ name: string; oldPrice: number; newPrice: number }> };
+      text: string;
+    };
+    assert.equal(globalPayload.renderSpec?.type, 'PRICE_CHANGES_CARD');
+    assert.match(globalPayload.text, /Pulsa Margin Aktif 10K/);
+    assert.doesNotMatch(globalPayload.text, /Pulsa Margin Nonaktif 10K/);
+
+    // Category margin change
+    db.prepare("DELETE FROM notification_jobs WHERE message_type = 'PRICELIST_CHANNEL'").run();
+    setCategoryMargin(catId, 'FIXED', 2000, actor, null);
+    jobs = db
+      .prepare("SELECT payload_json FROM notification_jobs WHERE message_type = 'PRICELIST_CHANNEL' ORDER BY id ASC")
+      .all() as Array<{ payload_json: string }>;
+    assert.equal(jobs.length, 1);
+    const catPayload = JSON.parse(jobs[0].payload_json) as { text: string };
+    assert.match(catPayload.text, /Pulsa Margin Aktif 10K/);
+    assert.doesNotMatch(catPayload.text, /Pulsa Margin Nonaktif 10K/);
+
+    // Product margin change
+    db.prepare("DELETE FROM notification_jobs WHERE message_type = 'PRICELIST_CHANNEL'").run();
+    setProductMargin(activeProd.id, 'FIXED', 2500, actor, null);
+    jobs = db
+      .prepare("SELECT payload_json FROM notification_jobs WHERE message_type = 'PRICELIST_CHANNEL' ORDER BY id ASC")
+      .all() as Array<{ payload_json: string }>;
+    assert.equal(jobs.length, 1);
+    const prodPayload = JSON.parse(jobs[0].payload_json) as {
+      renderSpec?: { items?: Array<{ name: string; oldPrice: number; newPrice: number }> };
+    };
+    assert.equal(prodPayload.renderSpec?.items?.[0]?.name, 'Pulsa Margin Aktif 10K');
+    assert.equal(prodPayload.renderSpec?.items?.[0]?.oldPrice, 12000);
+    assert.equal(prodPayload.renderSpec?.items?.[0]?.newPrice, 12500);
+
+    // Changing inactive product margin alone should not emit notification
+    db.prepare("DELETE FROM notification_jobs WHERE message_type = 'PRICELIST_CHANNEL'").run();
+    setProductMargin(inactiveProd.id, 'FIXED', 3000, actor, null);
+    jobs = db
+      .prepare("SELECT payload_json FROM notification_jobs WHERE message_type = 'PRICELIST_CHANNEL'")
+      .all() as Array<{ payload_json: string }>;
+    assert.equal(jobs.length, 0);
+  } finally {
+    db.prepare("DELETE FROM products WHERE sku IN ('MRG-ACT-1', 'MRG-INA-1')").run();
+    db.prepare('DELETE FROM categories WHERE id = ?').run(catId);
+    setGlobalMargin(prevGlobal.type, prevGlobal.value, actor, prevGlobal.maxMargin ?? null);
+    db.prepare("DELETE FROM notification_jobs WHERE message_type IN ('INFO_CHANNEL', 'PRICELIST_CHANNEL')").run();
+    config.telegram.enabled = prevTgEnabled;
+    config.telegram.pricelistChatId = prevPricelistChatId;
   }
 });
 

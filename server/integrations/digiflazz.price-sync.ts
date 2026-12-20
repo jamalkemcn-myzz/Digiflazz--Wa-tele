@@ -358,8 +358,11 @@ export async function runDigiflazzPriceSync(
       if (priceChanges.length > 0) {
         emitPriceChangesToPricelistChannel(priceChanges, `sync-${syncLogId}`);
       }
-    } catch {
-      // Non-fatal channel broadcast failure
+    } catch (broadcastErr) {
+      logger.warn('Channel broadcast after Digiflazz price sync failed', {
+        service: 'digiflazz-price-sync',
+        details: { error: broadcastErr instanceof Error ? broadcastErr.message : 'unknown' },
+      });
     }
 
     db.prepare(
@@ -377,6 +380,7 @@ export async function runDigiflazzPriceSync(
         deletedCategoriesCount,
         activatedCategoriesCount,
         deactivatedCategoriesCount,
+        priceChangesCount: priceChanges.length,
       }),
       syncLogId
     );
@@ -391,6 +395,7 @@ export async function runDigiflazzPriceSync(
         deletedCategoriesCount,
         activatedCategoriesCount,
         deactivatedCategoriesCount,
+        priceChangesCount: priceChanges.length,
       },
     });
 

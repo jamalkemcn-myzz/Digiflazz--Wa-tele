@@ -2,17 +2,26 @@ import { getDb, withTransaction } from '../database/connection';
 import { resolveEffectiveMargin, type MarginRule, type MarginType } from '../domain/pricing';
 import { getGlobalMarginRule } from './product.service';
 import { recordAuditLog } from './audit.service';
+import { logger } from '../logging/logger';
+import {
+  emitPriceChangesToPricelistChannel,
+  type ChannelPriceChangeItem,
+} from './customer-channel.service';
 
-export function recalculateAllProductSellingPrices(): number {
+function recalculateAllProductSellingPricesWithDiff(): {
+  updatedCount: number;
+  priceChanges: ChannelPriceChangeItem[];
+} {
   const db = getDb();
   const globalMargin = getGlobalMarginRule();
   const now = new Date().toISOString();
 
   return withTransaction((txDb) => {
     const categories = txDb
-      .prepare('SELECT id, margin_type, margin_value, max_margin FROM categories')
+      .prepare('SELECT id, name, margin_type, margin_value, max_margin FROM categories')
       .all() as Array<{
       id: number;
+      name: string;
       margin_type: MarginType | null;
       margin_value: number | null;
       max_margin: number | null;
@@ -20,17 +29,26 @@ export function recalculateAllProductSellingPrices(): number {
     const catMap = new Map(categories.map((c) => [c.id, c]));
 
     const products = txDb
-      .prepare('SELECT id, category_id, supplier_price, margin_type, margin_value, max_margin FROM products')
+      .prepare(
+        'SELECT id, sku, name, brand, category_id, supplier_price, selling_price, margin_type, margin_value, max_margin, status, is_available FROM products'
+      )
       .all() as Array<{
       id: number;
+      sku: string;
+      name: string;
+      brand: string | null;
       category_id: number | null;
       supplier_price: number;
+      selling_price: number;
       margin_type: MarginType | null;
       margin_value: number | null;
       max_margin: number | null;
+      status: 'ACTIVE' | 'INACTIVE';
+      is_available: number;
     }>;
 
     const updateStmt = txDb.prepare('UPDATE products SET selling_price = ?, updated_at = ? WHERE id = ?');
+    const priceChanges: ChannelPriceChangeItem[] = [];
     let updatedCount = 0;
 
     for (const p of products) {
@@ -51,12 +69,41 @@ export function recalculateAllProductSellingPrices(): number {
         globalMargin,
       });
 
+      const oldPrice = Math.round(p.selling_price);
+      const newPrice = Math.round(resolved.sellingPrice);
       updateStmt.run(resolved.sellingPrice, now, p.id);
       updatedCount++;
+
+      if (p.status === 'ACTIVE' && p.is_available === 1 && oldPrice !== newPrice) {
+        priceChanges.push({
+          sku: p.sku,
+          name: p.name,
+          categoryName: cat?.name ?? null,
+          brand: p.brand,
+          oldPrice,
+          newPrice,
+        });
+      }
     }
 
-    return updatedCount;
+    return { updatedCount, priceChanges };
   }, db);
+}
+
+function broadcastMarginPriceChanges(priceChanges: ChannelPriceChangeItem[], eventKey: string): void {
+  if (priceChanges.length === 0) return;
+  try {
+    emitPriceChangesToPricelistChannel(priceChanges, eventKey);
+  } catch (err) {
+    logger.warn('Failed to emit price changes to pricelist channel after margin update', {
+      service: 'margin',
+      details: { eventKey, error: err instanceof Error ? err.message : 'unknown' },
+    });
+  }
+}
+
+export function recalculateAllProductSellingPrices(): number {
+  return recalculateAllProductSellingPricesWithDiff().updatedCount;
 }
 
 export function setGlobalMargin(
@@ -94,7 +141,8 @@ export function setGlobalMargin(
       .run(old.type, old.value, old.maxMargin ?? null, marginType, marginValue, normalizedMax, actor.id, now);
   });
 
-  const updatedProducts = recalculateAllProductSellingPrices();
+  const { updatedCount: updatedProducts, priceChanges } = recalculateAllProductSellingPricesWithDiff();
+  broadcastMarginPriceChanges(priceChanges, `margin-global-${now}`);
 
   recordAuditLog({
     actorId: actor.id,
@@ -102,7 +150,12 @@ export function setGlobalMargin(
     action: 'GLOBAL_MARGIN_UPDATED',
     targetType: 'MARGIN',
     targetId: 'GLOBAL',
-    details: { old, new: { type: marginType, value: marginValue, maxMargin: normalizedMax }, updatedProducts },
+    details: {
+      old,
+      new: { type: marginType, value: marginValue, maxMargin: normalizedMax },
+      updatedProducts,
+      priceChangesCount: priceChanges.length,
+    },
   });
 
   return { marginType, marginValue, maxMargin: normalizedMax, updatedProducts };
@@ -154,7 +207,8 @@ export function setCategoryMargin(
       );
   });
 
-  const updatedProducts = recalculateAllProductSellingPrices();
+  const { updatedCount: updatedProducts, priceChanges } = recalculateAllProductSellingPricesWithDiff();
+  broadcastMarginPriceChanges(priceChanges, `margin-cat-${categoryId}-${now}`);
 
   recordAuditLog({
     actorId: actor.id,
@@ -162,7 +216,13 @@ export function setCategoryMargin(
     action: 'CATEGORY_MARGIN_UPDATED',
     targetType: 'CATEGORY',
     targetId: String(categoryId),
-    details: { marginType, marginValue, maxMargin: normalizedMax, updatedProducts },
+    details: {
+      marginType,
+      marginValue,
+      maxMargin: normalizedMax,
+      updatedProducts,
+      priceChangesCount: priceChanges.length,
+    },
   });
 
   return { categoryId, marginType, marginValue, maxMargin: normalizedMax, updatedProducts };
@@ -214,7 +274,8 @@ export function setProductMargin(
       );
   });
 
-  const updatedProducts = recalculateAllProductSellingPrices();
+  const { updatedCount: updatedProducts, priceChanges } = recalculateAllProductSellingPricesWithDiff();
+  broadcastMarginPriceChanges(priceChanges, `margin-prod-${productId}-${now}`);
 
   recordAuditLog({
     actorId: actor.id,
@@ -222,7 +283,13 @@ export function setProductMargin(
     action: 'PRODUCT_MARGIN_UPDATED',
     targetType: 'PRODUCT',
     targetId: String(productId),
-    details: { marginType, marginValue, maxMargin: normalizedMax, updatedProducts },
+    details: {
+      marginType,
+      marginValue,
+      maxMargin: normalizedMax,
+      updatedProducts,
+      priceChangesCount: priceChanges.length,
+    },
   });
 
   return { productId, marginType, marginValue, maxMargin: normalizedMax, updatedProducts };
