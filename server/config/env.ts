@@ -76,6 +76,8 @@ export interface AppConfig {
     outboundIpChatId: string;
     supportForumChatId: string;
     backupChatId: string;
+    infoChatId: string;
+    pricelistChatId: string;
   };
   transaction: {
     invoiceExpiryMinutes: number;
@@ -453,6 +455,8 @@ export function validateAndLoadConfig(env: NodeJS.ProcessEnv = process.env): App
       outboundIpChatId: (env.TELEGRAM_OUTBOUND_IP_CHAT_ID || '').trim(),
       supportForumChatId: (env.TELEGRAM_SUPPORT_FORUM_CHAT_ID || '').trim(),
       backupChatId: (env.TELEGRAM_BACKUP_CHAT_ID || '').trim(),
+      infoChatId: (env.TELEGRAM_INFO_CHAT_ID || '').trim(),
+      pricelistChatId: (env.TELEGRAM_PRICELIST_CHAT_ID || '').trim(),
     },
     transaction: {
       invoiceExpiryMinutes,
@@ -617,6 +621,8 @@ export function getSafeConfigSummary(cfg: AppConfig = config) {
         outboundIpLog: Boolean(cfg.telegram.outboundIpChatId),
         supportForum: Boolean(cfg.telegram.supportForumChatId),
         backupLog: Boolean(cfg.telegram.backupChatId),
+        infoChannel: Boolean(cfg.telegram.infoChatId),
+        pricelistChannel: Boolean(cfg.telegram.pricelistChatId),
       },
     },
     readiness: getIntegrationReadiness(cfg),

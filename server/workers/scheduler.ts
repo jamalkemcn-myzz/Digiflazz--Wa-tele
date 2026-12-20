@@ -12,6 +12,11 @@ import { checkOutboundIpChange, isOutboundIpMonitorEnabled } from '../services/o
 import { purgeExpiredSupportTickets } from '../services/support-ticket.service';
 import { runScheduledLoyaltyMaintenance } from '../services/loyalty.service';
 import {
+  getEffectivePricelistChatId,
+  resolveDailyPricelistCron,
+  sendDailyPricelistBroadcast,
+} from '../services/customer-channel.service';
+import {
   formatProductAutoRefreshSummary,
   getProductAutoRefreshConfig,
   resolveProductRefreshCron,
@@ -39,6 +44,7 @@ class CentralScheduler {
   private cronTasks: ScheduledTask[] = [];
   private priceSyncInterval: NodeJS.Timeout | null = null;
   private priceSyncCronTask: ScheduledTask | null = null;
+  private dailyPricelistCronTask: ScheduledTask | null = null;
   private locks = {
     paymentPoll: false,
     supplierPoll: false,
@@ -49,6 +55,7 @@ class CentralScheduler {
     productSync: false,
     outboundIp: false,
     loyalty: false,
+    dailyPricelist: false,
   };
 
   private status: SchedulerStatus = {
@@ -190,6 +197,9 @@ class CentralScheduler {
     );
     this.cronTasks.push(loyaltyCronTask);
 
+    // 11. Daily Pricelist Channel Broadcast (configurable hour in WIB)
+    this.rescheduleDailyPricelist();
+
     logger.info('Central scheduler started', { service: 'scheduler' });
     emitServiceLogToGroups(
       `scheduler-start-${Date.now()}`,
@@ -207,6 +217,27 @@ class CentralScheduler {
       this.priceSyncCronTask.stop();
       this.priceSyncCronTask = null;
     }
+  }
+
+  rescheduleDailyPricelist(): void {
+    if (this.dailyPricelistCronTask) {
+      this.dailyPricelistCronTask.stop();
+      this.dailyPricelistCronTask = null;
+    }
+    if (!this.running) return;
+    const cronExpr = resolveDailyPricelistCron();
+    if (!cronExpr || !getEffectivePricelistChatId().chatId) return;
+    if (!cron.validate(cronExpr)) return;
+
+    this.dailyPricelistCronTask = cron.schedule(
+      cronExpr,
+      () => {
+        void this.runGuarded('dailyPricelist', async () => {
+          await sendDailyPricelistBroadcast('CRON');
+        });
+      },
+      { timezone: config.timezone }
+    );
   }
 
   rescheduleProductRefresh(overrideConfig?: ProductAutoRefreshConfig): ProductAutoRefreshConfig {
@@ -307,6 +338,10 @@ class CentralScheduler {
     this.status.running = false;
 
     this.clearProductRefreshTimers();
+    if (this.dailyPricelistCronTask) {
+      this.dailyPricelistCronTask.stop();
+      this.dailyPricelistCronTask = null;
+    }
 
     for (const timer of this.startupTimeouts) {
       clearTimeout(timer);

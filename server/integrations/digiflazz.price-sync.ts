@@ -1,6 +1,12 @@
 import { getDb, withTransaction } from '../database/connection';
 import { resolveEffectiveMargin, type MarginRule, type MarginType } from '../domain/pricing';
 import { logger } from '../logging/logger';
+import {
+  emitPriceChangesToPricelistChannel,
+  emitProductEventsToInfoChannel,
+  type ChannelPriceChangeItem,
+  type ChannelProductEventItem,
+} from '../services/customer-channel.service';
 import { reconcileCategoriesByProducts } from '../services/product.service';
 import { defaultDigiflazzClient, type DigiflazzPort } from './digiflazz.client';
 
@@ -87,9 +93,16 @@ export async function runDigiflazzPriceSync(
     let deletedCategoriesCount = 0;
     let activatedCategoriesCount = 0;
     let deactivatedCategoriesCount = 0;
+    const addedProducts: ChannelProductEventItem[] = [];
+    const restoredProducts: ChannelProductEventItem[] = [];
+    const unavailableProducts: ChannelProductEventItem[] = [];
+    const priceChanges: ChannelPriceChangeItem[] = [];
+    let hadProductsBeforeSync = false;
     const now = new Date().toISOString();
 
     withTransaction((txDb) => {
+      hadProductsBeforeSync =
+        (txDb.prepare('SELECT COUNT(*) as cnt FROM products').get() as { cnt: number }).cnt > 0;
       const globalTypeRow = txDb
         .prepare("SELECT setting_value FROM settings WHERE setting_key = 'global_margin_type'")
         .get() as { setting_value: string } | undefined;
@@ -115,7 +128,7 @@ export async function runDigiflazzPriceSync(
          VALUES (?, ?, NULL, NULL, 'ACTIVE', ?, ?)`
       );
       const findProduct = txDb.prepare(
-        'SELECT id, description, supplier_description, margin_type, margin_value, max_margin FROM products WHERE sku = ?'
+        'SELECT id, name, brand, selling_price, status, is_available, description, supplier_description, margin_type, margin_value, max_margin FROM products WHERE sku = ?'
       );
       const insertProduct = txDb.prepare(
         `INSERT INTO products (sku, name, description, supplier_description, category_id, brand, type, supplier_price, selling_price, margin_type, margin_value, status, is_available, last_price_sync_at, created_at, updated_at)
@@ -167,6 +180,11 @@ export async function runDigiflazzPriceSync(
           const existing = findProduct.get(sku) as
             | {
                 id: number;
+                name: string;
+                brand: string | null;
+                selling_price: number;
+                status: 'ACTIVE' | 'INACTIVE';
+                is_available: number;
                 description: string | null;
                 supplier_description: string | null;
                 margin_type: MarginType | null;
@@ -210,6 +228,15 @@ export async function runDigiflazzPriceSync(
               now,
               now
             );
+            if (hadProductsBeforeSync) {
+              addedProducts.push({
+                sku,
+                name: item.product_name.trim(),
+                categoryName,
+                brand: item.brand || null,
+                sellingPrice: marginCalc.sellingPrice,
+              });
+            }
           } else {
             // Auto-fill/update description from Digiflazz when empty or still synced from supplier; keep manual admin overrides intact
             const existingDescTrimmed = (existing.description || '').trim();
@@ -233,6 +260,32 @@ export async function runDigiflazzPriceSync(
               now,
               existing.id
             );
+
+            if (hadProductsBeforeSync) {
+              const wasAutoUnavailable = existing.status === 'INACTIVE' && existing.is_available === 0;
+              if (wasAutoUnavailable) {
+                restoredProducts.push({
+                  sku,
+                  name: item.product_name.trim(),
+                  categoryName,
+                  brand: item.brand || null,
+                  sellingPrice: marginCalc.sellingPrice,
+                });
+              } else if (
+                existing.status === 'ACTIVE' &&
+                existing.is_available === 1 &&
+                Math.round(existing.selling_price) !== Math.round(marginCalc.sellingPrice)
+              ) {
+                priceChanges.push({
+                  sku,
+                  name: item.product_name.trim(),
+                  categoryName,
+                  brand: item.brand || null,
+                  oldPrice: Math.round(existing.selling_price),
+                  newPrice: Math.round(marginCalc.sellingPrice),
+                });
+              }
+            }
           }
 
           successCount++;
@@ -243,7 +296,22 @@ export async function runDigiflazzPriceSync(
 
       // Delete (or deactivate if referenced by existing transactions) any product missing or unavailable in Digiflazz sync
       if (result.items.length > 0) {
-        const allProducts = txDb.prepare('SELECT id, sku FROM products').all() as Array<{ id: number; sku: string }>;
+        const allProducts = txDb
+          .prepare(
+            `SELECT p.id, p.sku, p.name, p.brand, p.selling_price, p.status, p.is_available, c.name as category_name
+             FROM products p
+             LEFT JOIN categories c ON c.id = p.category_id`
+          )
+          .all() as Array<{
+          id: number;
+          sku: string;
+          name: string;
+          brand: string | null;
+          selling_price: number;
+          status: 'ACTIVE' | 'INACTIVE';
+          is_available: number;
+          category_name: string | null;
+        }>;
         const countTxStmt = txDb.prepare('SELECT COUNT(*) as cnt FROM transactions WHERE product_id = ?');
         const deleteProductStmt = txDb.prepare('DELETE FROM products WHERE id = ?');
         const deactivateProductStmt = txDb.prepare(
@@ -252,12 +320,22 @@ export async function runDigiflazzPriceSync(
 
         for (const prod of allProducts) {
           if (!availableSkus.has(prod.sku.trim().toUpperCase())) {
+            const wasActiveVisible = prod.status === 'ACTIVE' && prod.is_available === 1;
             const txCount = (countTxStmt.get(prod.id) as { cnt: number }).cnt;
             if (txCount === 0) {
               deleteProductStmt.run(prod.id);
               deletedCount++;
             } else {
               deactivateProductStmt.run(now, now, prod.id);
+            }
+            if (hadProductsBeforeSync && wasActiveVisible) {
+              unavailableProducts.push({
+                sku: prod.sku,
+                name: prod.name,
+                categoryName: prod.category_name,
+                brand: prod.brand,
+                sellingPrice: prod.selling_price,
+              });
             }
           }
         }
@@ -267,6 +345,22 @@ export async function runDigiflazzPriceSync(
         deactivatedCategoriesCount = catReconcile.deactivatedCount;
       }
     }, db);
+
+    try {
+      if (addedProducts.length > 0 || restoredProducts.length > 0 || unavailableProducts.length > 0) {
+        emitProductEventsToInfoChannel({
+          added: addedProducts,
+          restored: restoredProducts,
+          unavailable: unavailableProducts,
+          eventKey: `sync-${syncLogId}`,
+        });
+      }
+      if (priceChanges.length > 0) {
+        emitPriceChangesToPricelistChannel(priceChanges, `sync-${syncLogId}`);
+      }
+    } catch {
+      // Non-fatal channel broadcast failure
+    }
 
     db.prepare(
       `UPDATE price_sync_logs

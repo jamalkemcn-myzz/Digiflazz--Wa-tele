@@ -9212,6 +9212,349 @@ test('67. Telegram manual topic IDs (CHAT_ID:TOPIC_ID) and /id /cekid helper com
   setOutboundIpTargetGroup(null);
 });
 
+test('68. Saluran Info & Saluran Pricelist emit maintenance, product changes (no "dihapus"/margin/supplier leaks), price diffs, and daily pricelist chunks', async () => {
+  const {
+    updateCustomerChannelsConfig,
+    getCustomerChannelsOverview,
+    buildDailyPricelistMessages,
+    sendDailyPricelistBroadcast,
+    splitTelegramMessageChunks,
+  } = await import('./customer-channel.service');
+  const { setMaintenanceMode } = await import('./settings.service');
+  const { createCategory, updateProductStatus } = await import('./product.service');
+  const { config } = await import('../config/env');
+  const db = getDb();
+  const actor = { id: 'testowner', role: 'OWNER' as const };
+  const prevTgEnabled = config.telegram.enabled;
+  config.telegram.enabled = true;
+
+  try {
+    // Reject invalid chat ID and time format
+    assert.throws(
+      () => updateCustomerChannelsConfig({ infoChatId: 'bukan_channel' }, actor),
+      /tidak valid/i
+    );
+    assert.throws(
+      () => updateCustomerChannelsConfig({ dailyPricelistTime: '25:99' }, actor),
+      /tidak valid/i
+    );
+
+    // Accept CHAT_ID:TOPIC_ID and @channel formats
+    const saved = updateCustomerChannelsConfig(
+      {
+        infoChatId: '-100777888999:10',
+        pricelistChatId: '@pricelist_uji_toko',
+        notifyMaintenance: true,
+        notifyNewProducts: true,
+        notifyUnavailableProducts: true,
+        notifyRestoredProducts: true,
+        notifyPriceChanges: true,
+        dailyPricelistEnabled: true,
+        dailyPricelistTime: '07:30',
+      },
+      actor
+    );
+    assert.equal(saved.effective.infoChatId, '-100777888999:10');
+    assert.equal(saved.effective.pricelistChatId, '@pricelist_uji_toko');
+    assert.equal(getCustomerChannelsOverview().config.dailyPricelistTime, '07:30');
+
+    // Clear any existing queued channel messages
+    db.prepare("DELETE FROM notification_jobs WHERE message_type IN ('INFO_CHANNEL', 'PRICELIST_CHANNEL')").run();
+
+    // 1. Maintenance ON/OFF only fires on real state transitions and never leaks internal reason
+    setMaintenanceMode(false, actor, 'Initial reset');
+    db.prepare("DELETE FROM notification_jobs WHERE message_type = 'INFO_CHANNEL'").run();
+    setMaintenanceMode(true, actor, 'Upgrade supplier Digiflazz margin');
+    setMaintenanceMode(true, actor, 'Duplicate ON call');
+    setMaintenanceMode(false, actor, 'Done');
+
+    const maintJobs = db
+      .prepare("SELECT recipient_id, payload_json FROM notification_jobs WHERE message_type = 'INFO_CHANNEL' ORDER BY id ASC")
+      .all() as Array<{ recipient_id: string; payload_json: string }>;
+    assert.equal(maintJobs.length, 2);
+    assert.equal(maintJobs[0].recipient_id, '-100777888999:10');
+    const maintOnText = (JSON.parse(maintJobs[0].payload_json) as { text: string }).text;
+    const maintOffText = (JSON.parse(maintJobs[1].payload_json) as { text: string }).text;
+    assert.match(maintOnText, /INFO MAINTENANCE/i);
+    assert.match(maintOffText, /KEMBALI NORMAL/i);
+    assert.equal(/digiflazz|supplier|margin|modal/i.test(maintOnText), false);
+
+    // 2. Digiflazz sync emits NEW, UNAVAILABLE (uses nonaktif/tidak tersedia, NEVER dihapus), RESTORED, and PRICE CHANGE
+    db.prepare("DELETE FROM notification_jobs WHERE message_type IN ('INFO_CHANNEL', 'PRICELIST_CHANNEL')").run();
+    const cat = createCategory({ name: 'Kategori Channel Uji' }, actor);
+    upsertProduct(
+      { sku: 'CH_KEEP', name: 'Produk Tetap Uji', categoryId: cat.id, supplierPrice: 10000, marginType: 'FIXED', marginValue: 1000 },
+      actor
+    );
+    const oldTemp = upsertProduct(
+      { sku: 'CH_GONE', name: 'Produk Habis Uji', categoryId: cat.id, supplierPrice: 8000, marginType: 'FIXED', marginValue: 1000 },
+      actor
+    );
+    const restoredProd = upsertProduct(
+      { sku: 'CH_BACK', name: 'Produk Kembali Uji', categoryId: cat.id, supplierPrice: 12000, marginType: 'FIXED', marginValue: 1000 },
+      actor
+    );
+    updateProductStatus(restoredProd.id, 'INACTIVE', actor);
+    db.prepare('UPDATE products SET is_available = 0 WHERE id = ?').run(restoredProd.id);
+    db.prepare("DELETE FROM notification_jobs WHERE message_type IN ('INFO_CHANNEL', 'PRICELIST_CHANNEL')").run();
+
+    const syncItems = [
+      {
+        buyer_sku_code: 'CH_KEEP',
+        product_name: 'Produk Tetap Uji',
+        category: 'Kategori Channel Uji',
+        brand: 'TEST',
+        type: 'Umum',
+        price: 11500, // selling price changes 11.000 -> 12.500 (Naik Rp1.500)
+        buyer_product_status: true,
+        seller_product_status: true,
+      },
+      {
+        buyer_sku_code: 'CH_NEW',
+        product_name: 'Produk Baru Uji',
+        category: 'Kategori Channel Uji',
+        brand: 'TEST',
+        type: 'Umum',
+        price: 5000,
+        buyer_product_status: true,
+        seller_product_status: true,
+      },
+      {
+        buyer_sku_code: 'CH_BACK',
+        product_name: 'Produk Kembali Uji',
+        category: 'Kategori Channel Uji',
+        brand: 'TEST',
+        type: 'Umum',
+        price: 12000,
+        buyer_product_status: true,
+        seller_product_status: true,
+      },
+      // CH_GONE missing -> deleted locally, announced softly as nonaktif / tidak tersedia
+    ];
+    // Preserve already-used SKUs in sync mock? Not needed for this check; just inspect queued channel payloads!
+    const syncRes = await runDigiflazzPriceSync(
+      {
+        isConfigured: () => true,
+        async fetchPriceList() {
+          return { ok: true, items: syncItems };
+        },
+        async createTransaction(p) {
+          return { ok: true, mappedStatus: 'SUCCESS', refId: p.refId };
+        },
+        async inquireTransaction(p) {
+          return { ok: true, mappedStatus: 'SUCCESS', refId: p.refId };
+        },
+        async checkBalance() {
+          return { ok: true, balance: 100000 };
+        },
+      },
+      'MANUAL'
+    );
+    assert.equal(syncRes.ok, true);
+
+    const infoJobs = db
+      .prepare("SELECT payload_json FROM notification_jobs WHERE message_type = 'INFO_CHANNEL' ORDER BY id ASC")
+      .all() as Array<{ payload_json: string }>;
+    assert.equal(infoJobs.length, 1);
+    const infoText = (JSON.parse(infoJobs[0].payload_json) as { text: string }).text;
+    assert.match(infoText, /Produk Baru Uji/);
+    assert.match(infoText, /Produk Kembali Uji/);
+    assert.match(infoText, /Produk Habis Uji/);
+    assert.match(infoText, /Nonaktif \/ Tidak Tersedia/i);
+    assert.equal(/\bdihapus\b/i.test(infoText), false);
+    assert.equal(/digiflazz|supplier|margin|modal/i.test(infoText), false);
+
+    const priceJobs = db
+      .prepare("SELECT recipient_id, payload_json FROM notification_jobs WHERE message_type = 'PRICELIST_CHANNEL' ORDER BY id ASC")
+      .all() as Array<{ recipient_id: string; payload_json: string }>;
+    assert.equal(priceJobs.length, 1);
+    assert.equal(priceJobs[0].recipient_id, '@pricelist_uji_toko');
+    const priceText = (JSON.parse(priceJobs[0].payload_json) as { text: string }).text;
+    assert.match(priceText, /Produk Tetap Uji/);
+    assert.match(priceText, /11\.000/);
+    assert.match(priceText, /12\.500/);
+    assert.match(priceText, /Naik Rp1\.500/);
+    assert.equal(/digiflazz|supplier|margin|modal/i.test(priceText), false);
+
+    // 3. Daily pricelist generator & chunk splitter stay strictly under Telegram 4096-char limit
+    const dailyMsgs = buildDailyPricelistMessages();
+    assert.ok(dailyMsgs.length >= 1);
+    assert.match(dailyMsgs[0], /DAFTAR HARGA TERBARU/i);
+    assert.match(dailyMsgs.join('\n'), /Produk Baru Uji/);
+    assert.equal(/digiflazz|supplier|margin|modal/i.test(dailyMsgs.join('\n')), false);
+    const splitTest = splitTelegramMessageChunks(Array.from({ length: 120 }, (_, i) => `• Produk Uji ${i} — Rp${(i + 1) * 1000}`), 500);
+    assert.ok(splitTest.length > 1);
+    assert.ok(splitTest.every((c) => c.length <= 500));
+
+    db.prepare("DELETE FROM notification_jobs WHERE message_type = 'PRICELIST_CHANNEL'").run();
+    const dailyRes = await sendDailyPricelistBroadcast('CRON');
+    assert.equal(dailyRes.ok, true);
+    assert.ok(dailyRes.chunksSent >= 1);
+    assert.ok(getCustomerChannelsOverview().lastDailyPricelistSentAt);
+
+    // Cleanup test products/config
+    void oldTemp;
+    updateCustomerChannelsConfig({ infoChatId: '', pricelistChatId: '' }, actor);
+    db.prepare("DELETE FROM notification_jobs WHERE message_type IN ('INFO_CHANNEL', 'PRICELIST_CHANNEL')").run();
+  } finally {
+    config.telegram.enabled = prevTgEnabled;
+  }
+});
+
+test('69. Force-join Saluran Info gates /start & catalog, preserves ref_ payload, strips topic ID, fails open safely, and exempts admin/status/tickets', async () => {
+  const { updateCustomerChannelsConfig, getCustomerChannelsOverview } = await import('./customer-channel.service');
+  const { dispatchTelegramCommand } = await import('../bots/telegram.command-handler');
+  const { dispatchTelegramCallback } = await import('../bots/telegram.callback-handler');
+  const { getCustomerReferralSummary } = await import('./referral.service');
+  const actor = { id: 'testowner', role: 'OWNER' as const };
+  const db = getDb();
+
+  // Reject invalid invite URL
+  assert.throws(
+    () => updateCustomerChannelsConfig({ infoChannelInviteUrl: 'https://example.com/not-tg' }, actor),
+    /tidak valid/i
+  );
+
+  // Configure private forum topic ID + invite link with force-join enabled
+  const saved = updateCustomerChannelsConfig(
+    {
+      infoChatId: '-100999888777:25',
+      infoChannelInviteUrl: 'https://t.me/+InfoTestInvite',
+      requireInfoJoin: true,
+    },
+    actor
+  );
+  assert.equal(saved.effective.forceJoinActive, true);
+  assert.equal(saved.effective.infoJoinUrl, 'https://t.me/+InfoTestInvite');
+
+  // Seed referrer with static Telegram ID
+  const referrer = resolveOrCreateCustomer({
+    platform: 'TELEGRAM',
+    platformUserId: '5511223344',
+    platformUsername: 'pengundang_fj',
+  });
+  const newUserId = '5599887766';
+  let currentStatus: { status: string; isMember?: boolean } | null = { status: 'left' };
+  const checkedTargets: string[] = [];
+  const replies: Array<{ text: string; buttons?: any[][] }> = [];
+  const alerts: Array<{ text?: string; showAlert?: boolean }> = [];
+
+  const transport = {
+    reply: async (text: string, buttons?: any[][]) => {
+      replies.push({ text, buttons });
+    },
+    answerCbQuery: async (text?: string, showAlert?: boolean) => {
+      alerts.push({ text, showAlert });
+    },
+    checkChannelMember: async (chatId: string | number) => {
+      checkedTargets.push(String(chatId));
+      return currentStatus;
+    },
+  };
+
+  try {
+    // 1. Unjoined user sends /start ref_5511223344 -> gated, strips :25, shows invite URL + recheck button
+    await dispatchTelegramCommand(transport, {
+      userId: newUserId,
+      username: 'userbaru_fj',
+      text: '/start ref_5511223344',
+      chatType: 'private',
+    });
+    assert.equal(checkedTargets[0], '-100999888777');
+    assert.equal(replies.length, 1);
+    assert.match(replies[0].text, /Gabung Saluran Info/i);
+    assert.match(replies[0].text, /kode referral/i);
+    const joinBtn = (replies[0].buttons || []).flat().find((b) => b.url === 'https://t.me/+InfoTestInvite');
+    const recheckBtn = (replies[0].buttons || []).flat().find((b) => b.callbackData === 'CHECK_INFO_JOIN');
+    assert.ok(joinBtn);
+    assert.ok(recheckBtn);
+
+    // 2. Unjoined user can still access support tickets (exempt)
+    replies.length = 0;
+    await dispatchTelegramCommand(transport, {
+      userId: newUserId,
+      username: 'userbaru_fj',
+      text: '/tiket',
+      chatType: 'private',
+    });
+    assert.equal(replies.length, 1);
+    assert.match(replies[0].text, /Tiket/i);
+
+    // 3. Unjoined user taps CHECK_INFO_JOIN while still 'left' -> alert & stays blocked
+    alerts.length = 0;
+    replies.length = 0;
+    await dispatchTelegramCallback(transport, {
+      data: 'CHECK_INFO_JOIN',
+      userId: newUserId,
+      username: 'userbaru_fj',
+    });
+    assert.equal(alerts[0]?.showAlert, true);
+    assert.match(alerts[0]?.text || '', /belum bergabung/i);
+    assert.equal(replies.length, 0);
+
+    // 4. User joins channel, taps CHECK_INFO_JOIN -> passes AND restores saved ref_5511223344
+    currentStatus = { status: 'member' };
+    alerts.length = 0;
+    replies.length = 0;
+    await dispatchTelegramCallback(transport, {
+      data: 'CHECK_INFO_JOIN',
+      userId: newUserId,
+      username: 'userbaru_fj',
+    });
+    assert.equal(alerts[0]?.showAlert, false);
+    assert.equal(replies.length, 1);
+    assert.match(replies[0].text, /Undangan Referral Diterima|Tautan referral aktif/i);
+    const refSummary = getCustomerReferralSummary(referrer.customer.id);
+    assert.ok(refSummary.stats.totalInvited >= 1);
+
+    // 5. Fail-open when checkChannelMember returns null (e.g. bot not yet admin in channel)
+    currentStatus = null;
+    replies.length = 0;
+    await dispatchTelegramCommand(transport, {
+      userId: '5577665544',
+      username: 'userfailopen',
+      text: '/menu',
+      chatType: 'private',
+    });
+    assert.equal(replies.length, 1);
+    assert.doesNotMatch(replies[0].text, /Gabung Saluran Info Dulu/i);
+
+    // 6. Registered Owner/Admin bypasses force-join check entirely
+    const ownerIdentity = db
+      .prepare(
+        `SELECT ai.platform_user_id
+         FROM admin_identities ai
+         JOIN admins a ON a.id = ai.admin_id
+         WHERE ai.platform = 'TELEGRAM' AND a.status = 'ACTIVE'
+         LIMIT 1`
+      )
+      .get() as { platform_user_id: string } | undefined;
+    assert.ok(ownerIdentity);
+    currentStatus = { status: 'left' };
+    const beforeChecks = checkedTargets.length;
+    replies.length = 0;
+    await dispatchTelegramCommand(transport, {
+      userId: ownerIdentity.platform_user_id,
+      username: 'testowner',
+      text: '/start',
+      chatType: 'private',
+    });
+    assert.equal(checkedTargets.length, beforeChecks);
+    assert.doesNotMatch(replies[0]?.text || '', /Gabung Saluran Info Dulu/i);
+
+    // 7. Auto-derive joinUrl from @username when invite URL is blank
+    const pubCfg = updateCustomerChannelsConfig(
+      { infoChatId: '@infotokoku_resmi', infoChannelInviteUrl: '', requireInfoJoin: true },
+      actor
+    );
+    assert.equal(pubCfg.effective.infoJoinUrl, 'https://t.me/infotokoku_resmi');
+    assert.equal(getCustomerChannelsOverview().effective.forceJoinActive, true);
+  } finally {
+    updateCustomerChannelsConfig({ infoChatId: '', infoChannelInviteUrl: '', requireInfoJoin: false }, actor);
+    void db;
+  }
+});
+
 test.after(() => {
   closeDb();
   fs.rmSync(tempDir, { recursive: true, force: true });

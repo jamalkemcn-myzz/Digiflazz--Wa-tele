@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { HardDriveDownload, ShieldAlert, UserPlus, RefreshCw, RotateCcw, Plus, X, Activity, Globe, Power, Users, Award } from 'lucide-react';
+import { HardDriveDownload, ShieldAlert, UserPlus, RefreshCw, RotateCcw, Plus, X, Activity, Globe, Power, Users, Award, Megaphone, Send } from 'lucide-react';
 import { api } from '../api/client';
 import { CopyButton } from './CopyButton';
 import type {
@@ -9,6 +9,8 @@ import type {
   LoyaltyAdminOverview,
   LoyaltyConfig,
   LoyaltyTier,
+  CustomerChannelsConfig,
+  CustomerChannelsOverview,
 } from '../types/admin';
 
 export function SettingsPage({ permissions }: { permissions: string[] }) {
@@ -44,6 +46,8 @@ export function SettingsPage({ permissions }: { permissions: string[] }) {
   const [referralBusy, setReferralBusy] = useState(false);
   const [loyaltyDraft, setLoyaltyDraft] = useState<LoyaltyConfig | null>(null);
   const [loyaltyBusy, setLoyaltyBusy] = useState(false);
+  const [channelsDraft, setChannelsDraft] = useState<CustomerChannelsConfig | null>(null);
+  const [channelsBusy, setChannelsBusy] = useState(false);
 
   const canManageAdmins = permissions.includes('admins:manage');
   const canWriteSettings = permissions.includes('settings:write');
@@ -60,6 +64,9 @@ export function SettingsPage({ permissions }: { permissions: string[] }) {
       }
       if (res.data.loyalty?.config) {
         setLoyaltyDraft(res.data.loyalty.config);
+      }
+      if (res.data.customerChannels?.config) {
+        setChannelsDraft(res.data.customerChannels.config);
       }
     } catch (err) {
       setMessage({ type: 'err', text: err instanceof Error ? err.message : 'Gagal memuat pengaturan' });
@@ -226,6 +233,73 @@ export function SettingsPage({ permissions }: { permissions: string[] }) {
       setMessage({ type: 'err', text: err instanceof Error ? err.message : 'Gagal menyimpan keterangan konfirmasi' });
     } finally {
       setConfDescBusy(false);
+    }
+  }
+
+  async function handleSaveCustomerChannels(override?: Partial<CustomerChannelsConfig>) {
+    if (!channelsDraft && !override) return;
+    setChannelsBusy(true);
+    setMessage(null);
+    try {
+      const payload = override ?? {
+        infoChatId: channelsDraft!.infoChatId.trim(),
+        infoChannelInviteUrl: channelsDraft!.infoChannelInviteUrl.trim(),
+        requireInfoJoin: channelsDraft!.requireInfoJoin,
+        pricelistChatId: channelsDraft!.pricelistChatId.trim(),
+        notifyMaintenance: channelsDraft!.notifyMaintenance,
+        notifyNewProducts: channelsDraft!.notifyNewProducts,
+        notifyUnavailableProducts: channelsDraft!.notifyUnavailableProducts,
+        notifyRestoredProducts: channelsDraft!.notifyRestoredProducts,
+        notifyPriceChanges: channelsDraft!.notifyPriceChanges,
+        dailyPricelistEnabled: channelsDraft!.dailyPricelistEnabled,
+        dailyPricelistTime: channelsDraft!.dailyPricelistTime.trim(),
+      };
+      const res = await api.updateCustomerChannelsConfig(payload);
+      setData((prev: any) => (prev ? { ...prev, customerChannels: res.data } : prev));
+      setChannelsDraft(res.data.config);
+      setMessage({ type: 'ok', text: 'Pengaturan Saluran Info & Pricelist berhasil disimpan.' });
+    } catch (err) {
+      setMessage({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Gagal menyimpan pengaturan saluran pelanggan',
+      });
+    } finally {
+      setChannelsBusy(false);
+    }
+  }
+
+  async function handleTestInfoChannel() {
+    setChannelsBusy(true);
+    setMessage(null);
+    try {
+      const res = await api.testInfoChannel();
+      setMessage({
+        type: res.ok ? 'ok' : 'err',
+        text: res.ok ? 'Pesan uji berhasil dikirim ke Saluran Info.' : res.data?.errorMessage || 'Gagal mengirim uji Saluran Info.',
+      });
+    } catch (err) {
+      setMessage({ type: 'err', text: err instanceof Error ? err.message : 'Gagal mengirim uji Saluran Info' });
+    } finally {
+      setChannelsBusy(false);
+    }
+  }
+
+  async function handleSendPricelistNow() {
+    setChannelsBusy(true);
+    setMessage(null);
+    try {
+      const res = await api.sendDailyPricelistNow();
+      setMessage({
+        type: res.ok ? 'ok' : 'err',
+        text: res.ok
+          ? `Pricelist berhasil dikirim ke Saluran Pricelist (${res.data.chunksSent} pesan).`
+          : res.data?.errorMessage || 'Gagal mengirim pricelist.',
+      });
+      if (res.ok) await load();
+    } catch (err) {
+      setMessage({ type: 'err', text: err instanceof Error ? err.message : 'Gagal mengirim pricelist' });
+    } finally {
+      setChannelsBusy(false);
     }
   }
 
@@ -487,6 +561,188 @@ export function SettingsPage({ permissions }: { permissions: string[] }) {
           )}
         </div>
       </div>
+
+      {/* Saluran Info & Pricelist Telegram (Pelanggan) */}
+      {data.customerChannels && channelsDraft && (() => {
+        const chOverview = data.customerChannels as CustomerChannelsOverview;
+        return (
+          <div className="bg-[#131c2e] border border-[#1f2b42] rounded-lg overflow-hidden">
+            <div className="px-5 py-4 border-b border-[#1f2b42] flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-start gap-3">
+                <Megaphone className="w-5 h-5 mt-0.5 shrink-0 text-[#60a5fa]" />
+                <div>
+                  <h3 className="text-sm font-semibold text-slate-100">
+                    Saluran Info &amp; Pricelist Pelanggan (Telegram)
+                  </h3>
+                  <p className="text-xs text-slate-400 mt-0.5">
+                    Kirim info maintenance, produk baru, produk nonaktif/tidak tersedia, kembali tersedia, serta update harga harian &amp; perubahan harga otomatis. Mendukung format <span className="font-mono text-slate-300">@channel</span>, <span className="font-mono text-slate-300">-100...</span>, atau <span className="font-mono text-slate-300">CHAT_ID:TOPIC_ID</span>.
+                  </p>
+                </div>
+              </div>
+              {canWriteSettings && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={channelsBusy || !chOverview.effective.infoChatId}
+                    onClick={() => void handleTestInfoChannel()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-200 bg-[#192233] border border-[#2a3852] rounded-lg hover:bg-[#232e42] disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                  >
+                    <Send className="w-3.5 h-3.5" />
+                    Tes Info
+                  </button>
+                  <button
+                    type="button"
+                    disabled={channelsBusy || !chOverview.effective.pricelistChatId}
+                    onClick={() => void handleSendPricelistNow()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-200 bg-[#192233] border border-[#2a3852] rounded-lg hover:bg-[#232e42] disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                  >
+                    <Send className="w-3.5 h-3.5" />
+                    Kirim Pricelist
+                  </button>
+                </div>
+              )}
+            </div>
+
+            <div className="p-5 space-y-4">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div>
+                  <label htmlFor="info-channel-id" className="block text-xs font-medium text-slate-300 mb-1">
+                    ID Saluran Info <span className="text-slate-500 font-mono">({chOverview.effective.infoSource})</span>
+                  </label>
+                  <input
+                    id="info-channel-id"
+                    type="text"
+                    disabled={!canWriteSettings || channelsBusy}
+                    value={channelsDraft.infoChatId}
+                    onChange={(e) => setChannelsDraft((d) => (d ? { ...d, infoChatId: e.target.value } : d))}
+                    placeholder={chOverview.effective.infoSource === 'ENV' ? `Dari .env: ${chOverview.effective.infoChatId}` : 'Contoh: @infotoko atau -1001234567890:12'}
+                    className="w-full px-3 py-2 text-sm bg-[#0d1422] border border-[#28354e] text-slate-100 placeholder:text-slate-500 rounded-lg font-mono disabled:opacity-60"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="pricelist-channel-id" className="block text-xs font-medium text-slate-300 mb-1">
+                    ID Saluran Pricelist <span className="text-slate-500 font-mono">({chOverview.effective.pricelistSource})</span>
+                  </label>
+                  <input
+                    id="pricelist-channel-id"
+                    type="text"
+                    disabled={!canWriteSettings || channelsBusy}
+                    value={channelsDraft.pricelistChatId}
+                    onChange={(e) => setChannelsDraft((d) => (d ? { ...d, pricelistChatId: e.target.value } : d))}
+                    placeholder={chOverview.effective.pricelistSource === 'ENV' ? `Dari .env: ${chOverview.effective.pricelistChatId}` : 'Contoh: @pricelisttoko atau -1001234567890:15'}
+                    className="w-full px-3 py-2 text-sm bg-[#0d1422] border border-[#28354e] text-slate-100 placeholder:text-slate-500 rounded-lg font-mono disabled:opacity-60"
+                  />
+                </div>
+              </div>
+
+              <div className="p-3.5 rounded-lg bg-[#0f1727] border border-[#1f2b42] space-y-2.5">
+                <label className="flex items-start gap-2.5 cursor-pointer text-xs text-slate-200">
+                  <input
+                    type="checkbox"
+                    disabled={!canWriteSettings || channelsBusy}
+                    checked={channelsDraft.requireInfoJoin}
+                    onChange={(e) =>
+                      setChannelsDraft((d) => (d ? { ...d, requireInfoJoin: e.target.checked } : d))
+                    }
+                    className="mt-0.5 rounded border-[#2a3852] bg-[#0d1422] text-[#1668ff]"
+                  />
+                  <span>
+                    <span className="font-semibold text-slate-100">Wajib Gabung Saluran Info Sebelum Mulai Bot</span>
+                    <span className="block text-[11px] text-slate-400 mt-0.5">
+                      Bot wajib dijadikan <strong className="text-slate-300">Admin</strong> di Saluran Info agar bisa mengecek keanggotaan. Admin/Owner, cek status pesanan, dan tiket bantuan tetap bisa diakses tanpa diblokir. Link referral (<span className="font-mono text-slate-300">ref_...</span>) otomatis disimpan sampai user selesai bergabung.
+                    </span>
+                  </span>
+                </label>
+                {channelsDraft.requireInfoJoin && (
+                  <div>
+                    <label htmlFor="info-channel-invite-url" className="block text-[11px] font-medium text-slate-400 mb-1">
+                      Link Undangan Saluran Info (opsional jika ID sudah pakai @username)
+                    </label>
+                    <input
+                      id="info-channel-invite-url"
+                      type="text"
+                      disabled={!canWriteSettings || channelsBusy}
+                      value={channelsDraft.infoChannelInviteUrl}
+                      onChange={(e) =>
+                        setChannelsDraft((d) => (d ? { ...d, infoChannelInviteUrl: e.target.value } : d))
+                      }
+                      placeholder={chOverview.effective.infoJoinUrl || 'Contoh: https://t.me/+AbCdEfGhIjKl'}
+                      className="w-full max-w-md px-3 py-1.5 text-xs bg-[#0d1422] border border-[#28354e] text-slate-100 placeholder:text-slate-500 rounded-lg font-mono disabled:opacity-60"
+                    />
+                  </div>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 text-xs">
+                {[
+                  { key: 'notifyMaintenance' as const, label: 'Info Maintenance ON/OFF' },
+                  { key: 'notifyNewProducts' as const, label: 'Info Produk Baru' },
+                  { key: 'notifyUnavailableProducts' as const, label: 'Info Produk Nonaktif / Tidak Tersedia' },
+                  { key: 'notifyRestoredProducts' as const, label: 'Info Produk Kembali Tersedia' },
+                  { key: 'notifyPriceChanges' as const, label: 'Update Harga Saat Berubah' },
+                  { key: 'dailyPricelistEnabled' as const, label: 'Pricelist Harian Otomatis' },
+                ].map((opt) => (
+                  <label
+                    key={opt.key}
+                    className="flex items-center gap-2.5 p-2.5 rounded-lg bg-[#0f1727] border border-[#1f2b42] cursor-pointer text-slate-200"
+                  >
+                    <input
+                      type="checkbox"
+                      disabled={!canWriteSettings || channelsBusy}
+                      checked={channelsDraft[opt.key]}
+                      onChange={(e) =>
+                        setChannelsDraft((d) => (d ? { ...d, [opt.key]: e.target.checked } : d))
+                      }
+                      className="rounded border-[#2a3852] bg-[#0d1422] text-[#1668ff]"
+                    />
+                    <span>{opt.label}</span>
+                  </label>
+                ))}
+              </div>
+
+              <div className="flex flex-wrap items-end justify-between gap-4 pt-2 border-t border-[#1e293d]">
+                <div className="flex flex-wrap items-end gap-3">
+                  <div>
+                    <label htmlFor="daily-pricelist-time" className="block text-xs font-medium text-slate-400 mb-1">
+                      Jam Kirim Pricelist Harian (WIB)
+                    </label>
+                    <input
+                      id="daily-pricelist-time"
+                      type="text"
+                      disabled={!canWriteSettings || channelsBusy}
+                      value={channelsDraft.dailyPricelistTime}
+                      onChange={(e) =>
+                        setChannelsDraft((d) => (d ? { ...d, dailyPricelistTime: e.target.value } : d))
+                      }
+                      placeholder="07:00"
+                      className="w-28 px-3 py-1.5 text-sm bg-[#0d1422] border border-[#28354e] text-slate-100 rounded-lg font-mono disabled:opacity-60"
+                    />
+                  </div>
+                  <p className="text-[11px] text-slate-400 pb-2">
+                    Terakhir terkirim:{' '}
+                    <span className="font-mono text-slate-300">
+                      {chOverview.lastDailyPricelistSentAt
+                        ? new Date(chOverview.lastDailyPricelistSentAt).toLocaleString('id-ID')
+                        : 'Belum pernah'}
+                    </span>
+                  </p>
+                </div>
+
+                {canWriteSettings && (
+                  <button
+                    type="button"
+                    disabled={channelsBusy}
+                    onClick={() => void handleSaveCustomerChannels()}
+                    className="px-4 py-2 text-xs font-semibold text-white bg-[#1668ff] rounded-lg hover:bg-[#2574ff] disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                  >
+                    {channelsBusy ? 'Menyimpan...' : 'Simpan Pengaturan Saluran'}
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Program Referral */}
       {data.referral && referralDraft && (() => {

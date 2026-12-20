@@ -10,6 +10,10 @@ import {
 } from '../domain/catalog-filter';
 import { getSetting } from './settings.service';
 import { recordAuditLog } from './audit.service';
+import {
+  emitPriceChangesToPricelistChannel,
+  emitProductEventsToInfoChannel,
+} from './customer-channel.service';
 
 export interface CategoryRow {
   id: number;
@@ -512,10 +516,12 @@ export function upsertProduct(
   const db = getDb();
   const globalMargin = getGlobalMarginRule();
   let categoryMargin: MarginRule | null = null;
+  let targetCategoryName: string | null = null;
   if (input.categoryId) {
-    const cat = db.prepare('SELECT margin_type, margin_value, max_margin FROM categories WHERE id = ?').get(input.categoryId) as
-      | { margin_type: MarginType | null; margin_value: number | null; max_margin: number | null }
+    const cat = db.prepare('SELECT name, margin_type, margin_value, max_margin FROM categories WHERE id = ?').get(input.categoryId) as
+      | { name: string; margin_type: MarginType | null; margin_value: number | null; max_margin: number | null }
       | undefined;
+    targetCategoryName = cat?.name ?? null;
     if (cat?.margin_type && cat.margin_value !== null) {
       categoryMargin = { type: cat.margin_type, value: cat.margin_value, maxMargin: cat.max_margin };
     }
@@ -539,10 +545,31 @@ export function upsertProduct(
   });
 
   const now = new Date().toISOString();
+  let previousSnapshot: {
+    status: 'ACTIVE' | 'INACTIVE';
+    is_available: number;
+    selling_price: number;
+  } | null = null;
   const product = withTransaction((txDb) => {
     const existing = txDb
-      .prepare('SELECT id, description, category_id FROM products WHERE sku = ?')
-      .get(sku) as { id: number; description: string | null; category_id: number | null } | undefined;
+      .prepare('SELECT id, description, category_id, status, is_available, selling_price FROM products WHERE sku = ?')
+      .get(sku) as
+      | {
+          id: number;
+          description: string | null;
+          category_id: number | null;
+          status: 'ACTIVE' | 'INACTIVE';
+          is_available: number;
+          selling_price: number;
+        }
+      | undefined;
+    if (existing) {
+      previousSnapshot = {
+        status: existing.status,
+        is_available: existing.is_available,
+        selling_price: existing.selling_price,
+      };
+    }
     const affectedCategoryIds: number[] = [];
     if (existing?.category_id) affectedCategoryIds.push(existing.category_id);
     if (input.categoryId) affectedCategoryIds.push(input.categoryId);
@@ -603,6 +630,40 @@ export function upsertProduct(
     return txDb.prepare('SELECT * FROM products WHERE id = ?').get(Number(res.lastInsertRowid)) as ProductRow;
   });
 
+  try {
+    const prev = previousSnapshot as { status: 'ACTIVE' | 'INACTIVE'; is_available: number; selling_price: number } | null;
+    if (!prev && product.status === 'ACTIVE') {
+      emitProductEventsToInfoChannel({
+        added: [{ sku: product.sku, name: product.name, categoryName: targetCategoryName, brand: product.brand, sellingPrice: product.selling_price }],
+      });
+    } else if (prev) {
+      const wasActiveVisible = prev.status === 'ACTIVE' && prev.is_available === 1;
+      const isNowActiveVisible = product.status === 'ACTIVE' && product.is_available === 1;
+      if (!wasActiveVisible && isNowActiveVisible) {
+        emitProductEventsToInfoChannel({
+          restored: [{ sku: product.sku, name: product.name, categoryName: targetCategoryName, brand: product.brand, sellingPrice: product.selling_price }],
+        });
+      } else if (wasActiveVisible && !isNowActiveVisible) {
+        emitProductEventsToInfoChannel({
+          unavailable: [{ sku: product.sku, name: product.name, categoryName: targetCategoryName, brand: product.brand, sellingPrice: product.selling_price }],
+        });
+      } else if (isNowActiveVisible && Math.round(prev.selling_price) !== Math.round(product.selling_price)) {
+        emitPriceChangesToPricelistChannel([
+          {
+            sku: product.sku,
+            name: product.name,
+            categoryName: targetCategoryName,
+            brand: product.brand,
+            oldPrice: Math.round(prev.selling_price),
+            newPrice: Math.round(product.selling_price),
+          },
+        ]);
+      }
+    }
+  } catch {
+    // Non-fatal channel broadcast failure
+  }
+
   recordAuditLog({
     actorId: actor.id,
     actorRole: actor.role,
@@ -661,9 +722,17 @@ export function updateProductStatus(
   actor: { id: string; role: string }
 ): ProductRow {
   const now = new Date().toISOString();
+  let previousStatus: 'ACTIVE' | 'INACTIVE' = status;
+  let previousAvailable = 1;
+  let categoryName: string | null = null;
   const updated = withTransaction((txDb) => {
-    const existing = txDb.prepare('SELECT * FROM products WHERE id = ?').get(id) as ProductRow | undefined;
+    const existing = txDb
+      .prepare('SELECT p.*, c.name as category_name FROM products p LEFT JOIN categories c ON c.id = p.category_id WHERE p.id = ?')
+      .get(id) as (ProductRow & { category_name?: string | null }) | undefined;
     if (!existing) throw new Error('Produk tidak ditemukan');
+    previousStatus = existing.status;
+    previousAvailable = existing.is_available;
+    categoryName = existing.category_name ?? null;
     if (status === 'ACTIVE') {
       txDb.prepare('UPDATE products SET status = ?, is_available = 1, updated_at = ? WHERE id = ?').run(status, now, id);
     } else {
@@ -674,6 +743,22 @@ export function updateProductStatus(
     }
     return txDb.prepare('SELECT * FROM products WHERE id = ?').get(id) as ProductRow;
   });
+
+  try {
+    const wasVisible = previousStatus === 'ACTIVE' && previousAvailable === 1;
+    const isNowVisible = updated.status === 'ACTIVE' && updated.is_available === 1;
+    if (!wasVisible && isNowVisible) {
+      emitProductEventsToInfoChannel({
+        restored: [{ sku: updated.sku, name: updated.name, categoryName, brand: updated.brand, sellingPrice: updated.selling_price }],
+      });
+    } else if (wasVisible && !isNowVisible) {
+      emitProductEventsToInfoChannel({
+        unavailable: [{ sku: updated.sku, name: updated.name, categoryName, brand: updated.brand, sellingPrice: updated.selling_price }],
+      });
+    }
+  } catch {
+    // Non-fatal channel broadcast failure
+  }
 
   recordAuditLog({
     actorId: actor.id,
@@ -692,7 +777,9 @@ export function deleteProductSafely(
   actor: { id: string; role: string }
 ): { deleted: boolean; sku: string; message: string } {
   const db = getDb();
-  const existing = db.prepare('SELECT * FROM products WHERE id = ?').get(id) as ProductRow | undefined;
+  const existing = db
+    .prepare('SELECT p.*, c.name as category_name FROM products p LEFT JOIN categories c ON c.id = p.category_id WHERE p.id = ?')
+    .get(id) as (ProductRow & { category_name?: string | null }) | undefined;
   if (!existing) throw new Error('Produk tidak ditemukan');
 
   const txCount = (
@@ -711,6 +798,24 @@ export function deleteProductSafely(
       reconcileCategoriesByProducts(txDb, new Date().toISOString(), [existing.category_id]);
     }
   });
+
+  if (existing.status === 'ACTIVE' && existing.is_available === 1) {
+    try {
+      emitProductEventsToInfoChannel({
+        unavailable: [
+          {
+            sku: existing.sku,
+            name: existing.name,
+            categoryName: existing.category_name ?? null,
+            brand: existing.brand,
+            sellingPrice: existing.selling_price,
+          },
+        ],
+      });
+    } catch {
+      // Non-fatal channel broadcast failure
+    }
+  }
 
   recordAuditLog({
     actorId: actor.id,

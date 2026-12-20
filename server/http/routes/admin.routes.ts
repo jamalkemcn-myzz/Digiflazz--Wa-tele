@@ -79,6 +79,14 @@ import { listAuditLogs } from '../../services/audit.service';
 import { getNotificationQueueStats } from '../../services/notification.service';
 import { runDatabaseBackup, listBackupFiles, listBackupLogs } from '../../services/backup.service';
 import {
+  getCustomerChannelsOverview,
+  getEffectiveInfoChatId,
+  getEffectivePricelistChatId,
+  sendDailyPricelistBroadcast,
+  sendInfoChannelTestMessage,
+  updateCustomerChannelsConfig,
+} from '../../services/customer-channel.service';
+import {
   listAdmins,
   createAdmin,
   updateAdminRole,
@@ -698,6 +706,8 @@ adminRouter.get('/bots/status', requirePermission('bots:read'), (_req: Request, 
     telegram: {
       ...summaryChannels.telegram,
       outboundIpLog: summaryChannels.telegram.outboundIpLog || ipOverride?.platform === 'TELEGRAM',
+      infoChannel: Boolean(getEffectiveInfoChatId().chatId),
+      pricelistChannel: Boolean(getEffectivePricelistChatId().chatId),
     },
   };
   res.json({
@@ -843,8 +853,51 @@ adminRouter.get('/settings', requirePermission('settings:read'), (_req: Request,
       admins: listAdmins(),
       referral: getReferralAdminOverview(15),
       loyalty: getLoyaltyAdminOverview(),
+      customerChannels: getCustomerChannelsOverview(),
     },
   });
+});
+
+adminRouter.put('/settings/customer-channels', requirePermission('settings:write'), (req: Request, res: Response, next) => {
+  try {
+    const overview = updateCustomerChannelsConfig(
+      {
+        infoChatId: req.body?.infoChatId,
+        infoChannelInviteUrl: req.body?.infoChannelInviteUrl,
+        requireInfoJoin:
+          typeof req.body?.requireInfoJoin === 'boolean' ? req.body.requireInfoJoin : undefined,
+        pricelistChatId: req.body?.pricelistChatId,
+        notifyMaintenance:
+          typeof req.body?.notifyMaintenance === 'boolean' ? req.body.notifyMaintenance : undefined,
+        notifyNewProducts:
+          typeof req.body?.notifyNewProducts === 'boolean' ? req.body.notifyNewProducts : undefined,
+        notifyUnavailableProducts:
+          typeof req.body?.notifyUnavailableProducts === 'boolean' ? req.body.notifyUnavailableProducts : undefined,
+        notifyRestoredProducts:
+          typeof req.body?.notifyRestoredProducts === 'boolean' ? req.body.notifyRestoredProducts : undefined,
+        notifyPriceChanges:
+          typeof req.body?.notifyPriceChanges === 'boolean' ? req.body.notifyPriceChanges : undefined,
+        dailyPricelistEnabled:
+          typeof req.body?.dailyPricelistEnabled === 'boolean' ? req.body.dailyPricelistEnabled : undefined,
+        dailyPricelistTime: req.body?.dailyPricelistTime,
+      },
+      { id: req.admin!.username, role: req.admin!.role }
+    );
+    centralScheduler.rescheduleDailyPricelist();
+    res.json({ ok: true, data: overview });
+  } catch (err) {
+    next(err);
+  }
+});
+
+adminRouter.post('/settings/customer-channels/send-pricelist', requirePermission('settings:write'), async (_req: Request, res: Response) => {
+  const result = await sendDailyPricelistBroadcast('MANUAL');
+  res.status(result.ok ? 200 : 400).json({ ok: result.ok, data: result, error: result.errorMessage });
+});
+
+adminRouter.post('/settings/customer-channels/test-info', requirePermission('settings:write'), async (_req: Request, res: Response) => {
+  const result = await sendInfoChannelTestMessage();
+  res.status(result.ok ? 200 : 400).json({ ok: result.ok, data: result, error: result.errorMessage });
 });
 
 adminRouter.get('/loyalty', requirePermission('settings:read'), (_req: Request, res: Response) => {

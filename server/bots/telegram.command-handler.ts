@@ -1,6 +1,7 @@
 import { Markup, type Telegraf, type Context } from 'telegraf';
 import { getEffectivePermissions, type AdminRole } from '../domain/rbac';
 import { config } from '../config/env';
+import { logger } from '../logging/logger';
 import {
   listActiveCatalogCategories,
   getCategoryById,
@@ -75,7 +76,16 @@ import {
   getCustomerReferredFriendsPaginated,
   getReferralConfig,
 } from '../services/referral.service';
-import { sendTelegramQrisInvoice, deleteTelegramMessageSafely } from './telegram.notification.service';
+import {
+  getEffectiveInfoChatId,
+  isInfoChannelForceJoinActive,
+  resolveInfoChannelJoinUrl,
+} from '../services/customer-channel.service';
+import {
+  sendTelegramQrisInvoice,
+  deleteTelegramMessageSafely,
+  parseTelegramTarget,
+} from './telegram.notification.service';
 import {
   acquireOrderExecutionLock,
   clearBotSession,
@@ -155,6 +165,10 @@ export interface TelegramReplyTransport {
     chatId: string | number,
     messageThreadId: number
   ): Promise<boolean>;
+  checkChannelMember?(
+    chatId: string | number,
+    userId: string | number
+  ): Promise<{ status: string; isMember?: boolean } | null>;
 }
 
 export interface TelegramDispatchContext {
@@ -223,6 +237,140 @@ export function pruneTelegramRateLimits(now = Date.now()): number {
     }
   }
   return evicted;
+}
+
+const PENDING_START_REF_TTL_MS = 30 * 60 * 1000;
+const MAX_PENDING_START_REFS = 1500;
+const pendingStartRefMap = new Map<string, { refCode: string; savedAt: number }>();
+
+function prunePendingStartRefs(now = Date.now()): void {
+  for (const [uid, entry] of pendingStartRefMap) {
+    if (now - entry.savedAt > PENDING_START_REF_TTL_MS) {
+      pendingStartRefMap.delete(uid);
+    }
+  }
+}
+
+export function savePendingReferralPayload(userId: string, refCode: string): void {
+  const clean = refCode.trim();
+  if (!clean) return;
+  const now = Date.now();
+  if (pendingStartRefMap.size >= MAX_PENDING_START_REFS) {
+    prunePendingStartRefs(now);
+  }
+  pendingStartRefMap.set(userId, { refCode: clean, savedAt: now });
+}
+
+export function consumePendingReferralPayload(userId: string): string | null {
+  const entry = pendingStartRefMap.get(userId);
+  if (!entry) return null;
+  pendingStartRefMap.delete(userId);
+  if (Date.now() - entry.savedAt > PENDING_START_REF_TTL_MS) return null;
+  return entry.refCode;
+}
+
+export function applyTelegramReferralStart(params: {
+  userId: string;
+  username?: string | null;
+  rawCode: string;
+}): string | null {
+  const resolved = resolveOrCreateCustomer({
+    platform: 'TELEGRAM',
+    platformUserId: params.userId,
+    platformUsername: params.username ?? null,
+  });
+  const claimRes = claimReferralCode({
+    customerId: resolved.customer.id,
+    rawCode: params.rawCode,
+  });
+  if (claimRes.ok) {
+    return claimRes.alreadyBound
+      ? `🤝 Tautan referral aktif: Anda terhubung dengan pengundang *${claimRes.referrerDisplayId}* (\`${claimRes.referralCode}\`).`
+      : `✅ *Undangan Referral Diterima!* Akun Anda terhubung ke pengundang *${claimRes.referrerDisplayId}* (\`${claimRes.referralCode}\`).`;
+  }
+  if (claimRes.errorMessage) {
+    return `ℹ️ *Catatan Referral:* ${claimRes.errorMessage}`;
+  }
+  return null;
+}
+
+export function isTelegramChannelMemberStatus(member: { status: string; isMember?: boolean }): boolean {
+  if (
+    member.status === 'creator' ||
+    member.status === 'administrator' ||
+    member.status === 'member'
+  ) {
+    return true;
+  }
+  if (member.status === 'restricted' && member.isMember === true) {
+    return true;
+  }
+  return false;
+}
+
+export async function ensureInfoChannelMembership(
+  transport: TelegramReplyTransport,
+  params: {
+    userId: string;
+    dryRun?: boolean;
+    pendingReferralCode?: string | null;
+    silentWhenUnjoined?: boolean;
+    isAdminOverride?: boolean;
+  }
+): Promise<{ allowed: boolean; checked: boolean; missingBotPermission?: boolean }> {
+  if (params.dryRun) return { allowed: true, checked: false };
+  if (!isInfoChannelForceJoinActive()) return { allowed: true, checked: false };
+  if (params.isAdminOverride || resolveAdminByPlatform('TELEGRAM', params.userId)) {
+    return { allowed: true, checked: false };
+  }
+  if (!transport.checkChannelMember) {
+    return { allowed: true, checked: false };
+  }
+
+  const effectiveTarget = getEffectiveInfoChatId().chatId;
+  if (!effectiveTarget) return { allowed: true, checked: false };
+
+  const targetChatId = parseTelegramTarget(effectiveTarget).chatId;
+  let member: { status: string; isMember?: boolean } | null = null;
+  try {
+    member = await transport.checkChannelMember(targetChatId, params.userId);
+  } catch {
+    member = null;
+  }
+
+  // Fail-open if bot cannot verify membership (e.g. bot not admin in channel yet)
+  if (!member) {
+    return { allowed: true, checked: false, missingBotPermission: true };
+  }
+
+  if (isTelegramChannelMemberStatus(member)) {
+    return { allowed: true, checked: true };
+  }
+
+  if (params.pendingReferralCode) {
+    savePendingReferralPayload(params.userId, params.pendingReferralCode);
+  }
+
+  if (!params.silentWhenUnjoined) {
+    const joinUrl = resolveInfoChannelJoinUrl();
+    const buttons: TelegramInlineButton[][] = [];
+    if (joinUrl) {
+      buttons.push([{ text: '📢 Gabung Saluran Info', url: joinUrl }]);
+    }
+    buttons.push([{ text: '✅ Saya Sudah Gabung', callbackData: 'CHECK_INFO_JOIN' }]);
+
+    await transport.reply(
+      `📢 *Gabung Saluran Info Dulu Yuk!*\n\n` +
+        `Untuk mulai menggunakan layanan dan mendapatkan info pembaruan produk serta maintenance terbaru di *${config.shopName}*, silakan bergabung ke *Saluran Info* resmi kami terlebih dahulu.\n\n` +
+        (joinUrl
+          ? `1. Tap *Gabung Saluran Info* di bawah.\n2. Setelah bergabung, tap *Saya Sudah Gabung*.`
+          : `1. Bergabung ke saluran resmi kami (${targetChatId}).\n2. Setelah bergabung, tap *Saya Sudah Gabung*.`) +
+        (params.pendingReferralCode ? `\n\n_Tenang, kode referral undangan Anda tetap kami simpan otomatis._` : ''),
+      buttons
+    );
+  }
+
+  return { allowed: false, checked: true };
 }
 
 function checkTgRateLimit(userId: number, max = 25, windowMs = 60_000): boolean {
@@ -299,7 +447,7 @@ export function createTelegrafForumTransportHelpers(
   bot: Telegraf
 ): Pick<
   TelegramReplyTransport,
-  'sendToChat' | 'sendPhoto' | 'createForumTopic' | 'closeForumTopic'
+  'sendToChat' | 'sendPhoto' | 'createForumTopic' | 'closeForumTopic' | 'checkChannelMember'
 > {
   return {
     async sendToChat(targetChatId, text, opts) {
@@ -363,6 +511,27 @@ export function createTelegrafForumTransportHelpers(
         return true;
       } catch {
         return false;
+      }
+    },
+    async checkChannelMember(targetChatId, targetUserId) {
+      try {
+        const numericUserId = Number(targetUserId);
+        if (!Number.isFinite(numericUserId)) return null;
+        const member = await bot.telegram.getChatMember(targetChatId, numericUserId);
+        const isMember =
+          'is_member' in member && typeof member.is_member === 'boolean'
+            ? member.is_member
+            : undefined;
+        return { status: member.status, isMember };
+      } catch (err) {
+        logger.warn('Failed to verify Telegram Info channel membership (fail-open)', {
+          service: 'telegram',
+          details: {
+            targetChatId: String(targetChatId),
+            error: err instanceof Error ? err.message : 'getChatMember error',
+          },
+        });
+        return null;
       }
     },
   };
@@ -2855,6 +3024,40 @@ export async function dispatchTelegramCommand(
     return;
   }
 
+  const INFO_JOIN_GATED_COMMANDS = new Set([
+    'start',
+    'menu',
+    'produk',
+    'kategori',
+    'cari',
+    'pulsa',
+    'beli',
+    'order',
+    'voucher',
+    'redeem',
+    'profil',
+    'profile',
+    'referral',
+    'reff',
+    'ref',
+  ]);
+  if (
+    (!input.chatType || input.chatType === 'private') &&
+    INFO_JOIN_GATED_COMMANDS.has(cmd) &&
+    !dryRun
+  ) {
+    const startRefCode = cmd === 'start' ? extractReferralStartPayload(args) : null;
+    const gate = await ensureInfoChannelMembership(transport, {
+      userId: input.userId,
+      dryRun,
+      pendingReferralCode: startRefCode,
+      isAdminOverride: Boolean(resolveAdmin()),
+    });
+    if (!gate.allowed) {
+      return;
+    }
+  }
+
   if (cmd === 'start' || cmd === 'menu' || cmd === 'bantuan' || cmd === 'help') {
     if (cmd === 'bantuan' || cmd === 'help') {
       clearBotSession('TELEGRAM', input.userId, dryRun);
@@ -2866,22 +3069,11 @@ export async function dispatchTelegramCommand(
     if (cmd === 'start' && !dryRun) {
       const startRefCode = extractReferralStartPayload(args);
       if (startRefCode) {
-        const resolved = resolveOrCreateCustomer({
-          platform: 'TELEGRAM',
-          platformUserId: input.userId,
-          platformUsername: input.username ?? null,
-        });
-        const claimRes = claimReferralCode({
-          customerId: resolved.customer.id,
+        referralBanner = applyTelegramReferralStart({
+          userId: input.userId,
+          username: input.username,
           rawCode: startRefCode,
         });
-        if (claimRes.ok) {
-          referralBanner = claimRes.alreadyBound
-            ? `🤝 Tautan referral aktif: Anda terhubung dengan pengundang *${claimRes.referrerDisplayId}* (\`${claimRes.referralCode}\`).`
-            : `✅ *Undangan Referral Diterima!* Akun Anda terhubung ke pengundang *${claimRes.referrerDisplayId}* (\`${claimRes.referralCode}\`).`;
-        } else if (claimRes.errorMessage) {
-          referralBanner = `ℹ️ *Catatan Referral:* ${claimRes.errorMessage}`;
-        }
       }
     }
 

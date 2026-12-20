@@ -157,6 +157,9 @@ export interface SafeConfigSummary {
       failedLog?: boolean;
       testimony?: boolean;
       outboundIpLog?: boolean;
+      backupLog?: boolean;
+      infoChannel?: boolean;
+      pricelistChannel?: boolean;
     };
   };
 }
@@ -489,4 +492,32 @@ export interface LoyaltyAdminOverview {
     totalRedeemedPoints: number;
     tierCounts: Record<LoyaltyTier, number>;
   };
+}
+
+export interface CustomerChannelsConfig {
+  infoChatId: string;
+  infoChannelInviteUrl: string;
+  requireInfoJoin: boolean;
+  pricelistChatId: string;
+  notifyMaintenance: boolean;
+  notifyNewProducts: boolean;
+  notifyUnavailableProducts: boolean;
+  notifyRestoredProducts: boolean;
+  notifyPriceChanges: boolean;
+  dailyPricelistEnabled: boolean;
+  dailyPricelistTime: string;
+  updatedAt: string | null;
+}
+
+export interface CustomerChannelsOverview {
+  config: CustomerChannelsConfig;
+  effective: {
+    infoChatId: string | null;
+    infoSource: 'SETTING' | 'ENV' | 'UNCONFIGURED';
+    infoJoinUrl: string | null;
+    forceJoinActive: boolean;
+    pricelistChatId: string | null;
+    pricelistSource: 'SETTING' | 'ENV' | 'UNCONFIGURED';
+  };
+  lastDailyPricelistSentAt: string | null;
 }

@@ -377,6 +377,24 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify(payload),
     }),
+  updateCustomerChannelsConfig: (payload: Partial<import('../types/admin').CustomerChannelsConfig>) =>
+    requestJson<{ ok: true; data: import('../types/admin').CustomerChannelsOverview }>(
+      '/api/admin/settings/customer-channels',
+      {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      }
+    ),
+  sendDailyPricelistNow: () =>
+    requestJson<{ ok: boolean; data: { ok: boolean; chunksSent: number; errorMessage?: string } }>(
+      '/api/admin/settings/customer-channels/send-pricelist',
+      { method: 'POST' }
+    ),
+  testInfoChannel: () =>
+    requestJson<{ ok: boolean; data: { ok: boolean; errorMessage?: string } }>(
+      '/api/admin/settings/customer-channels/test-info',
+      { method: 'POST' }
+    ),
   runBackup: () => requestJson<{ ok: true; data: any }>('/api/admin/backups/run', { method: 'POST' }),
   createAdmin: (payload: {
     name: string;

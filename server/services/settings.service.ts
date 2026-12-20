@@ -2,6 +2,7 @@ import cron from 'node-cron';
 import { config } from '../config/env';
 import { getDb, withTransaction } from '../database/connection';
 import { recordAuditLog } from './audit.service';
+import { emitMaintenanceInfoToChannel } from './customer-channel.service';
 
 export type ProductAutoRefreshMode = 'DISABLED' | 'INTERVAL' | 'DAILY_TIME' | 'CRON';
 
@@ -71,6 +72,7 @@ export function setMaintenanceMode(
   actor: { id: string; role: string },
   reason?: string
 ): boolean {
+  const previous = isMaintenanceMode();
   const now = new Date().toISOString();
   withTransaction((txDb) => {
     txDb
@@ -90,6 +92,14 @@ export function setMaintenanceMode(
     targetId: 'maintenance_mode',
     details: { enabled, reason: reason || null },
   });
+
+  if (previous !== enabled) {
+    try {
+      emitMaintenanceInfoToChannel(enabled);
+    } catch {
+      // Non-fatal channel broadcast failure
+    }
+  }
 
   return enabled;
 }

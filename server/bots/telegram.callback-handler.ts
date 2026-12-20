@@ -75,6 +75,9 @@ import {
   executeTelegramOrder,
   handleTelegramOrderCancellation,
   createTelegrafForumTransportHelpers,
+  ensureInfoChannelMembership,
+  consumePendingReferralPayload,
+  applyTelegramReferralStart,
   toMarkupKeyboard,
   toTelegramHtml,
   extractTelegramUserMeta,
@@ -128,6 +131,77 @@ export async function dispatchTelegramCallback(
   if (!data) {
     if (transport.answerCbQuery) await transport.answerCbQuery();
     return;
+  }
+
+  if (data === 'CHECK_INFO_JOIN') {
+    const userId = input.userId || 'guest';
+    const check = await ensureInfoChannelMembership(transport, {
+      userId,
+      dryRun,
+      silentWhenUnjoined: true,
+    });
+    if (!check.allowed) {
+      if (transport.answerCbQuery) {
+        await transport.answerCbQuery(
+          'Kakak belum bergabung ke Saluran Info. Silakan gabung dulu ya.',
+          true
+        );
+      }
+      return;
+    }
+    if (transport.answerCbQuery) {
+      await transport.answerCbQuery('Terima kasih sudah bergabung! Selamat datang 🙌', false);
+    }
+    let referralBanner: string | null = null;
+    if (!dryRun) {
+      const pendingRef = consumePendingReferralPayload(userId);
+      if (pendingRef) {
+        referralBanner = applyTelegramReferralStart({
+          userId,
+          username: input.username,
+          rawCode: pendingRef,
+        });
+      }
+    }
+    await sendTelegramMainMenu(
+      transport,
+      userId,
+      input.username,
+      dryRun,
+      input.displayName,
+      options?.demoAdmin,
+      referralBanner
+    );
+    return;
+  }
+
+  const shouldGateCallback =
+    !dryRun &&
+    Boolean(input.userId) &&
+    (data === 'MAIN_MENU' ||
+      data === 'CAT_LIST' ||
+      data.startsWith('CAT_') ||
+      data.startsWith('PROD_') ||
+      data.startsWith('BRAND_') ||
+      data.startsWith('SERIES_') ||
+      data.startsWith('DUR_') ||
+      data.startsWith('BUY_SKU_') ||
+      data === 'CONFIRM_ORDER' ||
+      data === 'CONFIRM_ORDER_BALANCE' ||
+      data === 'TOGGLE_ORDER_POINTS' ||
+      data === 'CARI_PRODUK' ||
+      data === 'REDEEM_VOUCHER');
+  if (shouldGateCallback && input.userId) {
+    const gate = await ensureInfoChannelMembership(transport, {
+      userId: input.userId,
+      dryRun,
+    });
+    if (!gate.allowed) {
+      if (transport.answerCbQuery) {
+        await transport.answerCbQuery('Silakan gabung Saluran Info terlebih dahulu.', true);
+      }
+      return;
+    }
   }
 
   if (data === 'TOGGLE_ORDER_POINTS') {
@@ -1542,7 +1616,8 @@ export function registerTelegramCallbacks(bot: Telegraf): void {
       data.startsWith('CPN_REJ_') ||
       data.startsWith('GRP_RETRY_') ||
       data.startsWith('GRP_ADJ_') ||
-      data.startsWith('ADMIN_TKT_CLOSE_');
+      data.startsWith('ADMIN_TKT_CLOSE_') ||
+      data === 'CHECK_INFO_JOIN';
 
     let isChatAdmin = false;
     if (data.startsWith('ADMIN_TKT_CLOSE_') && ctx.from && chatId !== undefined) {

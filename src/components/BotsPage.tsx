@@ -311,6 +311,22 @@ export function BotsPage({ permissions }: { permissions: string[] }) {
                 waReady: false,
                 tgReady: status.logChannels.telegram?.backupLog,
               },
+              {
+                title: '8. Saluran Info Member',
+                desc: 'Update otomatis maintenance, produk baru, produk nonaktif/tidak tersedia, & kembali tersedia (Telegram)',
+                waKey: '-',
+                tgKey: 'TELEGRAM_INFO_CHAT_ID',
+                waReady: false,
+                tgReady: status.logChannels.telegram?.infoChannel,
+              },
+              {
+                title: '9. Saluran Pricelist Member',
+                desc: 'Update harga harian terjadwal & otomatis saat ada perubahan harga produk (Telegram)',
+                waKey: '-',
+                tgKey: 'TELEGRAM_PRICELIST_CHAT_ID',
+                waReady: false,
+                tgReady: status.logChannels.telegram?.pricelistChannel,
+              },
             ].map((ch) => (
               <div key={ch.title} className="p-3.5 rounded-lg bg-[#0f1727] border border-[#1f2b42] space-y-2">
                 <div>
