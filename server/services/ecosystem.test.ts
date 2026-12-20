@@ -9377,7 +9377,8 @@ test('68. Saluran Info & Saluran Pricelist emit maintenance, product changes (no
       };
     };
     const priceText = pricePayload.text;
-    assert.match(priceText, /CH_KEEP/);
+    assert.doesNotMatch(priceText, /CH_KEEP/);
+    assert.doesNotMatch(priceText, /Ketuk kode/i);
     assert.match(priceText, /Produk Tetap Uji/);
     assert.match(priceText, /12\.500/);
     assert.match(priceText, /\+Rp1\.500/);
@@ -9649,15 +9650,53 @@ test('Customer channel Dark Slate cards, _italic_ HTML fix, brand grouping, and 
     assert.ok(brandCards.some((c) => c.renderSpec.type === 'PRICELIST_CARD' && c.renderSpec.brandName === 'XL'));
     assert.ok(!brandCards.some((c) => c.renderSpec.type === 'PRICELIST_CARD' && c.renderSpec.brandName === 'SecretBrand'));
 
-    // 4. Lightweight renderSpec stored in notification_jobs (no raw PNG base64 in SQLite)
+    // 4. Data sub-series hierarchy (Data | XL | FlexMax) & full product-name captions with no SKU or "+X kode lainnya"
+    const catData = Number(
+      db
+        .prepare("INSERT INTO categories (name, slug, status, created_at, updated_at) VALUES (?, ?, 'ACTIVE', ?, ?)")
+        .run('Paket Data Uji', 'paket-data-uji', now, now).lastInsertRowid
+    );
+    const dataSkus: string[] = [];
+    for (let i = 1; i <= 16; i++) {
+      const sku = `UJI-FLX-${i}`;
+      dataSkus.push(sku);
+      db.prepare(
+        `INSERT INTO products (sku, name, category_id, brand, type, supplier_price, selling_price, status, is_available, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'ACTIVE', 1, ?, ?)`
+      ).run(sku, `XL FlexMax ${i * 5}GB 30 Hari`, catData, 'XL', 'Umum', 20000 + i * 1000, 22000 + i * 1000, now, now);
+    }
+
+    const { resolveProductSeries } = await import('./customer-channel.service');
+    assert.equal(resolveProductSeries('Paket Data', 'XL', 'Umum', 'XL Xtra Combo FlexMax 25GB 30 Hari'), 'FlexMax');
+    assert.equal(resolveProductSeries('Paket Data', 'Telkomsel', '', 'Telkomsel Combo Sakti 15GB'), 'Combo Sakti');
+    assert.equal(resolveProductSeries('Paket Data', 'Indosat', 'Freedom Internet', 'Indosat 10GB'), 'Freedom Internet');
+    assert.equal(resolveProductSeries('Pulsa', 'Telkomsel', 'Umum', 'Telkomsel 10.000'), '');
+
+    const flexCards = buildDailyPricelistCards();
+    const flexCard = flexCards.find(
+      (c) => c.renderSpec.type === 'PRICELIST_CARD' && c.renderSpec.brandName === 'XL' && c.renderSpec.seriesName === 'FlexMax'
+    );
+    assert.ok(flexCard, 'Expected Data | XL | FlexMax card');
+    assert.doesNotMatch(flexCard.caption, /kode lainnya/i);
+    assert.doesNotMatch(flexCard.caption, /UJI-FLX-/);
+    assert.match(flexCard.caption, /XL FlexMax 5GB 30 Hari/);
+    assert.match(flexCard.caption, /XL FlexMax 80GB 30 Hari/);
+    assert.ok(flexCard.caption.length <= 1024, `Caption exceeded 1024 chars: ${flexCard.caption.length}`);
+
+    // 5. Lightweight renderSpec stored in notification_jobs (no raw PNG base64 in SQLite, NO buttons on Info channel)
     db.prepare("DELETE FROM notification_jobs WHERE message_type IN ('INFO_CHANNEL', 'PRICELIST_CHANNEL')").run();
     assert.equal(emitMaintenanceInfoToChannel(true, 'card-test-1'), true);
     const infoJob = db
       .prepare("SELECT payload_json FROM notification_jobs WHERE message_type = 'INFO_CHANNEL' ORDER BY id DESC LIMIT 1")
       .get() as { payload_json: string };
-    const parsedInfo = JSON.parse(infoJob.payload_json) as { renderSpec?: { type: string; variant?: string }; text: string };
+    const parsedInfo = JSON.parse(infoJob.payload_json) as {
+      renderSpec?: { type: string; variant?: string };
+      text: string;
+      buttons?: unknown;
+    };
     assert.equal(parsedInfo.renderSpec?.type, 'INFO_CARD');
     assert.equal(parsedInfo.renderSpec?.variant, 'MAINTENANCE_ON');
+    assert.equal(parsedInfo.buttons, undefined, 'Saluran Info must NOT have Order button');
     assert.ok(!infoJob.payload_json.includes('data:image/png;base64'));
     assert.doesNotMatch(parsedInfo.text, /margin|modal|supplier|digiflazz|dihapus/i);
 
@@ -9682,15 +9721,16 @@ test('Customer channel Dark Slate cards, _italic_ HTML fix, brand grouping, and 
       .get() as { payload_json: string };
     const parsedChg = JSON.parse(chgJob.payload_json) as { renderSpec?: { type: string }; text: string };
     assert.equal(parsedChg.renderSpec?.type, 'PRICE_CHANGES_CARD');
-    assert.match(parsedChg.text, /`UJI-TSEL5`/);
+    assert.doesNotMatch(parsedChg.text, /UJI-TSEL5/);
+    assert.match(parsedChg.text, /Telkomsel Uji 5\.000/);
 
-    // 5. Render real Dark Slate PNGs cleanly
+    // 6. Render real compact Dark Slate PNGs cleanly via isolated child-process worker
     const pngMaint = await renderCustomerChannelPreview('info-maintenance');
     const pngProd = await renderCustomerChannelPreview('info-product');
     const pngPl = await renderCustomerChannelPreview('pricelist');
     const pngChg = await renderCustomerChannelPreview('price-changes');
     for (const buf of [pngMaint, pngProd, pngPl, pngChg]) {
-      assert.ok(buf.length > 10_000, `Expected substantial PNG buffer, got ${buf.length}`);
+      assert.ok(buf.length > 5_000, `Expected substantial PNG buffer, got ${buf.length}`);
       assert.equal(buf[0], 0x89);
       assert.equal(buf[1], 0x50);
       assert.equal(buf[2], 0x4e);
@@ -9698,8 +9738,13 @@ test('Customer channel Dark Slate cards, _italic_ HTML fix, brand grouping, and 
     }
 
     // Cleanup test rows
-    db.prepare("DELETE FROM products WHERE sku IN ('UJI-TSEL5', 'UJI-XL5', 'UJI-HID1')").run();
-    db.prepare('DELETE FROM categories WHERE id IN (?, ?)').run(catA, catB);
+    db.prepare(`DELETE FROM products WHERE sku IN (${['UJI-TSEL5', 'UJI-XL5', 'UJI-HID1', ...dataSkus].map(() => '?').join(',')})`).run(
+      'UJI-TSEL5',
+      'UJI-XL5',
+      'UJI-HID1',
+      ...dataSkus
+    );
+    db.prepare('DELETE FROM categories WHERE id IN (?, ?, ?)').run(catA, catB, catData);
     db.prepare("DELETE FROM notification_jobs WHERE message_type IN ('INFO_CHANNEL', 'PRICELIST_CHANNEL')").run();
   } finally {
     config.telegram.enabled = prevTgEnabled;

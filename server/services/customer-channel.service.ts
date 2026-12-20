@@ -71,8 +71,9 @@ const TIME_PATTERN = /^([01]\d|2[0-3]):([0-5]\d)$/;
 const MAX_ITEMS_PER_INFO_SECTION = 25;
 // Stay comfortably under sendTelegramText's 3200-char limit so pre-numbered (1/N) chunks never double-split.
 const MAX_CHUNK_CHARS = 3100;
-const MAX_PRICELIST_ROWS_PER_CARD = 14;
-const MAX_PRICE_CHANGES_PER_CARD = 10;
+const MAX_PRICELIST_ROWS_PER_CARD = 18;
+const MAX_PRICE_CHANGES_PER_CARD = 12;
+const TELEGRAM_CAPTION_SAFE_LIMIT = 980;
 
 type TelegramInlineButton = Array<Array<{ text: string; callbackData?: string; url?: string }>>;
 
@@ -548,7 +549,6 @@ export function emitMaintenanceInfoToChannel(enabled: boolean, eventId?: string)
   const stamp = formatChannelTimestamp();
   const botHandle = getEffectiveBotDisplayHandle();
   const shopName = resolveBrandCardShopName();
-  const buttons = buildOrderCtaButtons();
 
   const text = enabled
     ? `🛠️ *INFO MAINTENANCE — ${config.shopName}*\n\n` +
@@ -586,14 +586,14 @@ export function emitMaintenanceInfoToChannel(enabled: boolean, eventId?: string)
             ],
         extraNote: enabled
           ? 'Terima kasih atas pengertian dan kesabarannya.'
-          : 'Silakan tekan tombol di bawah untuk mulai bertransaksi.',
+          : 'Layanan sudah siap digunakan kembali melalui bot.',
         timestamp: stamp,
         botHandle,
       }
     : undefined;
 
   const key = `info-maint-${enabled ? 'on' : 'off'}-${eventId || crypto.randomBytes(6).toString('hex')}`;
-  return enqueueToInfoChannel(text, key, { renderSpec, buttons });
+  return enqueueToInfoChannel(text, key, { renderSpec });
 }
 
 export function formatSyncEventsInfoMessage(params: {
@@ -700,8 +700,8 @@ function buildProductEventsInfoCardSpec(params: {
   const totalItems = params.added.length + params.restored.length + params.unavailable.length;
   const extraNote =
     activeKinds === 1 && totalItems > 6
-      ? `+${totalItems - 6} produk lainnya tercantum di caption.`
-      : 'Rincian produk dan kode SKU dapat dilihat pada caption.';
+      ? `Menampilkan 6 dari ${totalItems} produk. Rincian lengkap ada di caption.`
+      : 'Rincian lengkap produk dapat dilihat pada caption.';
 
   return {
     type: 'INFO_CARD',
@@ -748,7 +748,7 @@ export function emitProductEventsToInfoChannel(params: {
     : undefined;
 
   const key = `info-prod-${params.eventKey || crypto.randomBytes(6).toString('hex')}`;
-  return enqueueToInfoChannel(text, key, { renderSpec, buttons: buildOrderCtaButtons() });
+  return enqueueToInfoChannel(text, key, { renderSpec });
 }
 
 function sortPriceChanges(changes: ChannelPriceChangeItem[]): ChannelPriceChangeItem[] {
@@ -789,6 +789,12 @@ export function formatPriceChangesMessage(changes: ChannelPriceChangeItem[]): st
   );
 }
 
+function shortenCaptionName(name: string, maxLen: number): string {
+  const clean = name.replace(/\s+/g, ' ').trim();
+  if (clean.length <= maxLen) return clean;
+  return `${clean.slice(0, Math.max(8, maxLen - 1)).trimEnd()}…`;
+}
+
 function buildPriceChangeCaption(
   pageItems: ChannelPriceChangeItem[],
   page: number,
@@ -798,14 +804,18 @@ function buildPriceChangeCaption(
 ): string {
   const header =
     `*Update Perubahan Harga*${totalPages > 1 ? ` (${page}/${totalPages})` : ''}\n` +
-    `${totalChanges} produk diperbarui · ${timestamp}\n\n` +
-    `Ketuk kode untuk menyalin:`;
-  const lines = pageItems.slice(0, MAX_PRICE_CHANGES_PER_CARD).map((item) => {
+    `${totalChanges} produk diperbarui · ${timestamp}`;
+  const shown = pageItems.slice(0, MAX_PRICE_CHANGES_PER_CARD);
+  const avail = Math.max(180, TELEGRAM_CAPTION_SAFE_LIMIT - header.length - 2);
+  const perLineBudget = Math.floor(avail / Math.max(1, shown.length));
+  const lines = shown.map((item) => {
     const diff = item.newPrice - item.oldPrice;
     const sign = diff < 0 ? '-' : '+';
-    return `• \`${item.sku}\` ${item.name}: *${formatRp(item.newPrice)}* (${sign}${formatRp(Math.abs(diff))})`;
+    const tail = `: *${formatRp(item.newPrice)}* (${sign}${formatRp(Math.abs(diff))})`;
+    const maxName = Math.max(12, perLineBudget - tail.length - 3);
+    return `• ${shortenCaptionName(item.name, maxName)}${tail}`;
   });
-  return `${header}\n${lines.join('\n')}`;
+  return `${header}\n\n${lines.join('\n')}`;
 }
 
 export function emitPriceChangesToPricelistChannel(
@@ -873,9 +883,151 @@ interface ActivePricelistRow {
   sku: string;
   name: string;
   brand: string | null;
+  type: string | null;
   selling_price: number;
   category_id: number;
   category_name: string;
+}
+
+const GENERIC_PRODUCT_TYPES = new Set([
+  '',
+  'umum',
+  'reguler',
+  'regular',
+  'prepaid',
+  'prabayar',
+  'default',
+  'standard',
+  'standar',
+  'lainnya',
+  'other',
+  'data',
+  'paket data',
+  'pulsa',
+  'pulsa reguler',
+  'e-wallet',
+  'ewallet',
+  'token pln',
+  'pln',
+]);
+
+// Known Indonesian telco data/package series ordered longest-first for precise matching
+const DATA_SERIES_PATTERNS: Array<{ pattern: RegExp; label: string }> = [
+  { pattern: /\b(?:xtra\s+combo\s+flex\s*max|flex\s*max)\b/i, label: 'FlexMax' },
+  { pattern: /\bxtra\s+combo\s+flex\b/i, label: 'Xtra Combo Flex' },
+  { pattern: /\bxtra\s+combo\s+mini\b/i, label: 'Xtra Combo Mini' },
+  { pattern: /\bxtra\s+combo\s+plus\b/i, label: 'Xtra Combo Plus' },
+  { pattern: /\bxtra\s+combo\s+vip\b/i, label: 'Xtra Combo VIP' },
+  { pattern: /\bxtra\s+combo\b/i, label: 'Xtra Combo' },
+  { pattern: /\bxtra\s+kuota\b/i, label: 'Xtra Kuota' },
+  { pattern: /\bxtra\s+on\b/i, label: 'Xtra On' },
+  { pattern: /\bcombo\s+sakti\b/i, label: 'Combo Sakti' },
+  { pattern: /\binternet\s+sakti\b/i, label: 'Internet Sakti' },
+  { pattern: /\bsuper\s+seru\b/i, label: 'Super Seru' },
+  { pattern: /\bhot\s*promo\b/i, label: 'HotPromo' },
+  { pattern: /\borbit\b/i, label: 'Orbit' },
+  { pattern: /\bketengan\b/i, label: 'Ketengan' },
+  { pattern: /\bomg!?\b/i, label: 'OMG!' },
+  { pattern: /\bfreedom\s+internet\b/i, label: 'Freedom Internet' },
+  { pattern: /\bfreedom\s+apps\b/i, label: 'Freedom Apps' },
+  { pattern: /\bfreedom\s+combo\b/i, label: 'Freedom Combo' },
+  { pattern: /\bfreedom\s+u\b/i, label: 'Freedom U' },
+  { pattern: /\bfreedom\b/i, label: 'Freedom' },
+  { pattern: /\bsensasi\b/i, label: 'Sensasi' },
+  { pattern: /\byellow\b/i, label: 'Yellow' },
+  { pattern: /\bbronet\b/i, label: 'Bronet' },
+  { pattern: /\bowsem\b/i, label: 'Owsem' },
+  { pattern: /\bwarnet\b/i, label: 'Warnet' },
+  { pattern: /\baigo\b/i, label: 'AIGO' },
+  { pattern: /\bboster\b|\bbooster\b/i, label: 'Booster' },
+  { pattern: /\balways\s*on\b|\baon\b/i, label: 'AlwaysOn' },
+  { pattern: /\bhappy\b/i, label: 'Happy' },
+  { pattern: /\bget\s+more\b/i, label: 'Get More' },
+  { pattern: /\bunlimited\s+nonstop\b/i, label: 'Unlimited Nonstop' },
+  { pattern: /\bnonstop\b/i, label: 'Nonstop' },
+  { pattern: /\bunlimited\b/i, label: 'Unlimited' },
+  { pattern: /\bvolume\b/i, label: 'Volume' },
+  { pattern: /\b1on\b|\b1\s*on\b/i, label: '1ON+' },
+  { pattern: /\broaming\b/i, label: 'Roaming' },
+  { pattern: /\bstream(?:ing)?\b/i, label: 'Streaming' },
+  { pattern: /\bgames?\b/i, label: 'Games' },
+  { pattern: /\bsosmed\b/i, label: 'Sosmed' },
+  { pattern: /\bedu(?:kasi)?\b/i, label: 'Edukasi' },
+  { pattern: /\bmalam\b/i, label: 'Malam' },
+  { pattern: /\bharian\b/i, label: 'Harian' },
+  { pattern: /\bmingguan\b/i, label: 'Mingguan' },
+  { pattern: /\bbulanan\b/i, label: 'Bulanan' },
+  { pattern: /\bmini\b/i, label: 'Mini' },
+  { pattern: /\bflash\b/i, label: 'Flash' },
+  { pattern: /\bmax\b/i, label: 'Max' },
+  { pattern: /\blokal\b/i, label: 'Lokal' },
+  { pattern: /\bnasional\b/i, label: 'Nasional' },
+];
+
+function resolveCategoryDisplayLabel(categoryName: string): string {
+  const clean = categoryName.replace(/\s+/g, ' ').trim();
+  if (/^paket\s+data$/i.test(clean)) return 'Data';
+  return clean || 'Lainnya';
+}
+
+function isDataCategoryName(categoryName: string): boolean {
+  return /\b(data|internet|kuota)\b/i.test(categoryName);
+}
+
+function cleanSeriesTitle(raw: string): string {
+  return raw
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/\b[a-z]/g, (ch) => ch.toUpperCase());
+}
+
+export function resolveProductSeries(
+  categoryName: string,
+  brandName: string,
+  productType: string | null | undefined,
+  productName: string
+): string {
+  const cleanType = (productType || '').replace(/\s+/g, ' ').trim();
+  const typeLower = cleanType.toLowerCase();
+  const catLower = categoryName.trim().toLowerCase();
+  const brandLower = brandName.trim().toLowerCase();
+
+  // 1. Prefer explicit product.type from supplier/DB when it is specific & meaningful
+  if (
+    cleanType &&
+    !GENERIC_PRODUCT_TYPES.has(typeLower) &&
+    typeLower !== catLower &&
+    typeLower !== brandLower
+  ) {
+    return cleanSeriesTitle(cleanType);
+  }
+
+  // 2. For Data / Internet categories, detect clean telco series from product name
+  if (isDataCategoryName(categoryName)) {
+    for (const entry of DATA_SERIES_PATTERNS) {
+      if (entry.pattern.test(productName)) {
+        return entry.label;
+      }
+    }
+    // Lightweight heuristic fallback: strip brand, category words, and numeric quota/price/validity tokens
+    const escapedBrand = brandName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const remainder = productName
+      .replace(new RegExp(`\\b${escapedBrand}\\b`, 'gi'), ' ')
+      .replace(/\b(paket|data|kuota|internet|promo|special|spesial|isi\s+ulang|voucher)\b/gi, ' ')
+      .replace(/\b\d+([.,]\d+)?\s*(gb|mb|kb|tb|hari|hr|day|days|bln|bulan|jam|rb|k)\b/gi, ' ')
+      .replace(/\b(rp\s*)?\d+([.,]\d+)?\b/gi, ' ')
+      .replace(/[()\-+/|.,:]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const words = remainder.split(' ').filter((w) => w.length >= 2 && /[a-z]/i.test(w));
+    if (words.length >= 1 && words.length <= 2) {
+      return cleanSeriesTitle(words.join(' '));
+    }
+    return 'Reguler';
+  }
+
+  // 3. For non-Data categories without specific product.type, keep clean 2-level hierarchy
+  return '';
 }
 
 function queryActivePricelistRows(excludedCategoryIds: number[] = []): ActivePricelistRow[] {
@@ -886,6 +1038,7 @@ function queryActivePricelistRows(excludedCategoryIds: number[] = []): ActivePri
          p.sku,
          p.name,
          p.brand,
+         p.type,
          p.selling_price,
          c.id as category_id,
          COALESCE(c.name, 'Lainnya') as category_name
@@ -903,21 +1056,28 @@ function queryActivePricelistRows(excludedCategoryIds: number[] = []): ActivePri
   return rows.filter((r) => !excludedSet.has(r.category_id));
 }
 
-function groupRowsByCategoryAndBrand(
+function groupRowsByHierarchy(
   rows: ActivePricelistRow[]
-): Map<string, Map<string, ActivePricelistRow[]>> {
-  const byCategory = new Map<string, Map<string, ActivePricelistRow[]>>();
+): Map<string, Map<string, Map<string, ActivePricelistRow[]>>> {
+  const byCategory = new Map<string, Map<string, Map<string, ActivePricelistRow[]>>>();
   for (const row of rows) {
-    const catName = row.category_name;
+    const catName = resolveCategoryDisplayLabel(row.category_name);
     const brandName = (row.brand || '').trim() || 'Lainnya';
+    const seriesName = resolveProductSeries(row.category_name, brandName, row.type, row.name);
+
     let brandsMap = byCategory.get(catName);
     if (!brandsMap) {
-      brandsMap = new Map<string, ActivePricelistRow[]>();
+      brandsMap = new Map<string, Map<string, ActivePricelistRow[]>>();
       byCategory.set(catName, brandsMap);
     }
-    const list = brandsMap.get(brandName) || [];
+    let seriesMap = brandsMap.get(brandName);
+    if (!seriesMap) {
+      seriesMap = new Map<string, ActivePricelistRow[]>();
+      brandsMap.set(brandName, seriesMap);
+    }
+    const list = seriesMap.get(seriesName) || [];
     list.push(row);
-    brandsMap.set(brandName, list);
+    seriesMap.set(seriesName, list);
   }
   return byCategory;
 }
@@ -927,7 +1087,7 @@ export function buildDailyPricelistMessages(): string[] {
   const rows = queryActivePricelistRows(cfg.excludedPricelistCategoryIds);
   if (rows.length === 0) return [];
 
-  const byCategory = groupRowsByCategoryAndBrand(rows);
+  const byCategory = groupRowsByHierarchy(rows);
   const stamp = formatChannelTimestamp();
   const headerBlock =
     `📋 *DAFTAR HARGA TERBARU — ${config.shopName}*\n` +
@@ -936,13 +1096,22 @@ export function buildDailyPricelistMessages(): string[] {
 
   const blocks: string[] = [headerBlock];
   for (const [categoryName, brandsMap] of byCategory.entries()) {
-    const catTotal = Array.from(brandsMap.values()).reduce((sum, list) => sum + list.length, 0);
+    let catTotal = 0;
+    for (const seriesMap of brandsMap.values()) {
+      for (const list of seriesMap.values()) catTotal += list.length;
+    }
     blocks.push(`📂 *${categoryName}* (${catTotal})`);
-    for (const [brandName, items] of brandsMap.entries()) {
-      const showBrandHeading = brandsMap.size > 1 || brandName.toLowerCase() !== categoryName.toLowerCase();
-      const brandHdr = showBrandHeading ? `▸ *${brandName}*` : '';
-      const itemLines = items.map((i) => `• ${i.name} — *${formatRp(i.selling_price)}*`);
-      blocks.push(brandHdr ? `${brandHdr}\n${itemLines.join('\n')}` : itemLines.join('\n'));
+    for (const [brandName, seriesMap] of brandsMap.entries()) {
+      const sortedSeries = Array.from(seriesMap.entries()).sort((a, b) => a[0].localeCompare(b[0], 'id'));
+      for (const [seriesName, items] of sortedSeries) {
+        const showBrandHeading = brandsMap.size > 1 || brandName.toLowerCase() !== categoryName.toLowerCase();
+        const headingParts: string[] = [];
+        if (showBrandHeading) headingParts.push(brandName);
+        if (seriesName) headingParts.push(seriesName);
+        const heading = headingParts.length > 0 ? `▸ *${headingParts.join(' · ')}*` : '';
+        const itemLines = items.map((i) => `• ${i.name} — *${formatRp(i.selling_price)}*`);
+        blocks.push(heading ? `${heading}\n${itemLines.join('\n')}` : itemLines.join('\n'));
+      }
     }
   }
   blocks.push(`${buildInfoFooter()}\n_Harga dapat berubah sewaktu-waktu dan selalu diperbarui otomatis._`);
@@ -959,12 +1128,32 @@ export interface PricelistCardPayload {
   buttons?: TelegramInlineButton;
 }
 
+function buildPricelistCardCaption(
+  headingPath: string,
+  page: number,
+  totalPages: number,
+  timestamp: string,
+  pageItems: ActivePricelistRow[]
+): string {
+  const header =
+    `*${headingPath}*${totalPages > 1 ? ` (${page}/${totalPages})` : ''}\n` +
+    `Update: ${timestamp}`;
+  const avail = Math.max(200, TELEGRAM_CAPTION_SAFE_LIMIT - header.length - 2);
+  const perLineBudget = Math.floor(avail / Math.max(1, pageItems.length));
+  const lines = pageItems.map((it) => {
+    const tail = ` — *${formatRp(it.selling_price)}*`;
+    const maxName = Math.max(12, perLineBudget - tail.length - 3);
+    return `• ${shortenCaptionName(it.name, maxName)}${tail}`;
+  });
+  return `${header}\n\n${lines.join('\n')}`;
+}
+
 export function buildDailyPricelistCards(): PricelistCardPayload[] {
   const cfg = getCustomerChannelsConfig();
   const rows = queryActivePricelistRows(cfg.excludedPricelistCategoryIds);
   if (rows.length === 0) return [];
 
-  const byCategory = groupRowsByCategoryAndBrand(rows);
+  const byCategory = groupRowsByHierarchy(rows);
   const stamp = formatChannelTimestamp();
   const dateShort = formatChannelDateShort();
   const shopName = resolveBrandCardShopName();
@@ -974,16 +1163,25 @@ export function buildDailyPricelistCards(): PricelistCardPayload[] {
   const cards: PricelistCardPayload[] = [];
 
   // 1. Index Summary Card
-  const indexCategories = Array.from(byCategory.entries()).map(([catName, brandsMap]) => ({
-    name: catName,
-    brandCount: brandsMap.size,
-    productCount: Array.from(brandsMap.values()).reduce((sum, list) => sum + list.length, 0),
-  }));
+  const indexCategories = Array.from(byCategory.entries()).map(([catName, brandsMap]) => {
+    let productCount = 0;
+    let seriesCount = 0;
+    for (const seriesMap of brandsMap.values()) {
+      seriesCount += seriesMap.size;
+      for (const list of seriesMap.values()) productCount += list.length;
+    }
+    return {
+      name: catName,
+      brandCount: brandsMap.size,
+      seriesCount,
+      productCount,
+    };
+  });
   const indexCaption =
     `*Daftar Harga Terbaru — ${shopName}*\n` +
     `Update: ${stamp}\n` +
     `Total: *${rows.length} produk* dari *${indexCategories.length} kategori*.\n\n` +
-    `_Geser ke bawah untuk melihat tabel harga lengkap per operator/brand._`;
+    `_Geser ke bawah untuk melihat daftar harga per kategori, operator, dan seri produk._`;
   cards.push({
     renderSpec: {
       type: 'PRICELIST_INDEX_CARD',
@@ -998,40 +1196,44 @@ export function buildDailyPricelistCards(): PricelistCardPayload[] {
     buttons,
   });
 
-  // 2. Category -> Brand Cards (max 14 rows per card)
+  // 2. Category | Brand | Series Cards (max 18 compact single-line rows per card)
   for (const [categoryName, brandsMap] of byCategory.entries()) {
-    for (const [brandName, items] of brandsMap.entries()) {
-      const totalPages = Math.ceil(items.length / MAX_PRICELIST_ROWS_PER_CARD);
-      for (let p = 0; p < totalPages; p++) {
-        const pageItems = items.slice(p * MAX_PRICELIST_ROWS_PER_CARD, (p + 1) * MAX_PRICELIST_ROWS_PER_CARD);
-        const quickCopyLines = pageItems.slice(0, 10).map((it) => `• \`${it.sku}\` — ${formatRp(it.selling_price)}`);
-        const extraHint = pageItems.length > 10 ? `\n_+${pageItems.length - 10} kode lainnya tertera di gambar._` : '';
-        const caption =
-          `*${categoryName} · ${brandName}*${totalPages > 1 ? ` (${p + 1}/${totalPages})` : ''}\n` +
-          `Update: ${stamp}\n\n` +
-          `Ketuk kode untuk menyalin:\n` +
-          `${quickCopyLines.join('\n')}${extraHint}`;
+    for (const [brandName, seriesMap] of brandsMap.entries()) {
+      const sortedSeries = Array.from(seriesMap.entries()).sort((a, b) => a[0].localeCompare(b[0], 'id'));
+      for (const [seriesName, items] of sortedSeries) {
+        const totalPages = Math.ceil(items.length / MAX_PRICELIST_ROWS_PER_CARD);
+        const headingPath = seriesName
+          ? `${categoryName} · ${brandName} · ${seriesName}`
+          : `${categoryName} · ${brandName}`;
 
-        cards.push({
-          renderSpec: {
-            type: 'PRICELIST_CARD',
-            shopName,
-            categoryName,
-            brandName,
-            page: p + 1,
-            totalPages,
-            items: pageItems.map((it) => ({
-              name: it.name,
-              sku: it.sku,
-              sellingPrice: it.selling_price,
-            })),
-            timestamp: stamp,
-            dateShort,
-            botHandle,
-          },
-          caption,
-          buttons: p === totalPages - 1 ? buttons : undefined,
-        });
+        for (let p = 0; p < totalPages; p++) {
+          const pageItems = items.slice(
+            p * MAX_PRICELIST_ROWS_PER_CARD,
+            (p + 1) * MAX_PRICELIST_ROWS_PER_CARD
+          );
+          const caption = buildPricelistCardCaption(headingPath, p + 1, totalPages, stamp, pageItems);
+
+          cards.push({
+            renderSpec: {
+              type: 'PRICELIST_CARD',
+              shopName,
+              categoryName,
+              brandName,
+              ...(seriesName ? { seriesName } : {}),
+              page: p + 1,
+              totalPages,
+              items: pageItems.map((it) => ({
+                name: it.name,
+                sellingPrice: it.selling_price,
+              })),
+              timestamp: stamp,
+              dateShort,
+              botHandle,
+            },
+            caption,
+            buttons: p === totalPages - 1 ? buttons : undefined,
+          });
+        }
       }
     }
   }
@@ -1147,7 +1349,6 @@ export async function sendInfoChannelTestMessage(): Promise<{ ok: boolean; error
 
   enqueueToInfoChannel(text, `info-test-${crypto.randomBytes(5).toString('hex')}`, {
     renderSpec,
-    buttons: buildOrderCtaButtons(),
   });
 
   await processPendingNotifications().catch(() => undefined);
@@ -1195,7 +1396,7 @@ export async function renderCustomerChannelPreview(
         { label: 'XL Xtra Combo Flex S 15GB', value: 'Rp38.900', tone: 'good' },
         { label: 'DANA 50.000', value: 'Rp51.200', tone: 'good' },
       ],
-      extraNote: 'Rincian produk dan kode SKU dapat dilihat pada caption.',
+      extraNote: 'Rincian lengkap produk dapat dilihat pada caption.',
       timestamp: stamp,
       botHandle,
     });
@@ -1230,20 +1431,21 @@ export async function renderCustomerChannelPreview(
   return renderChannelCardPng({
     type: 'PRICELIST_CARD',
     shopName,
-    categoryName: 'Pulsa Reguler',
-    brandName: 'Telkomsel',
+    categoryName: 'Data',
+    brandName: 'XL',
+    seriesName: 'FlexMax',
     page: 1,
     totalPages: 1,
     dateShort,
     timestamp: stamp,
     botHandle,
     items: [
-      { name: 'Telkomsel 5.000', sku: 'TSEL5', sellingPrice: 6200 },
-      { name: 'Telkomsel 10.000', sku: 'TSEL10', sellingPrice: 11150 },
-      { name: 'Telkomsel 20.000', sku: 'TSEL20', sellingPrice: 20900 },
-      { name: 'Telkomsel 25.000', sku: 'TSEL25', sellingPrice: 25850 },
-      { name: 'Telkomsel 50.000', sku: 'TSEL50', sellingPrice: 50400 },
-      { name: 'Telkomsel 100.000', sku: 'TSEL100', sellingPrice: 99500 },
+      { name: 'XL FlexMax 12GB 30 Hari', sellingPrice: 36500 },
+      { name: 'XL FlexMax 25GB 30 Hari', sellingPrice: 58900 },
+      { name: 'XL FlexMax 45GB 30 Hari', sellingPrice: 82500 },
+      { name: 'XL FlexMax 70GB 30 Hari', sellingPrice: 112000 },
+      { name: 'XL FlexMax 100GB 30 Hari', sellingPrice: 148500 },
+      { name: 'XL FlexMax 150GB 30 Hari', sellingPrice: 199000 },
     ],
   });
 }
