@@ -27,7 +27,11 @@ import {
   type CustomerPlatform,
 } from './customer.service';
 import { getGlobalMarginRule, getProductBySkuOrId } from './product.service';
-import { validateAndClaimCouponInTx, previewCouponReadOnly } from './coupon.service';
+import {
+  validateAndClaimCouponInTx,
+  previewCouponReadOnly,
+  releaseCouponUsageForTransactionInTx,
+} from './coupon.service';
 import { isMaintenanceMode } from './settings.service';
 import {
   emitFailedDigiflazzLogToGroups,
@@ -243,6 +247,7 @@ export function transitionTransactionStatus(
         actorId: source,
         actorSource: 'SYSTEM_LOYALTY_REFUND',
       });
+      releaseCouponUsageForTransactionInTx(txDb, transactionId);
     }
 
     return txDb.prepare('SELECT * FROM transactions WHERE transaction_id = ?').get(transactionId) as TransactionRow;

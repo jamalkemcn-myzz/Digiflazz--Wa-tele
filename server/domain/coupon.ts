@@ -54,8 +54,9 @@ export function evaluateCoupon(ctx: CouponValidationContext): CouponCalculationR
     return { valid: false, reason: 'Kuota klaim kupon sudah habis', discountAmount: 0 };
   }
 
-  if (customerUsageCount >= coupon.perCustomerLimit) {
-    return { valid: false, reason: 'Batas penggunaan kupon untuk akun Anda telah tercapai', discountAmount: 0 };
+  // Limit claim dikunci permanen 1x per pengguna
+  if (customerUsageCount >= 1) {
+    return { valid: false, reason: 'Kupon ini hanya dapat digunakan 1× per akun dan sudah pernah Anda pakai', discountAmount: 0 };
   }
 
   if (sellingPrice < coupon.minPurchase) {

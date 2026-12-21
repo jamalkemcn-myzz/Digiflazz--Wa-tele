@@ -141,7 +141,7 @@ function normalizeAndValidateCouponInput(input: CreateCouponInput): CreateCoupon
       input.claimLimit !== null && input.claimLimit !== undefined && Number(input.claimLimit) > 0
         ? Math.round(Number(input.claimLimit))
         : null,
-    perCustomerLimit: Math.max(1, Math.round(Number(input.perCustomerLimit ?? 1) || 1)),
+    perCustomerLimit: 1,
     scopeType: input.scopeType ?? 'ALL',
     scopeId: input.scopeId ?? null,
     startsAt: new Date(startsMs).toISOString(),
@@ -174,7 +174,7 @@ export function createCoupon(
         clean.minPurchase ?? 0,
         clean.maxDiscount ?? null,
         clean.claimLimit ?? null,
-        clean.perCustomerLimit ?? 1,
+        1,
         clean.scopeType ?? 'ALL',
         clean.scopeId ?? null,
         clean.startsAt,
@@ -456,7 +456,7 @@ export function decideCouponRequest(params: {
         parsed.minPurchase ?? 0,
         parsed.maxDiscount ?? null,
         parsed.claimLimit ?? null,
-        parsed.perCustomerLimit ?? 1,
+        1,
         parsed.scopeType ?? 'ALL',
         parsed.scopeId ?? null,
         parsed.startsAt,
@@ -601,32 +601,91 @@ export function updateCoupon(
     const existing = txDb.prepare('SELECT * FROM coupons WHERE id = ?').get(id) as CouponDbRow | undefined;
     if (!existing) throw new Error('Kupon tidak ditemukan');
 
-    const startsAt = input.startsAt ?? existing.starts_at;
-    const expiresAt = input.expiresAt ?? existing.expires_at;
-    if (new Date(expiresAt) <= new Date(startsAt)) {
-      throw new Error('Waktu berakhir kupon harus setelah waktu mulai');
+    const nextName = input.name !== undefined ? String(input.name).trim() : existing.name;
+    if (!nextName) {
+      throw new Error('Nama kupon wajib diisi');
+    }
+
+    const nextDiscountType = input.discountType ?? existing.discount_type;
+    if (nextDiscountType !== 'FIXED' && nextDiscountType !== 'PERCENT') {
+      throw new Error('Jenis diskon wajib FIXED atau PERCENT');
+    }
+
+    const nextDiscountValueRaw =
+      input.discountValue !== undefined ? Number(input.discountValue) : existing.discount_value;
+    if (!Number.isFinite(nextDiscountValueRaw) || nextDiscountValueRaw <= 0) {
+      throw new Error('Nilai diskon harus lebih dari 0');
+    }
+    if (nextDiscountType === 'PERCENT' && nextDiscountValueRaw > 100) {
+      throw new Error('Diskon persentase maksimal 100%');
+    }
+    const nextDiscountValue = Math.round(nextDiscountValueRaw);
+
+    const nextMinPurchaseRaw =
+      input.minPurchase !== undefined ? Number(input.minPurchase) : existing.min_purchase;
+    if (!Number.isFinite(nextMinPurchaseRaw) || nextMinPurchaseRaw < 0) {
+      throw new Error('Minimal pembelian tidak boleh negatif');
+    }
+    const nextMinPurchase = Math.round(nextMinPurchaseRaw);
+
+    let nextMaxDiscount: number | null = existing.max_discount;
+    if (input.maxDiscount !== undefined) {
+      if (input.maxDiscount === null || Number(input.maxDiscount) === 0) {
+        nextMaxDiscount = null;
+      } else {
+        const parsedMax = Number(input.maxDiscount);
+        if (!Number.isFinite(parsedMax) || parsedMax < 0) {
+          throw new Error('Maksimal diskon tidak boleh negatif');
+        }
+        nextMaxDiscount = Math.round(parsedMax);
+      }
+    }
+
+    let nextClaimLimit: number | null = existing.claim_limit;
+    if (input.claimLimit !== undefined) {
+      if (input.claimLimit === null || Number(input.claimLimit) === 0) {
+        nextClaimLimit = null;
+      } else {
+        const parsedLimit = Number(input.claimLimit);
+        if (!Number.isFinite(parsedLimit) || parsedLimit < 1) {
+          throw new Error('Batas klaim minimal 1');
+        }
+        nextClaimLimit = Math.round(parsedLimit);
+      }
+    }
+
+    const nextStatus = input.status ?? existing.status;
+    if (nextStatus !== 'ACTIVE' && nextStatus !== 'INACTIVE') {
+      throw new Error('Status kupon wajib ACTIVE atau INACTIVE');
+    }
+
+    const startsAtRaw = input.startsAt ?? existing.starts_at;
+    const expiresAtRaw = input.expiresAt ?? existing.expires_at;
+    const startsMs = new Date(startsAtRaw).getTime();
+    const expiresMs = new Date(expiresAtRaw).getTime();
+    if (!Number.isFinite(startsMs) || !Number.isFinite(expiresMs) || expiresMs <= startsMs) {
+      throw new Error('Waktu berakhir kupon harus lebih besar dari waktu mulai');
     }
 
     txDb
       .prepare(
         `UPDATE coupons
          SET name = ?, description = ?, discount_type = ?, discount_value = ?, min_purchase = ?,
-             max_discount = ?, claim_limit = ?, per_customer_limit = ?, starts_at = ?, expires_at = ?,
+             max_discount = ?, claim_limit = ?, per_customer_limit = 1, starts_at = ?, expires_at = ?,
              status = ?, updated_at = ?
          WHERE id = ?`
       )
       .run(
-        input.name !== undefined ? input.name.trim() : existing.name,
+        nextName,
         input.description !== undefined ? input.description : existing.description,
-        input.discountType ?? existing.discount_type,
-        input.discountValue ?? existing.discount_value,
-        input.minPurchase ?? existing.min_purchase,
-        input.maxDiscount !== undefined ? input.maxDiscount : existing.max_discount,
-        input.claimLimit !== undefined ? input.claimLimit : existing.claim_limit,
-        input.perCustomerLimit ?? existing.per_customer_limit,
-        startsAt,
-        expiresAt,
-        input.status ?? existing.status,
+        nextDiscountType,
+        nextDiscountValue,
+        nextMinPurchase,
+        nextMaxDiscount,
+        nextClaimLimit,
+        new Date(startsMs).toISOString(),
+        new Date(expiresMs).toISOString(),
+        nextStatus,
         now,
         id
       );
@@ -739,6 +798,41 @@ export function validateAndClaimCouponInTx(
   };
 }
 
+/**
+ * Releases any reserved coupon usage for a cancelled/expired/failed/refunded transaction.
+ * Idempotent: safe to call multiple times for the same transactionId.
+ */
+export function releaseCouponUsageForTransactionInTx(
+  txDb: import('better-sqlite3').Database,
+  transactionId: string
+): number {
+  const usages = txDb
+    .prepare('SELECT id, coupon_id FROM coupon_usages WHERE transaction_id = ?')
+    .all(transactionId) as Array<{ id: number; coupon_id: number }>;
+
+  if (usages.length === 0) return 0;
+
+  const deleteUsage = txDb.prepare('DELETE FROM coupon_usages WHERE id = ?');
+  const decrementClaimed = txDb.prepare(
+    `UPDATE coupons
+     SET claimed_count = CASE WHEN claimed_count > 0 THEN claimed_count - 1 ELSE 0 END,
+         updated_at = ?
+     WHERE id = ?`
+  );
+  const now = new Date().toISOString();
+  let released = 0;
+
+  for (const usage of usages) {
+    const delRes = deleteUsage.run(usage.id);
+    if (delRes.changes > 0) {
+      decrementClaimed.run(now, usage.coupon_id);
+      released++;
+    }
+  }
+
+  return released;
+}
+
 export function previewCouponReadOnly(params: {
   code: string;
   customerId?: number | null;
@@ -831,10 +925,10 @@ export function previewVoucherRedeem(params: {
         .prepare('SELECT COUNT(*) as cnt FROM coupon_usages WHERE coupon_id = ? AND customer_id = ?')
         .get(row.id, params.customerId) as { cnt: number }
     ).cnt;
-    if (usageCount >= row.per_customer_limit) {
+    if (usageCount >= 1) {
       return {
         ok: false,
-        errorMessage: `Anda sudah mencapai batas penggunaan voucher "${row.code}".`,
+        errorMessage: `Voucher "${row.code}" hanya dapat digunakan 1× per akun dan sudah pernah Anda pakai.`,
       };
     }
   }

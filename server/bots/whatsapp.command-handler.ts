@@ -1176,11 +1176,8 @@ async function executeWhatsappOrder(
   }
 ) {
   clearBotSession('WHATSAPP', jid, params.dryRun);
-  const resolvedCoupon =
-    params.couponCode?.trim() || getPendingVoucher('WHATSAPP', jid, params.dryRun) || null;
-  if (resolvedCoupon) {
-    clearPendingVoucher('WHATSAPP', jid, params.dryRun);
-  }
+  const savedPendingVoucher = getPendingVoucher('WHATSAPP', jid, params.dryRun);
+  const resolvedCoupon = params.couponCode?.trim() || savedPendingVoucher || null;
   const paymentMethod: PaymentMethod = params.paymentMethod === 'BALANCE' ? 'BALANCE' : 'QRIS';
   const result = params.dryRun
     ? previewOrderDryRun({
@@ -1202,6 +1199,16 @@ async function executeWhatsappOrder(
         paymentMethod,
         useLoyaltyPoints: params.useLoyaltyPoints,
       });
+
+  if (
+    !params.dryRun &&
+    result.ok &&
+    result.transaction &&
+    savedPendingVoucher &&
+    result.transaction.coupon_code_snapshot?.toUpperCase() === savedPendingVoucher.toUpperCase()
+  ) {
+    clearPendingVoucher('WHATSAPP', jid, params.dryRun);
+  }
 
   if (!result.ok || !result.transaction) {
     if (result.activeInvoice) {

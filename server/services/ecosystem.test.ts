@@ -879,11 +879,22 @@ test('Bot Demo Simulator: simulates WhatsApp & Telegram replies, inline callback
   });
   assert.match(tgPickSku.replies[0].text, /kirimkan nomor tujuan/i);
 
-  const tgConfirmPrompt = await runBotDemoInteraction({
+  const tgCouponStep = await runBotDemoInteraction({
     platform: 'TELEGRAM',
     senderRole: 'CUSTOMER',
     inputType: 'TEXT',
     text: '081234567890',
+    senderId: '555666',
+    actor: { id: 'testowner', role: 'OWNER' },
+  });
+  assert.match(tgCouponStep.replies[0].text, /Kode Kupon/i);
+  assert.match(tgCouponStep.replies[0].text, /lewati/i);
+
+  const tgConfirmPrompt = await runBotDemoInteraction({
+    platform: 'TELEGRAM',
+    senderRole: 'CUSTOMER',
+    inputType: 'TEXT',
+    text: 'lewati',
     senderId: '555666',
     actor: { id: 'testowner', role: 'OWNER' },
   });
@@ -2156,12 +2167,21 @@ test('Telegram & WhatsApp Category -> Brand/Operator -> Product + Phone Prefix A
   assert.ok(xlProductLabels[0].includes('Pulsa XL 5.000'));
   assert.ok(xlProductLabels[1].includes('Pulsa XL 25.000'));
 
-  // Tapping BUY_SKU_XL5 after auto-detection skips phone prompt and goes straight to Order Confirmation!
-  const tgQuickConfirm = await runBotDemoInteraction({
+  // Tapping BUY_SKU_XL5 after auto-detection skips phone prompt and goes to coupon step, then confirmation!
+  const tgCouponStep = await runBotDemoInteraction({
     platform: 'TELEGRAM',
     senderRole: 'CUSTOMER',
     inputType: 'CALLBACK',
     callbackData: 'BUY_SKU_XL5',
+    senderId: '777888',
+    actor,
+  });
+  assert.match(tgCouponStep.replies[0].text, /Kode Kupon/i);
+  const tgQuickConfirm = await runBotDemoInteraction({
+    platform: 'TELEGRAM',
+    senderRole: 'CUSTOMER',
+    inputType: 'CALLBACK',
+    callbackData: 'SKIP_COUPON',
     senderId: '777888',
     actor,
   });
@@ -2612,11 +2632,19 @@ test('Optional Payment Confirmation Description (Global & Per-SKU) via Admin API
     actor,
   });
   assert.match(tgNoDesc.replies[0].text, /Nomor tujuan/i);
-  const tgConfirmEmpty = await runBotDemoInteraction({
+  await runBotDemoInteraction({
     platform: 'TELEGRAM',
     senderRole: 'CUSTOMER',
     inputType: 'TEXT',
     text: '081234560101',
+    senderId: '88221100',
+    actor,
+  });
+  const tgConfirmEmpty = await runBotDemoInteraction({
+    platform: 'TELEGRAM',
+    senderRole: 'CUSTOMER',
+    inputType: 'TEXT',
+    text: 'lewati',
     senderId: '88221100',
     actor,
   });
@@ -2680,11 +2708,19 @@ test('Optional Payment Confirmation Description (Global & Per-SKU) via Admin API
       senderId: '88221102',
       actor,
     });
-    const tgConfirmWithDesc = await runBotDemoInteraction({
+    await runBotDemoInteraction({
       platform: 'TELEGRAM',
       senderRole: 'CUSTOMER',
       inputType: 'TEXT',
       text: '081234560202',
+      senderId: '88221102',
+      actor,
+    });
+    const tgConfirmWithDesc = await runBotDemoInteraction({
+      platform: 'TELEGRAM',
+      senderRole: 'CUSTOMER',
+      inputType: 'TEXT',
+      text: 'lewati',
       senderId: '88221102',
       actor,
     });
@@ -3127,11 +3163,20 @@ test('Hierarchical Brand -> Series -> Duration Filtering (Tri Happy/Combo/GetMor
   assert.ok(tgBulananList.replies[0].text.includes('Tri Data Happy 30GB 28 Hari'));
   assert.equal(tgBulananList.replies[0].text.includes('Tri Data Happy 1.5GB 1 Hari'), false);
 
-  const tgConfirmHappy = await runBotDemoInteraction({
+  const tgCouponHappy = await runBotDemoInteraction({
     platform: 'TELEGRAM',
     senderRole: 'CUSTOMER',
     inputType: 'CALLBACK',
     callbackData: 'BUY_SKU_TRI_H28',
+    senderId: '991122',
+    actor,
+  });
+  assert.match(tgCouponHappy.replies[0].text, /Kode Kupon/i);
+  const tgConfirmHappy = await runBotDemoInteraction({
+    platform: 'TELEGRAM',
+    senderRole: 'CUSTOMER',
+    inputType: 'CALLBACK',
+    callbackData: 'SKIP_COUPON',
     senderId: '991122',
     actor,
   });
@@ -3588,11 +3633,19 @@ test('Digiflazz auto-sync description: populates desc on sync, shows after desti
   assert.ok(tgSelectHtml.includes('<blockquote><b><i>KHUSUS XL AXIS CUANKU'));
   assert.ok(tgSelectHtml.includes('- Berlaku nasional</i></b></blockquote>'));
 
-  const tgAfterNum = await runBotDemoInteraction({
+  await runBotDemoInteraction({
     platform: 'TELEGRAM',
     senderRole: 'CUSTOMER',
     inputType: 'TEXT',
     text: '087812345678',
+    senderId: '774411',
+    actor,
+  });
+  const tgAfterNum = await runBotDemoInteraction({
+    platform: 'TELEGRAM',
+    senderRole: 'CUSTOMER',
+    inputType: 'TEXT',
+    text: 'lewati',
     senderId: '774411',
     actor,
   });
@@ -3815,7 +3868,18 @@ test('Balance payment method (BALANCE), platform-based User ID (Telegram ID / WA
     },
     { userId: '88220011', username: 'bal_user', displayName: 'Bal User', text: '085712340002' }
   );
-  const confirmMsg = tgPromptReplies[1];
+  await dispatchTelegramCommand(
+    {
+      async reply(text, buttons) {
+        tgPromptReplies.push({
+          text,
+          buttons: buttons as Array<Array<{ text: string; callbackData: string }>> | undefined,
+        });
+      },
+    },
+    { userId: '88220011', username: 'bal_user', displayName: 'Bal User', text: 'lewati' }
+  );
+  const confirmMsg = tgPromptReplies[tgPromptReplies.length - 1];
   assert.ok(confirmMsg.text.includes('Saldo Anda: Rp50.000'));
   assert.ok(confirmMsg.text.includes('Total Bayar: Rp20.000'));
   assert.ok(!confirmMsg.text.includes('Kode Unik'));
@@ -7673,8 +7737,14 @@ test('62. Telegram Customer UI/UX Overhaul: menu, catalog hierarchy, pagination,
   );
   assert.match(pickRes.replies[0].text, /Masukkan Nomor Tujuan/);
 
-  const confirmRes = await recordRun((t) =>
+  const couponStepRes = await recordRun((t) =>
     dispatchTelegramCommand(t, { userId: tgUserId, username, text: '089912345678' })
+  );
+  assert.match(couponStepRes.replies[0].text, /Kode Kupon/i);
+  assert.match(couponStepRes.replies[0].text, /lewati/i);
+
+  const confirmRes = await recordRun((t) =>
+    dispatchTelegramCommand(t, { userId: tgUserId, username, text: 'lewati' })
   );
   const confirmText = confirmRes.replies[0].text;
   assert.match(confirmText, /Rincian Pesanan/);
@@ -7776,6 +7846,9 @@ test('62. Telegram Customer UI/UX Overhaul: menu, catalog hierarchy, pagination,
       );
       await recordRun((t) =>
         dispatchTelegramCommand(t, { userId: tgUserId, username, text: `08991234500${i}` })
+      );
+      await recordRun((t) =>
+        dispatchTelegramCommand(t, { userId: tgUserId, username, text: 'lewati' })
       );
       const balOrderRes = await recordRun((t) =>
         dispatchTelegramCallback(t, { data: 'CONFIRM_ORDER_BALANCE', userId: tgUserId, username })
@@ -9858,6 +9931,202 @@ test('71. Margin updates (global, category, product) emit PRICE_CHANGES_CARD not
     config.telegram.enabled = prevTgEnabled;
     config.telegram.pricelistChatId = prevPricelistChatId;
   }
+});
+
+test('72. Coupon fixes: permanent 1x per user, release on cancel/expire/fail/refund, validation, coupon step before confirmation & incompatible pending voucher handling', async () => {
+  const db = getDb();
+  const { updateCoupon, createCoupon, deleteCouponSafely } = await import('./coupon.service');
+  const { transitionTransactionStatus } = await import('./transaction.service');
+  const { setPendingVoucher, getPendingVoucher, clearPendingVoucher } = await import('../bots/bot-session');
+  const { dispatchTelegramCommand } = await import('../bots/telegram.command-handler');
+  const { dispatchTelegramCallback } = await import('../bots/telegram.callback-handler');
+  const { evaluateCoupon } = await import('../domain/coupon');
+  const actor = { id: 'testowner', role: 'OWNER' as const };
+
+  const catRes = db
+    .prepare(
+      "INSERT INTO categories (name, slug, status, created_at, updated_at) VALUES (?, ?, 'ACTIVE', datetime('now'), datetime('now'))"
+    )
+    .run('Kategori Uji Kupon', 'kategori-uji-kupon');
+  const catId = Number(catRes.lastInsertRowid);
+
+  const cheapProd = upsertProduct(
+    { sku: 'CPN-CHEAP', name: 'Pulsa Murah 5K', categoryId: catId, brand: 'Telkomsel', supplierPrice: 5000, status: 'ACTIVE' },
+    actor
+  );
+  const expensiveProd = upsertProduct(
+    { sku: 'CPN-HIGH', name: 'Pulsa Besar 15K', categoryId: catId, brand: 'Telkomsel', supplierPrice: 14000, status: 'ACTIVE' },
+    actor
+  );
+
+  // 1. Permanent 1x per-user limit even if caller passes perCustomerLimit: 5 or legacy DB row has 5
+  const cpn = createCoupon(
+    {
+      code: 'FIXONCE1',
+      name: 'Promo Uji 1x',
+      discountType: 'FIXED',
+      discountValue: 1000,
+      minPurchase: 10000,
+      claimLimit: 2,
+      perCustomerLimit: 5,
+      startsAt: new Date(Date.now() - 60_000).toISOString(),
+      expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
+    },
+    actor
+  );
+  assert.equal(cpn.per_customer_limit, 1);
+
+  const evalLegacyMulti = evaluateCoupon({
+    coupon: {
+      id: cpn.id,
+      code: cpn.code,
+      discountType: 'FIXED',
+      discountValue: 1000,
+      minPurchase: 10000,
+      maxDiscount: null,
+      claimLimit: 2,
+      claimedCount: 0,
+      perCustomerLimit: 99,
+      scopeType: 'ALL',
+      scopeId: null,
+      startsAt: cpn.starts_at,
+      expiresAt: cpn.expires_at,
+      status: 'ACTIVE',
+    },
+    sellingPrice: 15000,
+    productId: expensiveProd.id,
+    categoryId: catId,
+    customerUsageCount: 1,
+  });
+  assert.equal(evalLegacyMulti.valid, false);
+  assert.match(evalLegacyMulti.reason || '', /1×/);
+
+  // 2. updateCoupon validates bad input strictly
+  assert.throws(() => updateCoupon(cpn.id, { discountType: 'PERCENT', discountValue: 150 }, actor));
+  assert.throws(() => updateCoupon(cpn.id, { discountValue: 0 }, actor));
+  assert.throws(() => updateCoupon(cpn.id, { minPurchase: -500 }, actor));
+  assert.throws(() => updateCoupon(cpn.id, { startsAt: 'not-a-date' }, actor));
+  const updatedOk = updateCoupon(cpn.id, { perCustomerLimit: 10, name: 'Promo Uji Updated' }, actor);
+  assert.equal(updatedOk.per_customer_limit, 1);
+  assert.equal(updatedOk.name, 'Promo Uji Updated');
+
+  // 3. Releasing coupon on CANCELLED / EXPIRED / FAILED / REFUNDED decrements claimed_count and frees usage (idempotently)
+  const mockGw = {
+    isConfigured: () => true,
+    getMissingConfiguration: () => [],
+    createPayment: async () => ({
+      ok: true,
+      mappedStatus: 'PENDING' as const,
+      gatewayReference: `GW-CPN-${Math.random().toString(36).slice(2, 8)}`,
+      qrString: '000201010211MOCK',
+    }),
+    checkPaymentStatus: async () => ({ ok: true, mappedStatus: 'PENDING' as const, paidAmount: 0 }),
+    verifyCallback: () => ({
+      valid: false,
+      reason: 'n/a',
+      mappedStatus: 'UNKNOWN' as const,
+      safePayload: {},
+    }),
+    cancelPayment: async () => ({ ok: true, supported: true, mappedStatus: 'CANCELLED' as const }),
+  };
+
+  for (const terminalStatus of ['CANCELLED', 'EXPIRED', 'FAILED', 'REFUNDED'] as const) {
+    const orderRes = await createOrder(
+      {
+        platform: 'TELEGRAM',
+        platformUserId: '77110022',
+        productSkuOrId: expensiveProd.sku,
+        destination: '081234567890',
+        couponCode: 'FIXONCE1',
+        paymentMethod: 'QRIS',
+      },
+      mockGw
+    );
+    assert.equal(orderRes.ok, true, `createOrder failed before ${terminalStatus}`);
+    let row = db.prepare('SELECT claimed_count FROM coupons WHERE id = ?').get(cpn.id) as { claimed_count: number };
+    assert.equal(row.claimed_count, 1);
+
+    if (terminalStatus === 'REFUNDED') {
+      // Put order into REFUND_PENDING while coupon usage is still attached, then verify REFUNDED releases it
+      db.prepare("UPDATE transactions SET transaction_status = 'REFUND_PENDING' WHERE transaction_id = ?").run(
+        orderRes.transaction!.transaction_id
+      );
+    }
+
+    transitionTransactionStatus(
+      orderRes.transaction!.transaction_id,
+      terminalStatus,
+      'TEST',
+      `Test release on ${terminalStatus}`
+    );
+    row = db.prepare('SELECT claimed_count FROM coupons WHERE id = ?').get(cpn.id) as { claimed_count: number };
+    assert.equal(row.claimed_count, 0, `Expected claimed_count restored after ${terminalStatus}`);
+    const usagesLeft = (
+      db.prepare('SELECT COUNT(*) as cnt FROM coupon_usages WHERE coupon_id = ?').get(cpn.id) as { cnt: number }
+    ).cnt;
+    assert.equal(usagesLeft, 0);
+  }
+
+  // 4. Coupon step before confirmation: incompatible saved voucher (<10k) stays saved when user skips
+  const tgUid = '77110099';
+  const replies: Array<{ text: string; buttons?: Array<Array<{ text: string; callbackData?: string }>> }> = [];
+  const transport = {
+    async reply(text: string, buttons?: Array<Array<{ text: string; callbackData?: string }>>) {
+      replies.push({ text, buttons });
+    },
+    async answerCbQuery() {},
+  };
+
+  setPendingVoucher('TELEGRAM', tgUid, 'FIXONCE1');
+  await dispatchTelegramCallback(transport, { data: `BUY_SKU_${cheapProd.sku}`, userId: tgUid });
+  replies.length = 0;
+  await dispatchTelegramCommand(transport, { userId: tgUid, text: '081234567890' });
+  assert.match(replies[0].text, /belum bisa dipakai/i);
+  assert.match(replies[0].text, /tetap kami simpan/i);
+  assert.equal(getPendingVoucher('TELEGRAM', tgUid), 'FIXONCE1');
+
+  // Invalid code typed stays on coupon step
+  replies.length = 0;
+  await dispatchTelegramCommand(transport, { userId: tgUid, text: 'KODESALAH99' });
+  assert.match(replies[0].text, /Kode Kupon Tidak Dapat Dipakai/i);
+  assert.equal(getPendingVoucher('TELEGRAM', tgUid), 'FIXONCE1');
+
+  // Typing 'lewati' proceeds to confirmation WITHOUT coupon, while keeping FIXONCE1 saved
+  replies.length = 0;
+  await dispatchTelegramCommand(transport, { userId: tgUid, text: 'lewati' });
+  assert.match(replies[0].text, /Konfirmasi Pembayaran/i);
+  assert.doesNotMatch(replies[0].text, /FIXONCE1/);
+  assert.equal(getPendingVoucher('TELEGRAM', tgUid), 'FIXONCE1');
+
+  // On eligible product (>=10k), saved voucher is offered and applied via USE_PENDING_COUPON
+  replies.length = 0;
+  await dispatchTelegramCallback(transport, { data: `BUY_SKU_${expensiveProd.sku}`, userId: tgUid });
+  replies.length = 0;
+  await dispatchTelegramCommand(transport, { userId: tgUid, text: '081234567890' });
+  assert.match(replies[0].text, /Voucher tersimpan \*FIXONCE1\* siap dipakai/i);
+  replies.length = 0;
+  await dispatchTelegramCallback(transport, { data: 'USE_PENDING_COUPON', userId: tgUid });
+  assert.match(replies[0].text, /Konfirmasi Pembayaran/i);
+  assert.match(replies[0].text, /Kupon: FIXONCE1/);
+
+  // 5. Failed order (e.g. insufficient balance) does NOT clear saved pending voucher
+  replies.length = 0;
+  await dispatchTelegramCallback(transport, { data: 'CONFIRM_ORDER_BALANCE', userId: tgUid });
+  assert.equal(getPendingVoucher('TELEGRAM', tgUid), 'FIXONCE1');
+
+  // Cleanup
+  clearPendingVoucher('TELEGRAM', tgUid);
+  db.prepare("DELETE FROM coupon_usages WHERE coupon_id = ?").run(cpn.id);
+  const txRows = db
+    .prepare("SELECT transaction_id FROM transactions WHERE product_sku_snapshot IN ('CPN-CHEAP', 'CPN-HIGH')")
+    .all() as Array<{ transaction_id: string }>;
+  for (const r of txRows) {
+    db.prepare('DELETE FROM transaction_status_history WHERE transaction_id = ?').run(r.transaction_id);
+    db.prepare('DELETE FROM transactions WHERE transaction_id = ?').run(r.transaction_id);
+  }
+  deleteCouponSafely(cpn.id, actor);
+  db.prepare("DELETE FROM products WHERE sku IN ('CPN-CHEAP', 'CPN-HIGH')").run();
+  db.prepare('DELETE FROM categories WHERE id = ?').run(catId);
 });
 
 test.after(() => {

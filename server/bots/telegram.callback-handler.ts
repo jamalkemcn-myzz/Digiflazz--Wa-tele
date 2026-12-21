@@ -71,6 +71,7 @@ import {
   promptTelegramSearch,
   sendTelegramProductPage,
   promptTelegramProductDestination,
+  promptTelegramCouponStep,
   promptTelegramOrderConfirmation,
   executeTelegramOrder,
   handleTelegramOrderCancellation,
@@ -226,7 +227,45 @@ export async function dispatchTelegramCallback(
       sku: session.sku,
       destination: session.destination,
       couponCode: session.couponCode || null,
+      skipPendingVoucher: Boolean(session.skipPendingVoucher),
       useLoyaltyPoints: nextUsePoints,
+      dryRun,
+    });
+    return;
+  }
+
+  if (data === 'SKIP_COUPON' || data === 'USE_PENDING_COUPON') {
+    const userId = input.userId || 'guest';
+    const session = getBotSession('TELEGRAM', userId, dryRun);
+    if (session?.mode !== 'AWAITING_COUPON_CODE') {
+      if (transport.answerCbQuery) await transport.answerCbQuery();
+      await transport.reply(
+        'Sesi input kupon sudah berakhir ya Kak. Silakan pilih produk kembali.',
+        TG_NAV_BACK_BUTTONS
+      );
+      return;
+    }
+    if (data === 'USE_PENDING_COUPON' && (!session.pendingCouponEligible || !session.pendingCouponCode)) {
+      if (transport.answerCbQuery) {
+        await transport.answerCbQuery('Voucher tidak memenuhi syarat untuk produk ini.', true);
+      }
+      return;
+    }
+    if (transport.answerCbQuery) {
+      await transport.answerCbQuery(
+        data === 'SKIP_COUPON'
+          ? 'Lanjut tanpa kupon.'
+          : `Voucher ${session.pendingCouponCode} diterapkan.`,
+        false
+      );
+    }
+    await promptTelegramOrderConfirmation(transport, {
+      userId,
+      username: input.username,
+      sku: session.sku,
+      destination: session.destination,
+      couponCode: data === 'USE_PENDING_COUPON' ? session.pendingCouponCode : null,
+      skipPendingVoucher: data === 'SKIP_COUPON',
       dryRun,
     });
     return;
@@ -288,6 +327,7 @@ export async function dispatchTelegramCallback(
         sku: session.sku,
         destination: session.destination,
         couponCode: session.couponCode || null,
+        skipPendingVoucher: Boolean(session.skipPendingVoucher),
         paymentMethod,
         useLoyaltyPoints: Boolean(session.useLoyaltyPoints),
         dryRun,
@@ -849,7 +889,7 @@ export async function dispatchTelegramCallback(
     if (session?.mode === 'PRODUCT_LIST' && session.detectedDestination) {
       const product = getProductBySkuOrId(skuOrId);
       if (product && product.status === 'ACTIVE' && product.is_available === 1) {
-        await promptTelegramOrderConfirmation(transport, {
+        await promptTelegramCouponStep(transport, {
           userId,
           username: input.username,
           sku: product.sku,

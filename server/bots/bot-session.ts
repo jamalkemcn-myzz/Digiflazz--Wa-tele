@@ -71,6 +71,16 @@ export type BotConversationState =
       updatedAt: number;
     }
   | {
+      mode: 'AWAITING_COUPON_CODE';
+      sku: string;
+      productName: string;
+      sellingPrice: number;
+      destination: string;
+      pendingCouponCode?: string | null;
+      pendingCouponEligible?: boolean;
+      updatedAt: number;
+    }
+  | {
       mode: 'AWAITING_ORDER_CONFIRMATION';
       sku: string;
       productName: string;
@@ -86,6 +96,7 @@ export type BotConversationState =
       loyaltyDiscountAmount?: number;
       destination: string;
       couponCode?: string | null;
+      skipPendingVoucher?: boolean;
       updatedAt: number;
     }
   | {

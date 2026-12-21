@@ -2266,6 +2266,203 @@ export async function promptTelegramProductDestination(
   );
 }
 
+const COUPON_SKIP_WORDS = new Set(['lewati', 'skip', '-', 'tidak', 'no', 'n', 'gak', 'nggak', 'tanpa', '0']);
+
+export async function promptTelegramCouponStep(
+  transport: TelegramReplyTransport,
+  params: {
+    userId: string;
+    username?: string | null;
+    sku: string;
+    destination: string;
+    prefilledCoupon?: string | null;
+    dryRun?: boolean;
+  }
+): Promise<void> {
+  const cleanDest = params.destination.trim();
+  const basePreview = previewOrderDryRun({
+    platform: 'TELEGRAM',
+    platformUserId: params.userId,
+    productSkuOrId: params.sku,
+    destination: cleanDest,
+    couponCode: null,
+  });
+
+  if (!basePreview.ok || !basePreview.transaction) {
+    clearBotSession('TELEGRAM', params.userId, params.dryRun);
+    await transport.reply(
+      `Maaf Kak, ${basePreview.errorMessage || 'pesanan belum dapat diproses.'}`,
+      TG_NAV_BACK_BUTTONS
+    );
+    return;
+  }
+
+  const baseTx = basePreview.transaction;
+  const sellingPrice = baseTx.supplier_price_snapshot + baseTx.margin_snapshot;
+
+  if (params.prefilledCoupon && params.prefilledCoupon.trim()) {
+    const codeAttempt = params.prefilledCoupon.trim().toUpperCase();
+    const couponPreview = previewOrderDryRun({
+      platform: 'TELEGRAM',
+      platformUserId: params.userId,
+      productSkuOrId: params.sku,
+      destination: cleanDest,
+      couponCode: codeAttempt,
+    });
+    if (couponPreview.ok && couponPreview.transaction) {
+      await promptTelegramOrderConfirmation(transport, {
+        userId: params.userId,
+        username: params.username,
+        sku: baseTx.product_sku_snapshot,
+        destination: cleanDest,
+        couponCode: couponPreview.transaction.coupon_code_snapshot,
+        dryRun: params.dryRun,
+      });
+      return;
+    }
+
+    const savedPending = getPendingVoucher('TELEGRAM', params.userId, params.dryRun);
+    let pendingEligible = false;
+    let pendingDiscount = 0;
+    if (savedPending) {
+      const pendingCheck = previewOrderDryRun({
+        platform: 'TELEGRAM',
+        platformUserId: params.userId,
+        productSkuOrId: params.sku,
+        destination: cleanDest,
+        couponCode: savedPending,
+      });
+      if (pendingCheck.ok && pendingCheck.transaction) {
+        pendingEligible = true;
+        pendingDiscount = pendingCheck.transaction.discount_snapshot;
+      }
+    }
+
+    setBotSession(
+      'TELEGRAM',
+      params.userId,
+      {
+        mode: 'AWAITING_COUPON_CODE',
+        sku: baseTx.product_sku_snapshot,
+        productName: baseTx.product_name_snapshot,
+        sellingPrice,
+        destination: cleanDest,
+        pendingCouponCode: savedPending,
+        pendingCouponEligible: pendingEligible,
+        updatedAt: Date.now(),
+      },
+      params.dryRun
+    );
+
+    const buttons: TelegramInlineButton[][] = [
+      ...(pendingEligible && savedPending
+        ? [[{ text: `✅ Pakai ${savedPending} (-${formatRupiah(pendingDiscount)})`, callbackData: 'USE_PENDING_COUPON' }]]
+        : []),
+      [{ text: '⏭️ Lewati (Tanpa Kupon)', callbackData: 'SKIP_COUPON' }],
+      [{ text: '❌ Batal Pesanan', callbackData: 'CANCEL_CONFIRM_ORDER' }],
+    ];
+
+    await transport.reply(
+      `⚠️ *Kode Kupon Tidak Dapat Dipakai*\n\n` +
+        `• Kode: *${codeAttempt}*\n` +
+        `• Alasan: ${couponPreview.errorMessage || 'Kupon tidak memenuhi syarat untuk produk ini.'}\n\n` +
+        `• Produk: *${baseTx.product_name_snapshot}* (${formatRupiah(sellingPrice)})\n` +
+        `• Nomor Tujuan: ${cleanDest}\n\n` +
+        `Ketik kode kupon lain, atau ketik *lewati* untuk lanjut ke konfirmasi tanpa kupon.` +
+        (savedPending && savedPending.toUpperCase() === codeAttempt
+          ? `\n\n💡 _Voucher ${savedPending} tetap disimpan untuk pesanan lain yang memenuhi syarat._`
+          : ''),
+      buttons
+    );
+    return;
+  }
+
+  const savedPending = getPendingVoucher('TELEGRAM', params.userId, params.dryRun);
+  let pendingEligible = false;
+  let pendingDiscount = 0;
+  let pendingIneligibleReason: string | null = null;
+
+  if (savedPending) {
+    const pendingCheck = previewOrderDryRun({
+      platform: 'TELEGRAM',
+      platformUserId: params.userId,
+      productSkuOrId: params.sku,
+      destination: cleanDest,
+      couponCode: savedPending,
+    });
+    if (pendingCheck.ok && pendingCheck.transaction) {
+      pendingEligible = true;
+      pendingDiscount = pendingCheck.transaction.discount_snapshot;
+    } else {
+      pendingIneligibleReason = pendingCheck.errorMessage || 'Belum memenuhi syarat untuk produk ini';
+    }
+  }
+
+  setBotSession(
+    'TELEGRAM',
+    params.userId,
+    {
+      mode: 'AWAITING_COUPON_CODE',
+      sku: baseTx.product_sku_snapshot,
+      productName: baseTx.product_name_snapshot,
+      sellingPrice,
+      destination: cleanDest,
+      pendingCouponCode: savedPending,
+      pendingCouponEligible: pendingEligible,
+      updatedAt: Date.now(),
+    },
+    params.dryRun
+  );
+
+  if (savedPending && pendingEligible) {
+    await transport.reply(
+      `🎟️ *Gunakan Kode Kupon / Promo*\n\n` +
+        `• Produk: *${baseTx.product_name_snapshot}*\n` +
+        `• Nomor Tujuan: ${cleanDest}\n` +
+        `• Harga Produk: *${formatRupiah(sellingPrice)}*\n\n` +
+        `Voucher tersimpan *${savedPending}* siap dipakai (hemat *${formatRupiah(pendingDiscount)}*).\n` +
+        `Tekan tombol di bawah untuk memakai, ketik kode kupon lain, atau ketik *lewati* untuk lanjut tanpa kupon.`,
+      [
+        [{ text: `✅ Pakai ${savedPending} (-${formatRupiah(pendingDiscount)})`, callbackData: 'USE_PENDING_COUPON' }],
+        [{ text: '⏭️ Lewati (Tanpa Kupon)', callbackData: 'SKIP_COUPON' }],
+        [{ text: '❌ Batal Pesanan', callbackData: 'CANCEL_CONFIRM_ORDER' }],
+      ]
+    );
+    return;
+  }
+
+  if (savedPending && !pendingEligible) {
+    await transport.reply(
+      `🎟️ *Kode Kupon / Promo*\n\n` +
+        `• Produk: *${baseTx.product_name_snapshot}*\n` +
+        `• Nomor Tujuan: ${cleanDest}\n` +
+        `• Harga Produk: *${formatRupiah(sellingPrice)}*\n\n` +
+        `⚠️ Voucher tersimpan *${savedPending}* belum bisa dipakai untuk pesanan ini:\n` +
+        `_${pendingIneligibleReason}_\n\n` +
+        `💡 _Tenang, voucher ${savedPending} tetap kami simpan dan bisa dipakai pada pesanan lain yang memenuhi syarat._\n\n` +
+        `Ketik kode kupon lain, atau ketik *lewati* untuk lanjut ke konfirmasi tanpa kupon.`,
+      [
+        [{ text: '⏭️ Lanjut Tanpa Kupon', callbackData: 'SKIP_COUPON' }],
+        [{ text: '❌ Batal Pesanan', callbackData: 'CANCEL_CONFIRM_ORDER' }],
+      ]
+    );
+    return;
+  }
+
+  await transport.reply(
+    `🎟️ *Kode Kupon / Promo*\n\n` +
+      `• Produk: *${baseTx.product_name_snapshot}*\n` +
+      `• Nomor Tujuan: ${cleanDest}\n` +
+      `• Harga Produk: *${formatRupiah(sellingPrice)}*\n\n` +
+      `Punya kode kupon? Ketik kodenya di bawah untuk mendapatkan potongan harga.\n` +
+      `Jika tidak ada, ketik *lewati* (atau tekan tombol di bawah) untuk lanjut ke halaman konfirmasi.`,
+    [
+      [{ text: '⏭️ Lewati (Tanpa Kupon)', callbackData: 'SKIP_COUPON' }],
+      [{ text: '❌ Batal Pesanan', callbackData: 'CANCEL_CONFIRM_ORDER' }],
+    ]
+  );
+}
+
 export async function promptTelegramOrderConfirmation(
   transport: TelegramReplyTransport,
   params: {
@@ -2274,12 +2471,15 @@ export async function promptTelegramOrderConfirmation(
     sku: string;
     destination: string;
     couponCode?: string | null;
+    skipPendingVoucher?: boolean;
     useLoyaltyPoints?: boolean;
     dryRun?: boolean;
   }
 ): Promise<void> {
-  const resolvedCoupon =
-    params.couponCode?.trim() || getPendingVoucher('TELEGRAM', params.userId, params.dryRun) || null;
+  const skipPending = Boolean(params.skipPendingVoucher);
+  const resolvedCoupon = skipPending
+    ? params.couponCode?.trim() || null
+    : params.couponCode?.trim() || getPendingVoucher('TELEGRAM', params.userId, params.dryRun) || null;
   const useLoyaltyPoints = Boolean(params.useLoyaltyPoints);
   const preview = previewOrderDryRun({
     platform: 'TELEGRAM',
@@ -2331,6 +2531,7 @@ export async function promptTelegramOrderConfirmation(
       loyaltyDiscountAmount: loyaltyDiscount,
       destination: params.destination.trim(),
       couponCode: p.coupon_code_snapshot,
+      skipPendingVoucher: skipPending,
       updatedAt: Date.now(),
     },
     params.dryRun
@@ -2413,6 +2614,7 @@ export async function executeTelegramOrder(
     sku: string;
     destination: string;
     couponCode?: string | null;
+    skipPendingVoucher?: boolean;
     paymentMethod?: PaymentMethod;
     useLoyaltyPoints?: boolean;
     dryRun?: boolean;
@@ -2420,11 +2622,10 @@ export async function executeTelegramOrder(
 ): Promise<void> {
   const paymentMethod: PaymentMethod = params.paymentMethod ?? 'QRIS';
   clearBotSession('TELEGRAM', params.userId, params.dryRun);
-  const resolvedCoupon =
-    params.couponCode?.trim() || getPendingVoucher('TELEGRAM', params.userId, params.dryRun) || null;
-  if (resolvedCoupon) {
-    clearPendingVoucher('TELEGRAM', params.userId, params.dryRun);
-  }
+  const savedPendingVoucher = getPendingVoucher('TELEGRAM', params.userId, params.dryRun);
+  const resolvedCoupon = params.skipPendingVoucher
+    ? params.couponCode?.trim() || null
+    : params.couponCode?.trim() || savedPendingVoucher || null;
   const dismissStatus = transport.sendStatusMessage
     ? await transport.sendStatusMessage(
         paymentMethod === 'BALANCE'
@@ -2454,6 +2655,16 @@ export async function executeTelegramOrder(
           paymentMethod,
           useLoyaltyPoints: params.useLoyaltyPoints,
         });
+
+    if (
+      !params.dryRun &&
+      result.ok &&
+      result.transaction &&
+      savedPendingVoucher &&
+      result.transaction.coupon_code_snapshot?.toUpperCase() === savedPendingVoucher.toUpperCase()
+    ) {
+      clearPendingVoucher('TELEGRAM', params.userId, params.dryRun);
+    }
 
     if (!result.ok || !result.transaction) {
       if (dismissStatus) await dismissStatus();
@@ -2720,6 +2931,7 @@ export async function dispatchTelegramCommand(
       }
       if (
         (session?.mode === 'AWAITING_DESTINATION' ||
+          session?.mode === 'AWAITING_COUPON_CODE' ||
           session?.mode === 'AWAITING_VOUCHER_CODE' ||
           session?.mode === 'BRAND_LIST' ||
           session?.mode === 'SERIES_LIST' ||
@@ -2768,6 +2980,7 @@ export async function dispatchTelegramCommand(
           sku: session.sku,
           destination: session.destination,
           couponCode: session.couponCode || null,
+          skipPendingVoucher: Boolean(session.skipPendingVoucher),
           useLoyaltyPoints: !session.useLoyaltyPoints,
           dryRun,
         });
@@ -2785,6 +2998,7 @@ export async function dispatchTelegramCommand(
             sku: session.sku,
             destination: session.destination,
             couponCode: session.couponCode || null,
+            skipPendingVoucher: Boolean(session.skipPendingVoucher),
             paymentMethod: 'BALANCE',
             useLoyaltyPoints: Boolean(session.useLoyaltyPoints),
             dryRun,
@@ -2806,6 +3020,7 @@ export async function dispatchTelegramCommand(
             sku: session.sku,
             destination: session.destination,
             couponCode: session.couponCode || null,
+            skipPendingVoucher: Boolean(session.skipPendingVoucher),
             paymentMethod: 'QRIS',
             useLoyaltyPoints: Boolean(session.useLoyaltyPoints),
             dryRun,
@@ -2842,14 +3057,55 @@ export async function dispatchTelegramCommand(
       return;
     }
 
+    if (session?.mode === 'AWAITING_COUPON_CODE') {
+      const lowerRaw = trimmed.toLowerCase();
+      if (COUPON_SKIP_WORDS.has(lowerRaw) || COUPON_SKIP_WORDS.has(cmd)) {
+        await promptTelegramOrderConfirmation(transport, {
+          userId: input.userId,
+          username: input.username,
+          sku: session.sku,
+          destination: session.destination,
+          couponCode: null,
+          skipPendingVoucher: true,
+          dryRun,
+        });
+        return;
+      }
+      if (
+        ['pakai', 'gunakan', 'ya', 'iya', 'ok', 'oke', 'y'].includes(lowerRaw) &&
+        session.pendingCouponEligible &&
+        session.pendingCouponCode
+      ) {
+        await promptTelegramOrderConfirmation(transport, {
+          userId: input.userId,
+          username: input.username,
+          sku: session.sku,
+          destination: session.destination,
+          couponCode: session.pendingCouponCode,
+          dryRun,
+        });
+        return;
+      }
+      const enteredCode = (parts[0] || trimmed).trim();
+      await promptTelegramCouponStep(transport, {
+        userId: input.userId,
+        username: input.username,
+        sku: session.sku,
+        destination: session.destination,
+        prefilledCoupon: enteredCode,
+        dryRun,
+      });
+      return;
+    }
+
     if (session?.mode === 'AWAITING_DESTINATION') {
       const [dest, coupon] = parts;
-      await promptTelegramOrderConfirmation(transport, {
+      await promptTelegramCouponStep(transport, {
         userId: input.userId,
         username: input.username,
         sku: session.sku,
         destination: dest,
-        couponCode: coupon || null,
+        prefilledCoupon: coupon || null,
         dryRun,
       });
       return;
