@@ -127,12 +127,16 @@ export function formatTelegramStartMessage(params: {
   userId: string;
   isAdmin: boolean;
 }): string {
+  const userStatus = params.isAdmin ? 'Admin' : 'Member';
   return (
     `💠 *${params.shopName}*\n` +
-    `*Pusat Layanan Produk Digital & PPOB*\n\n` +
-    `Kelola pembelian pulsa, paket data, token PLN, e-wallet, saldo, riwayat transaksi, dan bantuan dalam satu dashboard.\n\n` +
-    `Silakan pilih layanan yang kamu perlukan di bawah ini.\n\n` +
-    `⚙️ Akun: ID ${params.userId} · ${params.isAdmin ? 'Admin' : 'Member'}`
+    `*One Place, More Digital Possibilities.*\n\n` +
+    `PulsaSync adalah toko digital yang menyediakan berbagai kebutuhan produk digital. Kami terus berkembang untuk menghadirkan lebih banyak pilihan serta kemudahan dalam setiap transaksi.\n\n` +
+    `Jelajahi berbagai layanan dan fitur yang tersedia untukmu.\n` +
+    `━━━━━━━━━━━━━━━━\n` +
+    `👤 *Informasi Akun*\n` +
+    `🆔 ID: ${params.userId}\n` +
+    `🏷️ Status: ${userStatus}`
   );
 }
 

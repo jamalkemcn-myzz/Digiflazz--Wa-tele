@@ -194,7 +194,7 @@ export interface TelegramCommandOptions {
 }
 
 export const TG_MAIN_MENU_BUTTONS: TelegramInlineButton[][] = [
-  [{ text: '💠 Beli Layanan', callbackData: 'CAT_LIST' }],
+  [{ text: '💠 Katalog Produk', callbackData: 'CAT_LIST' }],
   [
     { text: '👤 Profil Saya', callbackData: 'MY_PROFILE' },
     { text: '💬 Tiket Bantuan', callbackData: 'TICKET_NEW' },

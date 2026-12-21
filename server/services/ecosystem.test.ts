@@ -1805,7 +1805,7 @@ test('PulsaSync Bot Revision: SHOP_NAME env, /start greeting & buttons, /profil 
   // Verify 4 minimalist 1-2-1 main menu buttons & absence of Deposit/Riwayat button on Telegram main menu
   const tgButtonLabels = TG_MAIN_MENU_BUTTONS.flat().map((b) => b.text);
   assert.deepEqual(tgButtonLabels, [
-    '💠 Beli Layanan',
+    '💠 Katalog Produk',
     '👤 Profil Saya',
     '💬 Tiket Bantuan',
     '📘 Panduan',
@@ -1824,9 +1824,13 @@ test('PulsaSync Bot Revision: SHOP_NAME env, /start greeting & buttons, /profil 
   );
   const startMsg = tgStartReplies[0].text;
   assert.ok(startMsg.includes('Toko PulsaSync Jaya'));
-  assert.ok(startMsg.includes('Pusat Layanan Produk Digital & PPOB'));
-  assert.ok(startMsg.includes('ID 910001'));
-  assert.match(startMsg, /Member/);
+  assert.ok(startMsg.includes('One Place, More Digital Possibilities.'));
+  assert.ok(startMsg.includes('PulsaSync adalah toko digital yang menyediakan berbagai kebutuhan produk digital.'));
+  assert.ok(startMsg.includes('Jelajahi berbagai layanan dan fitur yang tersedia untukmu.'));
+  assert.ok(startMsg.includes('━━━━━━━━━━━━━━━━'));
+  assert.ok(startMsg.includes('Informasi Akun'));
+  assert.ok(startMsg.includes('🆔 ID: 910001'));
+  assert.match(startMsg, /🏷️ Status:\s*Member/);
   assert.equal(/Total Pengguna Bot/i.test(startMsg), false);
 
   // Telegram /profil renders Akun & Keuangan sections cleanly
@@ -5934,7 +5938,7 @@ test('45. Telegram callback transport edits inline text messages in-place via ed
   });
   assert.equal(photoEditAttempts, 0);
   assert.equal(replies.length, 1);
-  assert.match(String(replies[0].text), /Pusat Layanan Produk Digital/i);
+  assert.match(String(replies[0].text), /One Place, More Digital Possibilities\./i);
   assert.equal(deleteCalls, 0);
 });
 
@@ -7595,11 +7599,11 @@ test('62. Telegram Customer UI/UX Overhaul: menu, catalog hierarchy, pagination,
     dispatchTelegramCommand(t, { userId: tgUserId, username, displayName, text: '/start' })
   );
   assert.equal(startRes.replies.length, 1);
-  assert.match(startRes.replies[0].text, /ID 998877661/);
+  assert.match(startRes.replies[0].text, /🆔 ID:\s*998877661/);
   const flatMenuBtns = (startRes.replies[0].buttons || getTelegramMainMenuButtons()).flat().map((b) => b.text);
   assert.equal(flatMenuBtns.length, 4);
   for (const label of [
-    'Beli Layanan',
+    'Katalog Produk',
     'Profil Saya',
     'Tiket Bantuan',
     'Panduan',
