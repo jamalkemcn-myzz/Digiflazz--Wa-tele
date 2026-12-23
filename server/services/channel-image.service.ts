@@ -10,6 +10,7 @@ export type InfoCardVariant =
   | 'PRODUCT_RESTORED'
   | 'PRODUCT_UNAVAILABLE'
   | 'CATALOG_UPDATE'
+  | 'COUPON_RELEASED'
   | 'TEST_INFO';
 
 export interface InfoCardRow {

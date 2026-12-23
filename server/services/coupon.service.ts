@@ -7,6 +7,7 @@ import {
   type CouponScopeType,
 } from '../domain/coupon';
 import { recordAuditLog } from './audit.service';
+import { emitCouponReleasedToInfoChannel } from './customer-channel.service';
 import { getCustomerDisplayMap } from './customer.service';
 import { emitServiceLogToGroups, enqueueNotification } from './notification.service';
 import { resolveOwnerTelegramTargets } from './refund.service';
@@ -193,6 +194,30 @@ export function createCoupon(
     targetId: created.code,
     details: { discountType: created.discount_type, discountValue: created.discount_value },
   });
+
+  try {
+    emitCouponReleasedToInfoChannel(
+      {
+        id: created.id,
+        code: created.code,
+        name: created.name,
+        description: created.description,
+        discountType: created.discount_type,
+        discountValue: created.discount_value,
+        minPurchase: created.min_purchase,
+        maxDiscount: created.max_discount,
+        claimLimit: created.claim_limit,
+        scopeType: created.scope_type,
+        scopeId: created.scope_id,
+        startsAt: created.starts_at,
+        expiresAt: created.expires_at,
+        status: created.status,
+      },
+      `create-${created.id}`
+    );
+  } catch {
+    // Do not fail coupon creation if channel notification enqueue fails
+  }
 
   return created;
 }
@@ -517,6 +542,32 @@ export function decideCouponRequest(params: {
         : 'Pembuatan Kupon Ditolak Owner',
       `Req ${params.requestId} | Kode: ${txOutcome.request.coupon_code} | Oleh: ${txOutcome.request.requested_by_actor}`
     );
+
+    if (txOutcome.status === 'APPROVED' && txOutcome.coupon) {
+      try {
+        emitCouponReleasedToInfoChannel(
+          {
+            id: txOutcome.coupon.id,
+            code: txOutcome.coupon.code,
+            name: txOutcome.coupon.name,
+            description: txOutcome.coupon.description,
+            discountType: txOutcome.coupon.discount_type,
+            discountValue: txOutcome.coupon.discount_value,
+            minPurchase: txOutcome.coupon.min_purchase,
+            maxDiscount: txOutcome.coupon.max_discount,
+            claimLimit: txOutcome.coupon.claim_limit,
+            scopeType: txOutcome.coupon.scope_type,
+            scopeId: txOutcome.coupon.scope_id,
+            startsAt: txOutcome.coupon.starts_at,
+            expiresAt: txOutcome.coupon.expires_at,
+            status: txOutcome.coupon.status,
+          },
+          `acc-${params.requestId}`
+        );
+      } catch {
+        // Do not fail Owner approval if channel notification enqueue fails
+      }
+    }
 
     if (
       txOutcome.request.requested_platform === 'TELEGRAM' &&

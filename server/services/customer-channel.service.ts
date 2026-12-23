@@ -62,6 +62,23 @@ export interface ChannelPriceChangeItem {
   newPrice: number;
 }
 
+export interface ChannelCouponReleaseItem {
+  id: number;
+  code: string;
+  name: string;
+  description?: string | null;
+  discountType: 'FIXED' | 'PERCENT';
+  discountValue: number;
+  minPurchase: number;
+  maxDiscount?: number | null;
+  claimLimit?: number | null;
+  scopeType: 'ALL' | 'CATEGORY' | 'PRODUCT';
+  scopeId?: number | null;
+  startsAt: string;
+  expiresAt: string;
+  status: 'ACTIVE' | 'INACTIVE';
+}
+
 const CUSTOMER_CHANNELS_SETTING_KEY = 'customer_channels_config';
 const LAST_DAILY_PRICELIST_KEY = 'customer_channels_last_daily_pricelist';
 const TIME_PATTERN = /^([01]\d|2[0-3]):([0-5]\d)$/;
@@ -701,6 +718,98 @@ export function emitProductEventsToInfoChannel(params: {
   return enqueueToInfoChannel(text, key, { renderSpec });
 }
 
+function resolveCouponScopeLabel(scopeType: ChannelCouponReleaseItem['scopeType'], scopeId?: number | null): string {
+  if (scopeType === 'ALL' || !scopeId) return 'Semua produk';
+  try {
+    const db = getDb();
+    if (scopeType === 'CATEGORY') {
+      const cat = db.prepare('SELECT name FROM categories WHERE id = ?').get(scopeId) as { name: string } | undefined;
+      return cat?.name ? `Kategori ${cat.name}` : 'Kategori tertentu';
+    }
+    const prod = db.prepare('SELECT name FROM products WHERE id = ?').get(scopeId) as { name: string } | undefined;
+    return prod?.name ? prod.name : 'Produk tertentu';
+  } catch {
+    return scopeType === 'CATEGORY' ? 'Kategori tertentu' : 'Produk tertentu';
+  }
+}
+
+export function emitCouponReleasedToInfoChannel(
+  coupon: ChannelCouponReleaseItem,
+  eventKey?: string
+): boolean {
+  if (coupon.status !== 'ACTIVE') return false;
+  const target = getEffectiveInfoChatId().chatId;
+  if (!config.telegram.enabled || !target) return false;
+
+  const cfg = getCustomerChannelsConfig();
+  const stamp = formatChannelTimestamp();
+  const shopName = resolveBrandCardShopName();
+  const botHandle = getEffectiveBotDisplayHandle();
+
+  const discountLabel =
+    coupon.discountType === 'PERCENT'
+      ? `${coupon.discountValue}%${coupon.maxDiscount ? ` (maks. ${formatRp(coupon.maxDiscount)})` : ''}`
+      : formatRp(coupon.discountValue);
+  const minPurchaseLabel = coupon.minPurchase > 0 ? formatRp(coupon.minPurchase) : 'Tanpa minimal';
+  const quotaLabel = coupon.claimLimit && coupon.claimLimit > 0 ? `${coupon.claimLimit} klaim` : 'Tanpa batas';
+  const scopeLabel = resolveCouponScopeLabel(coupon.scopeType, coupon.scopeId);
+  const startsLabel = formatChannelTimestamp(coupon.startsAt);
+  const expiresLabel = formatChannelTimestamp(coupon.expiresAt);
+  const startsMs = new Date(coupon.startsAt).getTime();
+  const startsSoon = Number.isFinite(startsMs) && startsMs > Date.now() + 60_000;
+  const cleanDesc = coupon.description?.replace(/\s+/g, ' ').trim();
+  const shortDesc = cleanDesc
+    ? cleanDesc.length > 160
+      ? `${cleanDesc.slice(0, 159).trimEnd()}…`
+      : cleanDesc
+    : '';
+
+  const text =
+    `🎟️ *KUPON PROMO BARU — ${shopName}*\n\n` +
+    `*${coupon.name}*\n` +
+    (shortDesc ? `${shortDesc}\n` : '') +
+    `\n` +
+    `• Kode Kupon: ${coupon.code}\n` +
+    `• Diskon: *${discountLabel}*\n` +
+    `• Min. Belanja: ${minPurchaseLabel}\n` +
+    `• Kuota: ${quotaLabel} (1× / pengguna)\n` +
+    `• Berlaku untuk: ${scopeLabel}\n` +
+    (startsSoon ? `• Mulai: ${startsLabel}\n` : '') +
+    `• Berakhir: ${expiresLabel}\n\n` +
+    `Masukkan kode kupon saat checkout di bot sebelum konfirmasi pembayaran.\n\n` +
+    `🕒 ${stamp}\n` +
+    buildInfoFooter();
+
+  const cardRows: InfoCardRow[] = [
+    { label: 'Kode Kupon', value: coupon.code, tone: 'good' },
+    { label: 'Diskon', value: discountLabel, tone: 'good' },
+    { label: 'Min. Belanja', value: minPurchaseLabel, tone: 'default' },
+    { label: 'Kuota', value: `${quotaLabel} · 1×/user`, tone: 'warn' },
+    { label: 'Berlaku untuk', value: scopeLabel, tone: 'default' },
+    { label: 'Berakhir', value: expiresLabel, tone: 'muted' },
+  ];
+
+  const renderSpec: ChannelRenderSpec | undefined = cfg.useImageCards
+    ? {
+        type: 'INFO_CARD',
+        variant: 'COUPON_RELEASED',
+        shopName,
+        badgeText: startsSoon ? 'Promo Mendatang' : 'Kupon Baru',
+        title: shortenCaptionName(coupon.name, 42),
+        subtitle: startsSoon
+          ? `Aktif mulai ${startsLabel}. Siapkan kode kuponmu.`
+          : 'Gunakan kode kupon saat checkout di bot sebelum konfirmasi pembayaran.',
+        rows: cardRows,
+        extraNote: 'Berlaku 1× per akun selama kuota dan periode masih tersedia.',
+        timestamp: stamp,
+        botHandle,
+      }
+    : undefined;
+
+  const key = `info-coupon-${coupon.code}-${eventKey || coupon.id}`;
+  return enqueueToInfoChannel(text, key, { renderSpec });
+}
+
 function sortPriceChanges(changes: ChannelPriceChangeItem[]): ChannelPriceChangeItem[] {
   return [...changes].sort((a, b) => {
     const aDiff = a.newPrice - a.oldPrice;
@@ -1277,7 +1386,7 @@ export async function sendInfoChannelTestMessage(): Promise<{ ok: boolean; error
   const stamp = formatChannelTimestamp();
   const text =
     `📢 *TES SALURAN INFO — ${config.shopName}*\n\n` +
-    `Koneksi ke Saluran Info berhasil! Pemberitahuan otomatis seperti maintenance, produk baru, produk nonaktif/tidak tersedia, dan produk kembali tersedia akan dikirim ke sini.\n\n` +
+    `Koneksi ke Saluran Info berhasil! Pemberitahuan otomatis seperti maintenance, kupon promo baru, produk baru, produk nonaktif/tidak tersedia, dan produk kembali tersedia akan dikirim ke sini.\n\n` +
     `🕒 ${stamp}\n` +
     buildInfoFooter();
 

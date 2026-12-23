@@ -10129,6 +10129,173 @@ test('72. Coupon fixes: permanent 1x per user, release on cancel/expire/fail/ref
   db.prepare('DELETE FROM categories WHERE id = ?').run(catId);
 });
 
+test('73. New coupon release automatically announces to Saluran Info with Dark Slate card, no toggle & no order button', async () => {
+  const db = getDb();
+  const {
+    createCoupon,
+    submitCouponCreationRequest,
+    decideCouponRequest,
+    updateCoupon,
+    deleteCouponSafely,
+  } = await import('./coupon.service');
+  const { renderChannelCardPng } = await import('./channel-image.service');
+
+  const prevTgEnabled = process.env.TELEGRAM_ENABLED;
+  const prevTgToken = process.env.TELEGRAM_BOT_TOKEN;
+  const prevInfoChat = process.env.TELEGRAM_INFO_CHAT_ID;
+  const prevOwnerId = process.env.OWNER_TELEGRAM_ID;
+
+  process.env.TELEGRAM_ENABLED = 'true';
+  process.env.TELEGRAM_BOT_TOKEN = '123456:TEST_TOKEN_FOR_CHANNEL_TEST';
+  process.env.TELEGRAM_INFO_CHAT_ID = '@pulsasync_info_test';
+  process.env.OWNER_TELEGRAM_ID = '99000111';
+  refreshConfig(process.env);
+
+  const actor = { id: 'testowner', role: 'OWNER' as const };
+  let catId = 0;
+  let directCouponId = 0;
+  let approvedCouponId = 0;
+
+  try {
+    db.prepare("DELETE FROM notification_jobs WHERE message_type = 'INFO_CHANNEL'").run();
+
+    const catRes = db
+      .prepare(
+        "INSERT INTO categories (name, slug, status, created_at, updated_at) VALUES (?, ?, 'ACTIVE', datetime('now'), datetime('now'))"
+      )
+      .run('Paket Data Uji', 'paket-data-uji-kupon');
+    catId = Number(catRes.lastInsertRowid);
+
+    // 1. Direct createCoupon() emits COUPON_RELEASED card without buttons
+    const cpn1 = createCoupon(
+      {
+        code: 'RILIS10K',
+        name: 'Promo Rilis 10%',
+        description: 'Potongan spesial rilis kupon baru',
+        discountType: 'PERCENT',
+        discountValue: 10,
+        maxDiscount: 5000,
+        minPurchase: 10000,
+        claimLimit: 50,
+        startsAt: new Date(Date.now() - 60_000).toISOString(),
+        expiresAt: new Date(Date.now() + 86_400_000 * 3).toISOString(),
+      },
+      actor
+    );
+    directCouponId = cpn1.id;
+
+    let infoJobs = db
+      .prepare("SELECT recipient_id, payload_json FROM notification_jobs WHERE message_type = 'INFO_CHANNEL' ORDER BY id ASC")
+      .all() as Array<{ recipient_id: string; payload_json: string }>;
+    assert.equal(infoJobs.length, 1);
+    assert.equal(infoJobs[0].recipient_id, '@pulsasync_info_test');
+    const p1 = JSON.parse(infoJobs[0].payload_json) as {
+      text: string;
+      buttons?: unknown;
+      renderSpec?: { type: string; variant?: string; badgeText?: string; rows?: Array<{ label: string; value: string }> };
+    };
+    assert.equal(p1.buttons, undefined, 'Saluran Info coupon announcement must not include order button');
+    assert.equal(p1.renderSpec?.type, 'INFO_CARD');
+    assert.equal(p1.renderSpec?.variant, 'COUPON_RELEASED');
+    assert.match(p1.text, /RILIS10K/);
+    assert.match(p1.text, /10% \(maks\. Rp5\.000\)/);
+    assert.match(p1.text, /1× \/ pengguna/);
+    assert.match(p1.text, /Semua produk/);
+
+    // 2. Updating an existing coupon does NOT re-announce (no spam)
+    updateCoupon(cpn1.id, { name: 'Promo Rilis 10% Revisi' }, actor);
+    infoJobs = db
+      .prepare("SELECT recipient_id, payload_json FROM notification_jobs WHERE message_type = 'INFO_CHANNEL' ORDER BY id ASC")
+      .all() as Array<{ recipient_id: string; payload_json: string }>;
+    assert.equal(infoJobs.length, 1);
+
+    // 3. Dashboard request stays silent while PENDING and when REJECTED
+    const rejReq = submitCouponCreationRequest(
+      {
+        code: 'DITOLAK5K',
+        name: 'Promo Ditolak',
+        discountType: 'FIXED',
+        discountValue: 5000,
+        startsAt: new Date(Date.now() - 60_000).toISOString(),
+        expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
+      },
+      { id: 'admin1', role: 'ADMIN', platform: 'DASHBOARD' }
+    );
+    assert.equal(rejReq.status, 'PENDING');
+    assert.equal(
+      (db.prepare("SELECT COUNT(*) as cnt FROM notification_jobs WHERE message_type = 'INFO_CHANNEL'").get() as { cnt: number }).cnt,
+      1
+    );
+    decideCouponRequest({
+      requestId: rejReq.requestId,
+      decision: 'REJECTED',
+      ownerActor: { id: 'owner:tg', role: 'OWNER', telegramUserId: '99000111' },
+    });
+    assert.equal(
+      (db.prepare("SELECT COUNT(*) as cnt FROM notification_jobs WHERE message_type = 'INFO_CHANNEL'").get() as { cnt: number }).cnt,
+      1
+    );
+
+    // 4. Approving a Dashboard request announces once with resolved category scope
+    const accReq = submitCouponCreationRequest(
+      {
+        code: 'ACCKAT2K',
+        name: 'Promo Data Spesial',
+        discountType: 'FIXED',
+        discountValue: 2000,
+        minPurchase: 15000,
+        scopeType: 'CATEGORY',
+        scopeId: catId,
+        startsAt: new Date(Date.now() + 3_600_000).toISOString(),
+        expiresAt: new Date(Date.now() + 86_400_000 * 5).toISOString(),
+      },
+      { id: 'admin1', role: 'ADMIN', platform: 'DASHBOARD' }
+    );
+    const accRes = decideCouponRequest({
+      requestId: accReq.requestId,
+      decision: 'APPROVED',
+      ownerActor: { id: 'owner:tg', role: 'OWNER', telegramUserId: '99000111' },
+    });
+    assert.equal(accRes.status, 'APPROVED');
+    approvedCouponId = accRes.coupon!.id;
+
+    infoJobs = db
+      .prepare("SELECT recipient_id, payload_json FROM notification_jobs WHERE message_type = 'INFO_CHANNEL' ORDER BY id ASC")
+      .all() as Array<{ recipient_id: string; payload_json: string }>;
+    assert.equal(infoJobs.length, 2);
+    const p2 = JSON.parse(infoJobs[1].payload_json) as {
+      text: string;
+      renderSpec?: { type: string; variant?: string; badgeText?: string };
+    };
+    assert.equal(p2.renderSpec?.variant, 'COUPON_RELEASED');
+    assert.equal(p2.renderSpec?.badgeText, 'Promo Mendatang');
+    assert.match(p2.text, /ACCKAT2K/);
+    assert.match(p2.text, /Kategori Paket Data Uji/);
+    assert.match(p2.text, /Mulai:/);
+
+    // 5. Render COUPON_RELEASED PNG card successfully
+    const png = await renderChannelCardPng(p1.renderSpec as Parameters<typeof renderChannelCardPng>[0]);
+    assert.ok(png.length > 1000);
+    assert.equal(png[0], 0x89);
+    assert.equal(png[1], 0x50);
+  } finally {
+    db.prepare("DELETE FROM notification_jobs WHERE message_type = 'INFO_CHANNEL'").run();
+    db.prepare("DELETE FROM coupon_requests WHERE coupon_code IN ('DITOLAK5K', 'ACCKAT2K')").run();
+    if (directCouponId) deleteCouponSafely(directCouponId, actor);
+    if (approvedCouponId) deleteCouponSafely(approvedCouponId, actor);
+    if (catId) db.prepare('DELETE FROM categories WHERE id = ?').run(catId);
+    if (prevTgEnabled === undefined) delete process.env.TELEGRAM_ENABLED;
+    else process.env.TELEGRAM_ENABLED = prevTgEnabled;
+    if (prevTgToken === undefined) delete process.env.TELEGRAM_BOT_TOKEN;
+    else process.env.TELEGRAM_BOT_TOKEN = prevTgToken;
+    if (prevInfoChat === undefined) delete process.env.TELEGRAM_INFO_CHAT_ID;
+    else process.env.TELEGRAM_INFO_CHAT_ID = prevInfoChat;
+    if (prevOwnerId === undefined) delete process.env.OWNER_TELEGRAM_ID;
+    else process.env.OWNER_TELEGRAM_ID = prevOwnerId;
+    refreshConfig(process.env);
+  }
+});
+
 test.after(() => {
   closeDb();
   fs.rmSync(tempDir, { recursive: true, force: true });

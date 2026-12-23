@@ -277,6 +277,7 @@ function getInfoVariantTheme(variant: InfoCardVariant): {
       };
     case 'MAINTENANCE_OFF':
     case 'PRODUCT_RESTORED':
+    case 'COUPON_RELEASED':
       return {
         accentBar: PALETTE.teal,
         badgeBg: PALETTE.tealBg,
