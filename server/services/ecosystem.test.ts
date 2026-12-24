@@ -3034,7 +3034,11 @@ test('Hierarchical Brand -> Series -> Duration Filtering (Tri Happy/Combo/GetMor
 
   assert.equal(classifyDurationBucket('Tri Data Happy 1GB 1 Hari'), 'HARIAN');
   assert.equal(classifyDurationBucket('Tri Data Happy 3GB 3 Hari'), 'HARIAN');
+  assert.equal(classifyDurationBucket('Tri Data Happy 5GB 5 Hari'), 'HARIAN');
+  assert.equal(classifyDurationBucket('Tri Data Happy 6GB 6 Hari'), 'HARIAN');
   assert.equal(classifyDurationBucket('Tri Data Happy 9GB 7 Hari'), 'PEKANAN');
+  assert.equal(classifyDurationBucket('Tri Data Happy 12GB 15 Hari'), 'PEKANAN');
+  assert.equal(classifyDurationBucket('Tri Data Happy 20GB 27 Hari'), 'PEKANAN');
   assert.equal(classifyDurationBucket('Tri Data Happy 30GB 28 Hari'), 'BULANAN');
   assert.equal(classifyDurationBucket('Pulsa Tri 10.000'), 'LAINNYA');
 

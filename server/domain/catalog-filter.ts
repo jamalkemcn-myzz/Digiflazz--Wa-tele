@@ -16,21 +16,21 @@ export const DURATION_BUCKET_META: Record<DurationBucket, DurationBucketMeta> = 
     code: 'H',
     emoji: '⏱️',
     shortLabel: 'Harian',
-    label: 'Harian (1–3 Hr)',
+    label: 'Harian (1–6 Hr)',
   },
   PEKANAN: {
     bucket: 'PEKANAN',
     code: 'P',
     emoji: '🗓️',
     shortLabel: 'Pekanan',
-    label: 'Pekanan (4–14 Hr)',
+    label: 'Pekanan (7–27 Hr)',
   },
   BULANAN: {
     bucket: 'BULANAN',
     code: 'B',
     emoji: '💠',
     shortLabel: 'Bulanan',
-    label: 'Bulanan (15–30+ Hr)',
+    label: 'Bulanan (28+ Hr)',
   },
   LAINNYA: {
     bucket: 'LAINNYA',
@@ -219,8 +219,8 @@ export function extractProductDurationDays(name: string, description?: string | 
 export function classifyDurationBucket(name: string, description?: string | null): DurationBucket {
   const days = extractProductDurationDays(name, description);
   if (days === null) return 'LAINNYA';
-  if (days <= 3) return 'HARIAN';
-  if (days <= 14) return 'PEKANAN';
+  if (days <= 6) return 'HARIAN';
+  if (days <= 27) return 'PEKANAN';
   return 'BULANAN';
 }
 
