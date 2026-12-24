@@ -3108,6 +3108,28 @@ test('Hierarchical Brand -> Series -> Duration Filtering (Tri Happy/Combo/GetMor
   });
   const happyBtn = tgSeriesBtns.find((b) => b.text === '🔹 Happy');
   assert.ok(happyBtn?.callbackData?.startsWith('SELSER_'));
+  const tgFilterDurBtn = tgSeriesBtns.find((b) => b.callbackData === 'FILTER_DUR');
+  assert.ok(tgFilterDurBtn && tgFilterDurBtn.text.includes('Filter Durasi'));
+
+  // Optional shortcut: Tap Filter Durasi directly from Series screen -> Duration Picker across all series
+  const tgFilterDurRes = await runBotDemoInteraction({
+    platform: 'TELEGRAM',
+    senderRole: 'CUSTOMER',
+    inputType: 'CALLBACK',
+    callbackData: 'FILTER_DUR',
+    senderId: '991122',
+    actor,
+  });
+  assert.match(tgFilterDurRes.replies[0].text, /Pilih durasi masa aktif/i);
+  const tgFilterBackSeries = await runBotDemoInteraction({
+    platform: 'TELEGRAM',
+    senderRole: 'CUSTOMER',
+    inputType: 'CALLBACK',
+    callbackData: 'BACK_SERIES',
+    senderId: '991122',
+    actor,
+  });
+  assert.match(tgFilterBackSeries.replies[0].text, /Pilih seri \/ jenis paket/i);
 
   // Tap Happy -> should show Duration Picker (Harian, Pekanan, Bulanan)
   const tgHappyDurations = await runBotDemoInteraction({
@@ -3214,6 +3236,28 @@ test('Hierarchical Brand -> Series -> Duration Filtering (Tri Happy/Combo/GetMor
   });
   const waHappyBtn = waSeriesButtons.find((b) => b.text.includes('Happy') && !b.text.includes('('));
   assert.ok(waHappyBtn?.replyText?.startsWith('!seri '));
+  const waFilterDurBtn = waSeriesButtons.find((b) => b.replyText === '!durasi_filter');
+  assert.ok(waFilterDurBtn && waFilterDurBtn.text.includes('Filter Durasi'));
+
+  // Optional shortcut: !durasi_filter opens Duration Picker across all series, then !kembali_seri returns to Series
+  const waDirectDur = await runBotDemoInteraction({
+    platform: 'WHATSAPP',
+    senderRole: 'CUSTOMER',
+    inputType: 'TEXT',
+    text: '!durasi_filter',
+    senderId: '6289611122233',
+    actor,
+  });
+  assert.match(waDirectDur.replies[0].text, /Pilih durasi masa aktif/i);
+  const waBackSeries = await runBotDemoInteraction({
+    platform: 'WHATSAPP',
+    senderRole: 'CUSTOMER',
+    inputType: 'TEXT',
+    text: '!kembali_seri',
+    senderId: '6289611122233',
+    actor,
+  });
+  assert.match(waBackSeries.replies[0].text, /Pilih seri \/ jenis paket/i);
 
   // Click Happy quick button -> Duration List
   const waHappyDur = await runBotDemoInteraction({

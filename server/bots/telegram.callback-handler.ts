@@ -651,18 +651,25 @@ export async function dispatchTelegramCallback(
     return;
   }
 
-  if (data === 'SELALLSER') {
+  if (data === 'SELALLSER' || data === 'FILTER_DUR') {
     const userId = input.userId || 'guest';
     const session = getBotSession('TELEGRAM', userId, dryRun);
     if (transport.answerCbQuery) await transport.answerCbQuery();
-    if (session && (session.mode === 'SERIES_LIST' || session.mode === 'DURATION_LIST')) {
+    if (
+      session &&
+      (session.mode === 'SERIES_LIST' || session.mode === 'DURATION_LIST' || session.mode === 'PRODUCT_LIST') &&
+      session.categoryId &&
+      session.brand
+    ) {
+      const hasSeriesStep =
+        session.mode === 'SERIES_LIST' ? true : Boolean(session.hasSeriesStep);
       await enterTelegramSeriesCatalog(transport, {
         userId,
         categoryId: session.categoryId,
         categoryName: session.categoryName,
         brand: session.brand,
         series: undefined,
-        hasSeriesStep: true,
+        hasSeriesStep,
         detectedDestination: session.detectedDestination,
         detectedOperatorLabel: session.detectedOperatorLabel,
         dryRun,

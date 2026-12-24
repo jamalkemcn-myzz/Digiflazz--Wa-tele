@@ -188,6 +188,7 @@ const WA_RESERVED_COMMANDS = new Set([
   'produk_filter',
   'seri',
   'durasi',
+  'durasi_filter',
   'kembali_seri',
   'kembali_durasi',
   'cari_scope',
@@ -451,7 +452,8 @@ function buildWhatsappBrandButtons(
 function buildWhatsappSeriesButtons(
   categoryId: number,
   brand: string,
-  seriesSummaries: Array<{ series: string; productCount: number }>
+  seriesSummaries: Array<{ series: string; productCount: number }>,
+  canFilterDuration = false
 ): WhatsappQuickButton[][] {
   const shown = seriesSummaries.slice(0, 14);
   const buttonRows: WhatsappQuickButton[][] = [];
@@ -463,7 +465,14 @@ function buildWhatsappSeriesButtons(
       }))
     );
   }
-  buttonRows.push([{ text: `📋 Semua Produk ${brand}`, replyText: '!seri ALL' }]);
+  if (canFilterDuration) {
+    buttonRows.push([
+      { text: '⏱️ Filter Durasi', replyText: '!durasi_filter' },
+      { text: `📋 Semua Produk ${brand}`, replyText: '!seri ALL' },
+    ]);
+  } else {
+    buttonRows.push([{ text: `📋 Semua Produk ${brand}`, replyText: '!seri ALL' }]);
+  }
   buttonRows.push([
     { text: '🔍 Cari Produk', replyText: '!cari_scope' },
     { text: '🔄 Ganti Operator / Brand', replyText: `!produk_kat ${categoryId} 1` },
@@ -623,22 +632,28 @@ async function enterWhatsappBrandCatalog(
     const destHint = params.detectedDestination
       ? `Nomor *${params.detectedDestination}* terdeteksi *${params.detectedOperatorLabel || params.brand}*\n`
       : '';
+    const canFilterDuration = shouldShowDurationPicker(
+      analysis.durationSummaries,
+      analysis.filteredCount
+    );
     const lines = shown
       .map(
         (s, idx) =>
           `${idx + 1}. *${s.series}* (mulai Rp${s.minPrice.toLocaleString('id-ID')})`
       )
       .join('\n');
+    const durationHint = canFilterDuration ? `*durasi* untuk filter Harian/Pekanan/Bulanan, ` : '';
 
     await sock.sendMessage(jid, {
       text:
         `${destHint}*${params.brand}* (${catName})\n\n` +
         `Pilih seri / jenis paket yang ingin dicari:\n${lines}\n\n` +
-        `Balas *angka* (misal: *1*) untuk memilih seri, *semua* untuk semua produk ${params.brand}, *kembali*, atau ketik *kata kunci* untuk mencari:`,
+        `Balas *angka* (misal: *1*) untuk memilih seri, ${durationHint}*semua* untuk semua produk ${params.brand}, *kembali*, atau ketik *kata kunci* untuk mencari:`,
       quickReplies: buildWhatsappSeriesButtons(
         params.categoryId,
         params.brand,
-        shown
+        shown,
+        canFilterDuration
       ),
     });
     return;
@@ -1752,9 +1767,64 @@ export async function handleWhatsappCommand(
     return;
   }
 
+  if (cmd === 'durasi_filter') {
+    const session = getBotSession('WHATSAPP', jid, dryRun);
+    if (
+      session &&
+      (session.mode === 'SERIES_LIST' || session.mode === 'DURATION_LIST' || session.mode === 'PRODUCT_LIST') &&
+      session.categoryId &&
+      session.brand
+    ) {
+      await enterWhatsappSeriesCatalog(
+        sock,
+        jid,
+        {
+          categoryId: session.categoryId,
+          categoryName: session.categoryName,
+          brand: session.brand,
+          series: undefined,
+          hasSeriesStep: session.mode === 'SERIES_LIST' ? true : Boolean(session.hasSeriesStep),
+          detectedDestination: session.detectedDestination,
+          detectedOperatorLabel: session.detectedOperatorLabel,
+        },
+        dryRun
+      );
+      return;
+    }
+    await sendCategoryList(sock, jid, dryRun);
+    return;
+  }
+
   if (cmd === 'durasi') {
     const session = getBotSession('WHATSAPP', jid, dryRun);
-    const bucket = durationBucketFromCode(args[0]);
+    const arg = (args[0] || '').trim();
+    if (!arg) {
+      if (
+        session &&
+        (session.mode === 'SERIES_LIST' || session.mode === 'DURATION_LIST' || session.mode === 'PRODUCT_LIST') &&
+        session.categoryId &&
+        session.brand
+      ) {
+        await enterWhatsappSeriesCatalog(
+          sock,
+          jid,
+          {
+            categoryId: session.categoryId,
+            categoryName: session.categoryName,
+            brand: session.brand,
+            series: undefined,
+            hasSeriesStep: session.mode === 'SERIES_LIST' ? true : Boolean(session.hasSeriesStep),
+            detectedDestination: session.detectedDestination,
+            detectedOperatorLabel: session.detectedOperatorLabel,
+          },
+          dryRun
+        );
+        return;
+      }
+      await sendCategoryList(sock, jid, dryRun);
+      return;
+    }
+    const bucket = durationBucketFromCode(arg);
     if (bucket && session?.mode === 'DURATION_LIST') {
       await sendProductPage(
         sock,

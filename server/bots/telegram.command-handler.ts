@@ -1711,7 +1711,8 @@ function buildBrandPickerButtons(
 function buildSeriesPickerButtons(
   categoryId: number,
   brand: string,
-  seriesSummaries: Array<{ series: string; productCount: number }>
+  seriesSummaries: Array<{ series: string; productCount: number }>,
+  canFilterDuration = false
 ): TelegramInlineButton[][] {
   const shown = seriesSummaries.slice(0, 16);
   const buttons: TelegramInlineButton[][] = [];
@@ -1723,7 +1724,14 @@ function buildSeriesPickerButtons(
       }))
     );
   }
-  buttons.push([{ text: `🗂️ Semua Produk ${brand}`, callbackData: 'SELALLSER' }]);
+  if (canFilterDuration) {
+    buttons.push([
+      { text: '⏱️ Filter Durasi', callbackData: 'FILTER_DUR' },
+      { text: `🗂️ Semua Produk ${brand}`, callbackData: 'SELALLSER' },
+    ]);
+  } else {
+    buttons.push([{ text: `🗂️ Semua Produk ${brand}`, callbackData: 'SELALLSER' }]);
+  }
   buttons.push([
     { text: '🔍 Cari Produk', callbackData: 'CARI_SCOPE' },
     { text: '🔄 Ganti Operator', callbackData: `CAT_${categoryId}_1` },
@@ -1877,16 +1885,23 @@ export async function enterTelegramBrandCatalog(
     const destHint = params.detectedDestination
       ? `📱 Nomor ${params.detectedDestination} (${params.detectedOperatorLabel || params.brand})\n`
       : '';
+    const canFilterDuration = shouldShowDurationPicker(
+      analysis.durationSummaries,
+      analysis.filteredCount
+    );
     const lines = shown.map(
       (s) => `• *${s.series}* — ${s.productCount} produk • mulai ${formatRupiah(s.minPrice)}`
     );
+    const durationHint = canFilterDuration
+      ? `\n\n_Atau pilih *Filter Durasi* untuk melihat paket per masa aktif (Harian / Pekanan / Bulanan)._`
+      : '';
 
     await transport.reply(
       `💠 *${params.brand}* • ${catName}\n` +
         `${destHint}\n` +
         `Pilih seri / jenis paket yang tersedia:\n` +
-        `${lines.join('\n')}`,
-      buildSeriesPickerButtons(params.categoryId, params.brand, shown)
+        `${lines.join('\n')}${durationHint}`,
+      buildSeriesPickerButtons(params.categoryId, params.brand, shown, canFilterDuration)
     );
     return;
   }
