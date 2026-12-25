@@ -1,5 +1,11 @@
 import { getDb, withTransaction } from '../database/connection';
-import { resolveEffectiveMargin, type MarginRule, type MarginType } from '../domain/pricing';
+import {
+  buildCategoryMarginRule,
+  parseMarginTiersJson,
+  resolveEffectiveMargin,
+  type MarginRule,
+  type MarginType,
+} from '../domain/pricing';
 import { logger } from '../logging/logger';
 import {
   emitPriceChangesToPricelistChannel,
@@ -113,16 +119,35 @@ export async function runDigiflazzPriceSync(
         .prepare("SELECT setting_value FROM settings WHERE setting_key = 'global_margin_max'")
         .get() as { setting_value: string } | undefined;
 
+      const globalTiersRow = txDb
+        .prepare("SELECT setting_value FROM settings WHERE setting_key = 'global_margin_tiers_json'")
+        .get() as { setting_value: string } | undefined;
+
+      const globalTiers = parseMarginTiersJson(globalTiersRow?.setting_value);
       const globalType = (globalTypeRow?.setting_value === 'PERCENT' ? 'PERCENT' : 'FIXED') as MarginType;
       const rawMax = globalMaxRow?.setting_value?.trim();
       const parsedGlobalMax = globalType === 'PERCENT' && rawMax ? Number(rawMax) : null;
-      const globalMargin: MarginRule = {
-        type: globalType,
-        value: Number(globalValRow?.setting_value ?? 1000) || 1000,
-        maxMargin: parsedGlobalMax !== null && Number.isFinite(parsedGlobalMax) && parsedGlobalMax >= 0 ? Math.round(parsedGlobalMax) : null,
-      };
+      const globalMargin: MarginRule =
+        globalTiers && globalTiers.length > 0
+          ? {
+              type: globalTiers[0].type,
+              value: globalTiers[0].value,
+              maxMargin: globalTiers[0].maxMargin ?? null,
+              tiers: globalTiers,
+            }
+          : {
+              type: globalType,
+              value: Number(globalValRow?.setting_value ?? 1000) || 1000,
+              maxMargin:
+                parsedGlobalMax !== null && Number.isFinite(parsedGlobalMax) && parsedGlobalMax >= 0
+                  ? Math.round(parsedGlobalMax)
+                  : null,
+              tiers: null,
+            };
 
-      const findCategory = txDb.prepare('SELECT id, margin_type, margin_value, max_margin FROM categories WHERE slug = ? OR name = ?');
+      const findCategory = txDb.prepare(
+        'SELECT id, margin_type, margin_value, max_margin, margin_tiers_json FROM categories WHERE slug = ? OR name = ?'
+      );
       const insertCategory = txDb.prepare(
         `INSERT INTO categories (name, slug, margin_type, margin_value, status, created_at, updated_at)
          VALUES (?, ?, NULL, NULL, 'ACTIVE', ?, ?)`
@@ -164,7 +189,13 @@ export async function runDigiflazzPriceSync(
           const categoryName = (item.category || 'Umum').trim();
           const categorySlug = slugify(categoryName);
           let catRow = findCategory.get(categorySlug, categoryName) as
-            | { id: number; margin_type: MarginType | null; margin_value: number | null; max_margin: number | null }
+            | {
+                id: number;
+                margin_type: MarginType | null;
+                margin_value: number | null;
+                max_margin: number | null;
+                margin_tiers_json: string | null;
+              }
             | undefined;
 
           if (!catRow) {
@@ -174,6 +205,7 @@ export async function runDigiflazzPriceSync(
               margin_type: null,
               margin_value: null,
               max_margin: null,
+              margin_tiers_json: null,
             };
           }
 
@@ -199,10 +231,7 @@ export async function runDigiflazzPriceSync(
             existing?.margin_type && existing.margin_value !== null
               ? { type: existing.margin_type, value: existing.margin_value, maxMargin: existing.max_margin }
               : null;
-          const categoryMargin: MarginRule | null =
-            catRow.margin_type && catRow.margin_value !== null
-              ? { type: catRow.margin_type, value: catRow.margin_value, maxMargin: catRow.max_margin }
-              : null;
+          const categoryMargin = buildCategoryMarginRule(catRow);
 
           const marginCalc = resolveEffectiveMargin({
             supplierPrice: Math.round(item.price),

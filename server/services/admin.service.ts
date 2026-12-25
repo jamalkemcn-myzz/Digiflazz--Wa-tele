@@ -393,8 +393,21 @@ export function getAdminBotTransactionReport(params: {
     args.push(params.status.toUpperCase());
   }
   if (params.date) {
-    where.push('substr(t.created_at, 1, 10) = ?');
-    args.push(params.date);
+    const cleanDate = params.date.trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(cleanDate)) {
+      const startUtc = new Date(`${cleanDate}T00:00:00.000+07:00`).toISOString();
+      const endUtc = new Date(`${cleanDate}T23:59:59.999+07:00`).toISOString();
+      if (Number.isFinite(Date.parse(startUtc)) && Number.isFinite(Date.parse(endUtc))) {
+        where.push('t.created_at >= ? AND t.created_at <= ?');
+        args.push(startUtc, endUtc);
+      } else {
+        where.push('substr(t.created_at, 1, 10) = ?');
+        args.push(cleanDate);
+      }
+    } else {
+      where.push('substr(t.created_at, 1, 10) = ?');
+      args.push(cleanDate);
+    }
   }
   if (params.search) {
     where.push('(t.transaction_id LIKE ? OR c.customer_code LIKE ?)');
@@ -407,10 +420,10 @@ export function getAdminBotTransactionReport(params: {
     .prepare(
       `SELECT
         COUNT(*) as total_count,
-        COALESCE(SUM(t.payment_amount), 0) as total_amount,
+        COALESCE(SUM(CASE WHEN t.transaction_status = 'SUCCESS' THEN t.payment_amount ELSE 0 END), 0) as total_amount,
         SUM(CASE WHEN t.transaction_status = 'SUCCESS' THEN 1 ELSE 0 END) as success_count,
         SUM(CASE WHEN t.transaction_status IN ('FAILED', 'REFUNDED') THEN 1 ELSE 0 END) as failed_count,
-        SUM(CASE WHEN t.transaction_status IN ('CREATED', 'PENDING_PAYMENT', 'PAYMENT_PROCESSING', 'PAID_PROCESSING', 'SUPPLIER_PENDING', 'SUPPLIER_PROCESSING', 'UNKNOWN') THEN 1 ELSE 0 END) as pending_count,
+        SUM(CASE WHEN t.transaction_status IN ('CREATED', 'PENDING_PAYMENT', 'PAYMENT_PROCESSING', 'PAID', 'PAID_PROCESSING', 'SUPPLIER_PENDING', 'SUPPLIER_PROCESSING', 'UNKNOWN') THEN 1 ELSE 0 END) as pending_count,
         SUM(CASE WHEN t.transaction_status = 'EXPIRED' THEN 1 ELSE 0 END) as expired_count
        FROM transactions t
        JOIN customers c ON c.id = t.customer_id

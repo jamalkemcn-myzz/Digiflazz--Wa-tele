@@ -1,9 +1,60 @@
 import React, { useEffect, useState, useCallback, useRef } from 'react';
 import { RefreshCw, Plus, Trash2, Pencil, X, Clock } from 'lucide-react';
 import { api } from '../api/client';
-import type { CategoryItem, ProductAutoRefreshMode, ProductAutoRefreshState, ProductItem } from '../types/admin';
+import type {
+  CategoryItem,
+  MarginTierItem,
+  ProductAutoRefreshMode,
+  ProductAutoRefreshState,
+  ProductItem,
+} from '../types/admin';
 
 type SubTab = 'products' | 'categories' | 'margins';
+
+interface TierDraftRow {
+  maxCost: string;
+  type: 'FIXED' | 'PERCENT';
+  value: string;
+  maxMargin: string;
+}
+
+type MarginPresetKey = 'PULSA' | 'DATA' | 'EMONEY' | 'FALLBACK';
+type MarginPresetMap = Record<MarginPresetKey, { label: string; tiers: MarginTierItem[] }>;
+
+const DEFAULT_MARGIN_PRESETS: MarginPresetMap = {
+  PULSA: {
+    label: 'Pulsa',
+    tiers: [
+      { maxCost: 14999, type: 'FIXED', value: 1000 },
+      { maxCost: 50000, type: 'FIXED', value: 1500 },
+      { maxCost: null, type: 'FIXED', value: 2000 },
+    ],
+  },
+  DATA: {
+    label: 'Data',
+    tiers: [
+      { maxCost: 19999, type: 'FIXED', value: 1500 },
+      { maxCost: 50000, type: 'FIXED', value: 2000 },
+      { maxCost: 100000, type: 'FIXED', value: 2500 },
+      { maxCost: null, type: 'FIXED', value: 3500 },
+    ],
+  },
+  EMONEY: {
+    label: 'E-Money',
+    tiers: [
+      { maxCost: 50000, type: 'FIXED', value: 1000 },
+      { maxCost: 100000, type: 'FIXED', value: 1500 },
+      { maxCost: null, type: 'FIXED', value: 2500 },
+    ],
+  },
+  FALLBACK: {
+    label: 'Fallback',
+    tiers: [
+      { maxCost: 50000, type: 'FIXED', value: 1500 },
+      { maxCost: null, type: 'FIXED', value: 2500 },
+    ],
+  },
+};
 
 function formatRp(n: number) {
   return `Rp${n.toLocaleString('id-ID')}`;
@@ -22,13 +73,326 @@ function sanitizeNumericInput(raw: string, allowDecimal = false): string {
   return cleaned;
 }
 
+function tiersToDraft(tiers?: MarginTierItem[] | null): TierDraftRow[] {
+  const source = tiers && tiers.length > 0 ? tiers : DEFAULT_MARGIN_PRESETS.FALLBACK.tiers;
+  return source.map((t) => ({
+    maxCost: t.maxCost === null || t.maxCost === undefined ? '' : String(Math.round(t.maxCost)),
+    type: t.type === 'PERCENT' ? 'PERCENT' : 'FIXED',
+    value: String(t.value ?? ''),
+    maxMargin:
+      t.type === 'PERCENT' && t.maxMargin !== null && t.maxMargin !== undefined
+        ? String(Math.round(t.maxMargin))
+        : '',
+  }));
+}
+
+function parseTiersJsonClient(raw?: string | null): MarginTierItem[] | null {
+  if (!raw || !raw.trim()) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed) || parsed.length === 0) return null;
+    return parsed as MarginTierItem[];
+  } catch {
+    return null;
+  }
+}
+
+function formatTiersSummaryClient(tiers: MarginTierItem[]): string {
+  return tiers
+    .map((t) => {
+      const bound = t.maxCost === null ? 'HPP tertinggi' : `≤${formatRp(Math.round(t.maxCost))}`;
+      const val =
+        t.type === 'PERCENT'
+          ? `+${t.value}%${t.maxMargin ? ` (maks ${formatRp(Math.round(t.maxMargin))})` : ''}`
+          : `+${formatRp(Math.round(t.value))}`;
+      return `${bound}: ${val}`;
+    })
+    .join(' · ');
+}
+
+function validateAndBuildTiers(
+  rows: TierDraftRow[]
+): { ok: true; tiers: MarginTierItem[] } | { ok: false; error: string } {
+  if (!rows.length) {
+    return { ok: false, error: 'Minimal 1 jenjang markup harus diisi.' };
+  }
+  if (rows.length > 10) {
+    return { ok: false, error: 'Maksimal 10 jenjang markup.' };
+  }
+  const built: MarginTierItem[] = [];
+  let catchAllCount = 0;
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i];
+    const isLast = i === rows.length - 1;
+    let maxCost: number | null = null;
+    if (isLast || row.maxCost.trim() === '') {
+      if (!isLast) {
+        return { ok: false, error: `Batas atas HPP pada jenjang #${i + 1} wajib diisi.` };
+      }
+      maxCost = null;
+      catchAllCount++;
+    } else {
+      const parsedCost = Number(row.maxCost);
+      if (!Number.isFinite(parsedCost) || parsedCost < 1) {
+        return { ok: false, error: `Batas atas HPP pada jenjang #${i + 1} harus lebih dari 0.` };
+      }
+      maxCost = Math.round(parsedCost);
+    }
+
+    if (row.value.trim() === '') {
+      return { ok: false, error: `Nilai markup pada jenjang #${i + 1} wajib diisi.` };
+    }
+    const val = Number(row.value);
+    if (!Number.isFinite(val) || val < 0) {
+      return { ok: false, error: `Nilai markup pada jenjang #${i + 1} tidak boleh negatif.` };
+    }
+    if (row.type === 'PERCENT' && val > 100) {
+      return { ok: false, error: `Markup persentase pada jenjang #${i + 1} maksimal 100%.` };
+    }
+
+    let maxMargin: number | null = null;
+    if (row.type === 'PERCENT' && row.maxMargin.trim() !== '') {
+      const parsedMax = Number(row.maxMargin);
+      if (!Number.isFinite(parsedMax) || parsedMax < 0) {
+        return { ok: false, error: `Maksimal margin pada jenjang #${i + 1} tidak valid.` };
+      }
+      maxMargin = Math.round(parsedMax);
+    }
+
+    built.push({
+      maxCost,
+      type: row.type,
+      value: row.type === 'FIXED' ? Math.round(val) : val,
+      maxMargin,
+    });
+  }
+
+  if (catchAllCount !== 1) {
+    return { ok: false, error: 'Jenjang terakhir wajib tanpa batas atas (HPP tertinggi).' };
+  }
+
+  for (let i = 1; i < built.length; i++) {
+    const prev = built[i - 1];
+    const curr = built[i];
+    if (prev.maxCost !== null && curr.maxCost !== null) {
+      if (curr.maxCost === prev.maxCost) {
+        return { ok: false, error: `Batas atas HPP ${formatRp(curr.maxCost)} tidak boleh duplikat.` };
+      }
+      if (curr.maxCost < prev.maxCost) {
+        return { ok: false, error: 'Urutan batas atas HPP harus naik dari kecil ke besar.' };
+      }
+    }
+  }
+
+  return { ok: true, tiers: built };
+}
+
+function getTierRangeLabel(rows: TierDraftRow[], index: number): string {
+  const prevCost =
+    index > 0 && rows[index - 1].maxCost.trim() !== '' ? Number(rows[index - 1].maxCost) : null;
+  const curr = rows[index];
+  if (index === rows.length - 1) {
+    return prevCost !== null && Number.isFinite(prevCost) && prevCost > 0
+      ? `HPP > ${formatRp(Math.round(prevCost))}`
+      : 'Semua HPP';
+  }
+  const currCost = curr.maxCost.trim() !== '' ? Number(curr.maxCost) : null;
+  if (currCost === null || !Number.isFinite(currCost) || currCost <= 0) {
+    return `Jenjang #${index + 1}`;
+  }
+  if (prevCost !== null && Number.isFinite(prevCost) && prevCost > 0) {
+    return `${formatRp(Math.round(prevCost) + 1)} – ${formatRp(Math.round(currCost))}`;
+  }
+  return `HPP ≤ ${formatRp(Math.round(currCost))}`;
+}
+
+function TierEditor({
+  idPrefix,
+  rows,
+  presets,
+  onChange,
+}: {
+  idPrefix: string;
+  rows: TierDraftRow[];
+  presets: MarginPresetMap;
+  onChange: (next: TierDraftRow[]) => void;
+}) {
+  function updateRow(idx: number, patch: Partial<TierDraftRow>) {
+    onChange(rows.map((r, i) => (i === idx ? { ...r, ...patch } : r)));
+  }
+
+  function addTier() {
+    if (rows.length >= 10) return;
+    const catchAll = rows[rows.length - 1];
+    const finiteRows = rows.slice(0, -1);
+    const lastBound =
+      finiteRows.length > 0 && finiteRows[finiteRows.length - 1].maxCost.trim() !== ''
+        ? Number(finiteRows[finiteRows.length - 1].maxCost)
+        : 0;
+    const suggested = lastBound > 0 ? String(lastBound + 50000) : '50000';
+    onChange([
+      ...finiteRows,
+      { maxCost: suggested, type: 'FIXED', value: '1500', maxMargin: '' },
+      catchAll,
+    ]);
+  }
+
+  function removeTier(idx: number) {
+    if (rows.length <= 1 || idx === rows.length - 1) return;
+    onChange(rows.filter((_, i) => i !== idx));
+  }
+
+  return (
+    <div className="space-y-3 rounded-lg bg-[#0f1727] border border-[#1f2b42] p-3.5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="text-xs font-medium text-slate-300">Jenjang Markup berdasarkan HPP</span>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="text-[11px] text-slate-400 mr-1">Preset:</span>
+          {(['PULSA', 'DATA', 'EMONEY', 'FALLBACK'] as MarginPresetKey[]).map((key) => (
+            <button
+              key={key}
+              type="button"
+              onClick={() => onChange(tiersToDraft(presets[key]?.tiers ?? DEFAULT_MARGIN_PRESETS[key].tiers))}
+              className="px-2 py-1 text-[11px] font-medium text-slate-200 bg-[#192233] border border-[#2a3852] rounded hover:bg-[#232e42] cursor-pointer whitespace-nowrap"
+            >
+              {presets[key]?.label ?? DEFAULT_MARGIN_PRESETS[key].label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className="space-y-2">
+        {rows.map((row, idx) => {
+          const isCatchAll = idx === rows.length - 1;
+          return (
+            <div
+              key={`${idPrefix}-tier-${idx}`}
+              className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end rounded-md bg-[#0b111e] border border-[#1f2b42] p-2.5"
+            >
+              <div className="sm:col-span-3">
+                <label className="block text-[11px] text-slate-400 mb-1 truncate">
+                  {isCatchAll ? 'Rentang Sisa' : `Batas Atas HPP (Rp)`}
+                </label>
+                {isCatchAll ? (
+                  <div className="px-2.5 py-1.5 text-xs font-mono text-slate-300 bg-[#131c2e] border border-[#28354e] rounded-md truncate">
+                    {getTierRangeLabel(rows, idx)}
+                  </div>
+                ) : (
+                  <>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      aria-label={`Batas atas HPP jenjang ${idx + 1}`}
+                      value={row.maxCost}
+                      onChange={(e) => updateRow(idx, { maxCost: sanitizeNumericInput(e.target.value, false) })}
+                      placeholder="Contoh: 50000"
+                      className="w-full px-2.5 py-1.5 text-xs bg-[#131c2e] border border-[#28354e] text-slate-100 placeholder:text-slate-500 rounded-md font-mono"
+                    />
+                    <span className="block text-[10px] text-slate-500 mt-0.5 truncate">
+                      {getTierRangeLabel(rows, idx)}
+                    </span>
+                  </>
+                )}
+              </div>
+
+              <div className="sm:col-span-2">
+                <label className="block text-[11px] text-slate-400 mb-1">Jenis</label>
+                <select
+                  aria-label={`Jenis margin jenjang ${idx + 1}`}
+                  value={row.type}
+                  onChange={(e) => {
+                    const nextType = e.target.value === 'PERCENT' ? 'PERCENT' : 'FIXED';
+                    updateRow(idx, { type: nextType, maxMargin: nextType === 'PERCENT' ? row.maxMargin : '' });
+                  }}
+                  className="w-full px-2 py-1.5 text-xs bg-[#131c2e] border border-[#28354e] text-slate-100 rounded-md"
+                >
+                  <option value="FIXED">Rp</option>
+                  <option value="PERCENT">%</option>
+                </select>
+              </div>
+
+              <div className={row.type === 'PERCENT' ? 'sm:col-span-3' : 'sm:col-span-6'}>
+                <label className="block text-[11px] text-slate-400 mb-1">
+                  {row.type === 'PERCENT' ? 'Markup (%)' : 'Markup (+Rp)'}
+                </label>
+                <input
+                  type="text"
+                  inputMode={row.type === 'PERCENT' ? 'decimal' : 'numeric'}
+                  aria-label={`Nilai markup jenjang ${idx + 1}`}
+                  value={row.value}
+                  onChange={(e) =>
+                    updateRow(idx, {
+                      value: sanitizeNumericInput(e.target.value, row.type === 'PERCENT'),
+                    })
+                  }
+                  placeholder={row.type === 'PERCENT' ? '10' : '1500'}
+                  className="w-full px-2.5 py-1.5 text-xs bg-[#131c2e] border border-[#28354e] text-slate-100 placeholder:text-slate-500 rounded-md font-mono"
+                />
+              </div>
+
+              {row.type === 'PERCENT' && (
+                <div className="sm:col-span-3">
+                  <label className="block text-[11px] text-slate-400 mb-1">Maks (Rp)</label>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    aria-label={`Maksimal margin jenjang ${idx + 1}`}
+                    value={row.maxMargin}
+                    onChange={(e) => updateRow(idx, { maxMargin: sanitizeNumericInput(e.target.value, false) })}
+                    placeholder="Opsional"
+                    className="w-full px-2.5 py-1.5 text-xs bg-[#131c2e] border border-[#28354e] text-slate-100 placeholder:text-slate-500 rounded-md font-mono"
+                  />
+                </div>
+              )}
+
+              <div className="sm:col-span-1 flex justify-end">
+                {!isCatchAll ? (
+                  <button
+                    type="button"
+                    onClick={() => removeTier(idx)}
+                    aria-label={`Hapus jenjang ${idx + 1}`}
+                    className="p-1.5 text-red-400 border border-red-900/60 rounded-md hover:bg-red-950/50 cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                ) : (
+                  <span className="text-[10px] text-slate-500 py-1.5 whitespace-nowrap">Akhir</span>
+                )}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <button
+          type="button"
+          disabled={rows.length >= 10}
+          onClick={addTier}
+          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-200 bg-[#192233] border border-[#2a3852] rounded-md hover:bg-[#232e42] disabled:opacity-40 cursor-pointer"
+        >
+          <Plus className="w-3.5 h-3.5" />
+          Tambah Jenjang
+        </button>
+        <span className="text-[11px] text-slate-400">
+          Baris terakhir otomatis berlaku untuk HPP di atas batas sebelumnya.
+        </span>
+      </div>
+    </div>
+  );
+}
+
 export function CatalogPage({ initialTab = 'products', permissions }: { initialTab?: SubTab; permissions: string[] }) {
   const [tab, setTab] = useState<SubTab>(initialTab);
   const [products, setProducts] = useState<ProductItem[]>([]);
   const [categories, setCategories] = useState<CategoryItem[]>([]);
-  const [globalMarginType, setGlobalMarginType] = useState<'FIXED' | 'PERCENT'>('FIXED');
+  const [globalMarginType, setGlobalMarginType] = useState<'FIXED' | 'PERCENT' | 'TIERED'>('FIXED');
   const [globalMarginValueStr, setGlobalMarginValueStr] = useState('1000');
   const [globalMaxMarginStr, setGlobalMaxMarginStr] = useState('');
+  const [globalTierRows, setGlobalTierRows] = useState<TierDraftRow[]>(() =>
+    tiersToDraft(DEFAULT_MARGIN_PRESETS.FALLBACK.tiers)
+  );
+  const [marginPresets, setMarginPresets] = useState<MarginPresetMap>(DEFAULT_MARGIN_PRESETS);
   const [marginHistory, setMarginHistory] = useState<any[]>([]);
   const [syncLogs, setSyncLogs] = useState<any[]>([]);
   const [search, setSearch] = useState('');
@@ -53,9 +417,10 @@ export function CatalogPage({ initialTab = 'products', permissions }: { initialT
   const [editingCategoryMargin, setEditingCategoryMargin] = useState<{
     id: number;
     name: string;
-    marginType: '' | 'FIXED' | 'PERCENT';
+    marginType: '' | 'FIXED' | 'PERCENT' | 'TIERED';
     marginValue: string;
     maxMargin: string;
+    tiers: TierDraftRow[];
   } | null>(null);
   const [previewCost, setPreviewCost] = useState('20000');
 
@@ -93,8 +458,16 @@ export function CatalogPage({ initialTab = 'products', permissions }: { initialT
         ]);
         setProducts(prodRes.data.items);
         setCategories(catRes.data);
+        if (marginRes.data.presets) {
+          setMarginPresets(marginRes.data.presets as MarginPresetMap);
+        }
         const gm = marginRes.data.globalMargin;
-        setGlobalMarginType(gm.type === 'PERCENT' ? 'PERCENT' : 'FIXED');
+        if (Array.isArray(gm.tiers) && gm.tiers.length > 0) {
+          setGlobalMarginType('TIERED');
+          setGlobalTierRows(tiersToDraft(gm.tiers));
+        } else {
+          setGlobalMarginType(gm.type === 'PERCENT' ? 'PERCENT' : 'FIXED');
+        }
         setGlobalMarginValueStr(String(gm.value ?? 1000));
         setGlobalMaxMarginStr(gm.maxMargin !== null && gm.maxMargin !== undefined ? String(gm.maxMargin) : '');
         setMarginHistory(marginRes.data.history);
@@ -317,17 +690,41 @@ export function CatalogPage({ initialTab = 'products', permissions }: { initialT
   async function handleSaveCategoryMargin(e: React.FormEvent) {
     e.preventDefault();
     if (!editingCategoryMargin) return;
+    setMessage(null);
+
+    if (editingCategoryMargin.marginType === 'TIERED') {
+      const validated = validateAndBuildTiers(editingCategoryMargin.tiers);
+      if (!validated.ok) {
+        setMessage({ type: 'err', text: validated.error });
+        return;
+      }
+      setBusy(true);
+      try {
+        const res = await api.setCategoryMargin(editingCategoryMargin.id, 'TIERED', null, null, validated.tiers);
+        setMessage({
+          type: 'ok',
+          text: `Markup berjenjang kategori ${editingCategoryMargin.name} diperbarui (${res.data.updatedProducts} produk dihitung ulang).`,
+        });
+        setEditingCategoryMargin(null);
+        await loadAll();
+      } catch (err) {
+        setMessage({ type: 'err', text: err instanceof Error ? err.message : 'Gagal menyimpan margin kategori' });
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
+
     if (editingCategoryMargin.marginType && editingCategoryMargin.marginValue === '') {
       setMessage({ type: 'err', text: 'Masukkan nilai margin kategori.' });
       return;
     }
     setBusy(true);
-    setMessage(null);
     try {
       const mType = editingCategoryMargin.marginType || null;
       const mVal = mType ? Number(editingCategoryMargin.marginValue) : null;
       const mMax = mType === 'PERCENT' && editingCategoryMargin.maxMargin !== '' ? Number(editingCategoryMargin.maxMargin) : null;
-      const res = await api.setCategoryMargin(editingCategoryMargin.id, mType, mVal, mMax);
+      const res = await api.setCategoryMargin(editingCategoryMargin.id, mType, mVal, mMax, null);
       setMessage({
         type: 'ok',
         text: `Margin kategori ${editingCategoryMargin.name} diperbarui (${res.data.updatedProducts} produk dihitung ulang).`,
@@ -343,6 +740,30 @@ export function CatalogPage({ initialTab = 'products', permissions }: { initialT
 
   async function handleSaveGlobalMargin(e: React.FormEvent) {
     e.preventDefault();
+    setMessage(null);
+
+    if (globalMarginType === 'TIERED') {
+      const validated = validateAndBuildTiers(globalTierRows);
+      if (!validated.ok) {
+        setMessage({ type: 'err', text: validated.error });
+        return;
+      }
+      setBusy(true);
+      try {
+        const res = await api.setGlobalMargin('TIERED', null, null, validated.tiers);
+        setMessage({
+          type: 'ok',
+          text: `Markup berjenjang global diperbarui (${res.data.updatedProducts} produk dihitung ulang untuk transaksi baru).`,
+        });
+        await loadAll();
+      } catch (err) {
+        setMessage({ type: 'err', text: err instanceof Error ? err.message : 'Gagal menyimpan margin global' });
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
+
     if (globalMarginValueStr.trim() === '') {
       setMessage({ type: 'err', text: 'Nilai margin global wajib diisi.' });
       return;
@@ -359,9 +780,8 @@ export function CatalogPage({ initialTab = 'products', permissions }: { initialT
       return;
     }
     setBusy(true);
-    setMessage(null);
     try {
-      const res = await api.setGlobalMargin(globalMarginType, parsedVal, parsedMax);
+      const res = await api.setGlobalMargin(globalMarginType, parsedVal, parsedMax, null);
       setMessage({
         type: 'ok',
         text: `Margin global diperbarui (${res.data.updatedProducts} produk dihitung ulang untuk transaksi baru).`,
@@ -381,12 +801,44 @@ export function CatalogPage({ initialTab = 'products', permissions }: { initialT
       ? Math.max(0, Math.round(Number(globalMaxMarginStr) || 0))
       : null;
 
-  const rawPreviewMarginAmt =
-    globalMarginType === 'FIXED'
-      ? Math.round(parsedGmVal)
-      : Math.ceil((parsedPreviewCost * parsedGmVal) / 100);
-  const isPreviewCapped = parsedGmMax !== null && rawPreviewMarginAmt > parsedGmMax;
-  const previewMarginAmt = isPreviewCapped ? parsedGmMax! : rawPreviewMarginAmt;
+  let previewMarginAmt = 0;
+  let isPreviewCapped = false;
+  let previewCapValue: number | null = parsedGmMax;
+  let previewTierLabel: string | null = null;
+
+  if (globalMarginType === 'TIERED' && globalTierRows.length > 0) {
+    let matchedIdx = globalTierRows.length - 1;
+    for (let i = 0; i < globalTierRows.length; i++) {
+      const boundStr = globalTierRows[i].maxCost.trim();
+      if (i === globalTierRows.length - 1 || boundStr === '') {
+        matchedIdx = i;
+        break;
+      }
+      const bound = Number(boundStr);
+      if (Number.isFinite(bound) && parsedPreviewCost <= bound) {
+        matchedIdx = i;
+        break;
+      }
+    }
+    const tier = globalTierRows[matchedIdx];
+    const tVal = Math.max(0, Number(tier.value) || 0);
+    const tMax =
+      tier.type === 'PERCENT' && tier.maxMargin.trim() !== ''
+        ? Math.max(0, Math.round(Number(tier.maxMargin) || 0))
+        : null;
+    const rawTierAmt = tier.type === 'FIXED' ? Math.round(tVal) : Math.ceil((parsedPreviewCost * tVal) / 100);
+    isPreviewCapped = tMax !== null && rawTierAmt > tMax;
+    previewCapValue = tMax;
+    previewMarginAmt = isPreviewCapped ? tMax! : rawTierAmt;
+    previewTierLabel = getTierRangeLabel(globalTierRows, matchedIdx);
+  } else {
+    const rawPreviewMarginAmt =
+      globalMarginType === 'FIXED'
+        ? Math.round(parsedGmVal)
+        : Math.ceil((parsedPreviewCost * parsedGmVal) / 100);
+    isPreviewCapped = parsedGmMax !== null && rawPreviewMarginAmt > parsedGmMax;
+    previewMarginAmt = isPreviewCapped ? parsedGmMax! : rawPreviewMarginAmt;
+  }
   const previewSelling = parsedPreviewCost + previewMarginAmt;
 
   return (
@@ -966,12 +1418,18 @@ export function CatalogPage({ initialTab = 'products', permissions }: { initialT
                     id="cat-margin-type"
                     value={editingCategoryMargin.marginType}
                     onChange={(e) => {
-                      const nextType = e.target.value as '' | 'FIXED' | 'PERCENT';
+                      const nextType = e.target.value as '' | 'FIXED' | 'PERCENT' | 'TIERED';
                       setEditingCategoryMargin({
                         ...editingCategoryMargin,
                         marginType: nextType,
-                        marginValue: nextType === '' ? '' : editingCategoryMargin.marginValue,
+                        marginValue: nextType === '' || nextType === 'TIERED' ? '' : editingCategoryMargin.marginValue,
                         maxMargin: nextType === 'PERCENT' ? editingCategoryMargin.maxMargin : '',
+                        tiers:
+                          nextType === 'TIERED'
+                            ? editingCategoryMargin.tiers.length > 0
+                              ? editingCategoryMargin.tiers
+                              : tiersToDraft(marginPresets.FALLBACK.tiers)
+                            : editingCategoryMargin.tiers,
                       });
                     }}
                     className="w-full px-3 py-2 text-sm bg-[#0d1422] border border-[#28354e] text-slate-100 rounded-lg"
@@ -979,9 +1437,10 @@ export function CatalogPage({ initialTab = 'products', permissions }: { initialT
                     <option value="">Ikuti Margin Global</option>
                     <option value="FIXED">Nominal Tetap (Rp)</option>
                     <option value="PERCENT">Persentase (%)</option>
+                    <option value="TIERED">Berjenjang (Berdasarkan HPP)</option>
                   </select>
                 </div>
-                {editingCategoryMargin.marginType && (
+                {editingCategoryMargin.marginType && editingCategoryMargin.marginType !== 'TIERED' && (
                   <div>
                     <label htmlFor="cat-margin-val" className="block text-xs font-medium text-slate-400 mb-1">
                       {editingCategoryMargin.marginType === 'PERCENT' ? 'Nilai Margin (%)' : 'Nilai Margin (Rp)'}
@@ -1026,14 +1485,40 @@ export function CatalogPage({ initialTab = 'products', permissions }: { initialT
                     />
                   </div>
                 )}
-                <button
-                  type="submit"
-                  disabled={busy}
-                  className="px-4 py-2 text-sm font-semibold text-white bg-[#1668ff] rounded-lg hover:bg-[#2574ff] cursor-pointer whitespace-nowrap"
-                >
-                  Simpan Margin Kategori
-                </button>
+                {editingCategoryMargin.marginType !== 'TIERED' && (
+                  <button
+                    type="submit"
+                    disabled={busy}
+                    className="px-4 py-2 text-sm font-semibold text-white bg-[#1668ff] rounded-lg hover:bg-[#2574ff] cursor-pointer whitespace-nowrap"
+                  >
+                    Simpan Margin Kategori
+                  </button>
+                )}
               </div>
+              {editingCategoryMargin.marginType === 'TIERED' && (
+                <div className="space-y-3">
+                  <TierEditor
+                    idPrefix={`cat-${editingCategoryMargin.id}`}
+                    rows={editingCategoryMargin.tiers}
+                    presets={marginPresets}
+                    onChange={(nextTiers) =>
+                      setEditingCategoryMargin({
+                        ...editingCategoryMargin,
+                        tiers: nextTiers,
+                      })
+                    }
+                  />
+                  <div className="flex justify-end">
+                    <button
+                      type="submit"
+                      disabled={busy}
+                      className="px-4 py-2 text-sm font-semibold text-white bg-[#1668ff] rounded-lg hover:bg-[#2574ff] cursor-pointer whitespace-nowrap"
+                    >
+                      Simpan Markup Berjenjang
+                    </button>
+                  </div>
+                </div>
+              )}
             </form>
           )}
 
@@ -1049,13 +1534,22 @@ export function CatalogPage({ initialTab = 'products', permissions }: { initialT
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#1e293d] text-sm">
-                  {categories.map((c) => (
+                  {categories.map((c) => {
+                    const catTiers = parseTiersJsonClient(c.margin_tiers_json);
+                    return (
                     <tr key={c.id} className="hover:bg-[#19243b]">
                       <td className="py-3 px-4 font-medium text-slate-100">{c.name}</td>
                       <td className="py-3 px-4 font-mono text-xs text-slate-300">
-                        {c.margin_type && c.margin_value !== null
-                          ? `${c.margin_type} (${c.margin_value}${c.margin_type === 'PERCENT' ? '%' : ''}${c.max_margin ? `, maks ${formatRp(c.max_margin)}` : ''})`
-                          : 'Ikuti Margin Global'}
+                        {catTiers && catTiers.length > 0 ? (
+                          <span className="text-[#60a5fa]">
+                            Berjenjang ({catTiers.length}):{' '}
+                            <span className="text-slate-300">{formatTiersSummaryClient(catTiers)}</span>
+                          </span>
+                        ) : c.margin_type && c.margin_value !== null ? (
+                          `${c.margin_type} (${c.margin_value}${c.margin_type === 'PERCENT' ? '%' : ''}${c.max_margin ? `, maks ${formatRp(c.max_margin)}` : ''})`
+                        ) : (
+                          'Ikuti Margin Global'
+                        )}
                       </td>
                       <td className="py-3 px-4 font-mono text-xs font-semibold">
                         <span className={c.status === 'ACTIVE' ? 'text-emerald-400' : 'text-slate-500'}>
@@ -1066,15 +1560,17 @@ export function CatalogPage({ initialTab = 'products', permissions }: { initialT
                         <div className="inline-flex items-center gap-2">
                           {permissions.includes('margins:write') && (
                             <button
-                              onClick={() =>
+                              onClick={() => {
+                                const parsed = parseTiersJsonClient(c.margin_tiers_json);
                                 setEditingCategoryMargin({
                                   id: c.id,
                                   name: c.name,
-                                  marginType: c.margin_type ?? '',
+                                  marginType: parsed && parsed.length > 0 ? 'TIERED' : (c.margin_type ?? ''),
                                   marginValue: c.margin_value !== null ? String(c.margin_value) : '',
                                   maxMargin: c.max_margin !== null && c.max_margin !== undefined ? String(c.max_margin) : '',
-                                })
-                              }
+                                  tiers: tiersToDraft(parsed ?? marginPresets.FALLBACK.tiers),
+                                });
+                              }}
                               className="px-2.5 py-1 text-xs text-slate-200 bg-[#192233] border border-[#2a3852] rounded-md hover:bg-[#232e42] cursor-pointer whitespace-nowrap"
                             >
                               Atur Margin
@@ -1105,7 +1601,8 @@ export function CatalogPage({ initialTab = 'products', permissions }: { initialT
                         </div>
                       </td>
                     </tr>
-                  ))}
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -1119,40 +1616,46 @@ export function CatalogPage({ initialTab = 'products', permissions }: { initialT
             <form onSubmit={handleSaveGlobalMargin} className="bg-[#131c2e] border border-[#1f2b42] rounded-lg p-5 space-y-4">
               <h3 className="text-sm font-semibold text-slate-100">Margin Global Default</h3>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
+                <div className={globalMarginType === 'TIERED' ? 'sm:col-span-2' : ''}>
                   <label htmlFor="gm-type" className="block text-xs font-medium text-slate-400 mb-1">Jenis Margin</label>
                   <select
                     id="gm-type"
                     value={globalMarginType}
                     onChange={(e) => {
-                      const nextType = e.target.value as 'FIXED' | 'PERCENT';
+                      const nextType = e.target.value as 'FIXED' | 'PERCENT' | 'TIERED';
                       setGlobalMarginType(nextType);
                       if (nextType === 'FIXED') setGlobalMaxMarginStr('');
+                      if (nextType === 'TIERED' && globalTierRows.length === 0) {
+                        setGlobalTierRows(tiersToDraft(marginPresets.FALLBACK.tiers));
+                      }
                     }}
                     className="w-full px-3 py-2 text-sm bg-[#0d1422] border border-[#28354e] text-slate-100 rounded-lg"
                   >
                     <option value="FIXED">Nominal Tetap (Rp)</option>
                     <option value="PERCENT">Persentase (%)</option>
+                    <option value="TIERED">Berjenjang (Berdasarkan HPP)</option>
                   </select>
                 </div>
-                <div>
-                  <label htmlFor="gm-val" className="block text-xs font-medium text-slate-400 mb-1">
-                    {globalMarginType === 'PERCENT' ? 'Nilai Margin (%)' : 'Nilai Margin (Rp)'}
-                  </label>
-                  <input
-                    id="gm-val"
-                    type="text"
-                    inputMode="decimal"
-                    value={globalMarginValueStr}
-                    onChange={(e) =>
-                      setGlobalMarginValueStr(
-                        sanitizeNumericInput(e.target.value, globalMarginType === 'PERCENT')
-                      )
-                    }
-                    placeholder={globalMarginType === 'PERCENT' ? 'Contoh: 30' : 'Contoh: 1000'}
-                    className="w-full px-3 py-2 text-sm bg-[#0d1422] border border-[#28354e] text-slate-100 placeholder:text-slate-500 rounded-lg font-mono"
-                  />
-                </div>
+                {globalMarginType !== 'TIERED' && (
+                  <div>
+                    <label htmlFor="gm-val" className="block text-xs font-medium text-slate-400 mb-1">
+                      {globalMarginType === 'PERCENT' ? 'Nilai Margin (%)' : 'Nilai Margin (Rp)'}
+                    </label>
+                    <input
+                      id="gm-val"
+                      type="text"
+                      inputMode="decimal"
+                      value={globalMarginValueStr}
+                      onChange={(e) =>
+                        setGlobalMarginValueStr(
+                          sanitizeNumericInput(e.target.value, globalMarginType === 'PERCENT')
+                        )
+                      }
+                      placeholder={globalMarginType === 'PERCENT' ? 'Contoh: 30' : 'Contoh: 1000'}
+                      className="w-full px-3 py-2 text-sm bg-[#0d1422] border border-[#28354e] text-slate-100 placeholder:text-slate-500 rounded-lg font-mono"
+                    />
+                  </div>
+                )}
               </div>
 
               {globalMarginType === 'PERCENT' && (
@@ -1175,6 +1678,15 @@ export function CatalogPage({ initialTab = 'products', permissions }: { initialT
                 </div>
               )}
 
+              {globalMarginType === 'TIERED' && (
+                <TierEditor
+                  idPrefix="global"
+                  rows={globalTierRows}
+                  presets={marginPresets}
+                  onChange={setGlobalTierRows}
+                />
+              )}
+
               <div className="p-3.5 rounded-lg bg-[#0f1727] border border-[#1f2b42] space-y-2">
                 <label htmlFor="preview-cost" className="block text-xs font-medium text-slate-400">
                   Simulasi Harga Jual (Masukkan Harga Supplier)
@@ -1189,8 +1701,11 @@ export function CatalogPage({ initialTab = 'products', permissions }: { initialT
                 />
                 <p className="text-xs font-mono tabular-nums text-slate-300">
                   {formatRp(parsedPreviewCost)} + {formatRp(previewMarginAmt)}{' '}
-                  {isPreviewCapped && (
-                    <span className="text-amber-400">(dibatasi maks {formatRp(parsedGmMax!)}) </span>
+                  {previewTierLabel && (
+                    <span className="text-emerald-400">({previewTierLabel}) </span>
+                  )}
+                  {isPreviewCapped && previewCapValue !== null && (
+                    <span className="text-amber-400">(dibatasi maks {formatRp(previewCapValue)}) </span>
                   )}
                   = <strong className="text-[#60a5fa]">{formatRp(previewSelling)}</strong>
                 </p>
@@ -1218,10 +1733,13 @@ export function CatalogPage({ initialTab = 'products', permissions }: { initialT
                       <div>
                         <span className="font-semibold text-slate-100">{h.scope_type} ({h.scope_id})</span>
                         <p className="font-mono text-slate-300">
-                          {h.old_margin_type || '-'} {h.old_margin_value ?? ''}
-                          {h.old_max_margin ? ` (maks ${formatRp(h.old_max_margin)})` : ''} →{' '}
-                          {h.new_margin_type || 'RESET'} {h.new_margin_value ?? ''}
-                          {h.new_max_margin ? ` (maks ${formatRp(h.new_max_margin)})` : ''}
+                          {h.old_margin_type === 'TIERED'
+                            ? `Berjenjang (${h.old_margin_value ?? 0} jenjang)`
+                            : `${h.old_margin_type || '-'} ${h.old_margin_value ?? ''}${h.old_max_margin ? ` (maks ${formatRp(h.old_max_margin)})` : ''}`}
+                          {' → '}
+                          {h.new_margin_type === 'TIERED'
+                            ? `Berjenjang (${h.new_margin_value ?? 0} jenjang)`
+                            : `${h.new_margin_type || 'RESET'} ${h.new_margin_value ?? ''}${h.new_max_margin ? ` (maks ${formatRp(h.new_max_margin)})` : ''}`}
                         </p>
                       </div>
                       <div className="text-right text-slate-400 font-mono tabular-nums">

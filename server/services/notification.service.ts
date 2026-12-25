@@ -484,6 +484,7 @@ export function formatAdminDailyTransactionReport(
       successCount: number;
       pendingCount: number;
       failedCount: number;
+      expiredCount?: number;
       totalAmount: number;
     };
     items: Array<{
@@ -501,7 +502,7 @@ export function formatAdminDailyTransactionReport(
     '├───────────────────────',
     `┣ Total   : ${report.summary.totalCount} trx`,
     `┣ Sukses  : ${report.summary.successCount} | Pending : ${report.summary.pendingCount}`,
-    `┣ Gagal   : ${report.summary.failedCount}`,
+    `┣ Gagal   : ${report.summary.failedCount} | Expired : ${report.summary.expiredCount ?? 0}`,
     `╰ Omzet   : Rp ${report.summary.totalAmount.toLocaleString('id-ID')}`,
     '',
     '🧾 TRANSAKSI TERBARU',
@@ -513,9 +514,11 @@ export function formatAdminDailyTransactionReport(
   } else {
     for (const item of report.items) {
       const badge = resolveTransactionLogBadge(item.transaction_status);
-      const productLabel = item.product_name_snapshot ? `${item.product_name_snapshot} • ` : '';
       lines.push(`│ ${badge} ${item.transaction_id}`);
-      lines.push(`│   ${productLabel}Rp ${item.payment_amount.toLocaleString('id-ID')} (${item.transaction_status})`);
+      if (item.product_name_snapshot) {
+        lines.push(`│   ${item.product_name_snapshot}`);
+      }
+      lines.push(`│   Rp ${item.payment_amount.toLocaleString('id-ID')} • ${item.transaction_status}`);
     }
   }
   lines.push('╰───────────────────────');

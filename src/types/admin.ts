@@ -255,6 +255,13 @@ export interface TransactionItem {
   completed_at: string | null;
 }
 
+export interface MarginTierItem {
+  maxCost: number | null;
+  type: 'FIXED' | 'PERCENT';
+  value: number;
+  maxMargin?: number | null;
+}
+
 export interface CategoryItem {
   id: number;
   name: string;
@@ -262,6 +269,7 @@ export interface CategoryItem {
   margin_type: 'FIXED' | 'PERCENT' | null;
   margin_value: number | null;
   max_margin: number | null;
+  margin_tiers_json?: string | null;
   status: 'ACTIVE' | 'INACTIVE';
 }
 

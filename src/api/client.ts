@@ -216,20 +216,26 @@ export const api = {
     }),
 
   getMargins: () => requestJson<{ ok: true; data: any }>('/api/admin/margins'),
-  setGlobalMargin: (marginType: 'FIXED' | 'PERCENT', marginValue: number, maxMargin: number | null = null) =>
+  setGlobalMargin: (
+    marginType: 'FIXED' | 'PERCENT' | 'TIERED',
+    marginValue: number | null,
+    maxMargin: number | null = null,
+    tiers: Array<{ maxCost: number | null; type: 'FIXED' | 'PERCENT'; value: number; maxMargin?: number | null }> | null = null
+  ) =>
     requestJson<{ ok: true; data: any }>('/api/admin/margins/global', {
       method: 'PUT',
-      body: JSON.stringify({ marginType, marginValue, maxMargin }),
+      body: JSON.stringify({ marginType, marginValue, maxMargin, tiers }),
     }),
   setCategoryMargin: (
     id: number,
-    marginType: 'FIXED' | 'PERCENT' | null,
+    marginType: 'FIXED' | 'PERCENT' | 'TIERED' | null,
     marginValue: number | null,
-    maxMargin: number | null = null
+    maxMargin: number | null = null,
+    tiers: Array<{ maxCost: number | null; type: 'FIXED' | 'PERCENT'; value: number; maxMargin?: number | null }> | null = null
   ) =>
     requestJson<{ ok: true; data: any }>(`/api/admin/margins/category/${id}`, {
       method: 'PUT',
-      body: JSON.stringify({ marginType, marginValue, maxMargin }),
+      body: JSON.stringify({ marginType, marginValue, maxMargin, tiers }),
     }),
   setProductMargin: (
     id: number,

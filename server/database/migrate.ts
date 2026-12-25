@@ -1293,6 +1293,16 @@ const MIGRATIONS: Migration[] = [
       }
     },
   },
+  {
+    id: '018',
+    name: 'add_tiered_margin_support',
+    up: (db) => {
+      const catCols = (db.prepare('PRAGMA table_info(categories)').all() as Array<{ name: string }>).map((c) => c.name);
+      if (!catCols.includes('margin_tiers_json')) {
+        db.exec('ALTER TABLE categories ADD COLUMN margin_tiers_json TEXT');
+      }
+    },
+  },
 ];
 
 export function runMigrations(customDb?: Database.Database): void {

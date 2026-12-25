@@ -3,6 +3,7 @@ import { getDb, withTransaction } from '../database/connection';
 import { config } from '../config/env';
 import { logger } from '../logging/logger';
 import {
+  buildCategoryMarginRule,
   resolveEffectiveMargin,
   computeFinalPaymentAmount,
   computeBalancePaymentAmount,
@@ -373,13 +374,16 @@ export async function createOrder(
       let categoryMargin: MarginRule | null = null;
       if (product.category_id) {
         const cat = txDb
-          .prepare('SELECT margin_type, margin_value, max_margin FROM categories WHERE id = ?')
+          .prepare('SELECT margin_type, margin_value, max_margin, margin_tiers_json FROM categories WHERE id = ?')
           .get(product.category_id) as
-          | { margin_type: MarginType | null; margin_value: number | null; max_margin: number | null }
+          | {
+              margin_type: MarginType | null;
+              margin_value: number | null;
+              max_margin: number | null;
+              margin_tiers_json: string | null;
+            }
           | undefined;
-        if (cat?.margin_type && cat.margin_value !== null) {
-          categoryMargin = { type: cat.margin_type, value: cat.margin_value, maxMargin: cat.max_margin };
-        }
+        categoryMargin = buildCategoryMarginRule(cat);
       }
       const productMargin: MarginRule | null =
         product.margin_type && product.margin_value !== null
@@ -2172,15 +2176,21 @@ export function getCustomerTransactionsPaginated(
 
 export function getOverviewMetrics() {
   const db = getDb();
-  const now = new Date();
-  const todayPrefix = now.toISOString().slice(0, 10);
-  const monthPrefix = now.toISOString().slice(0, 7);
+  const wibNow = new Date(Date.now() + 7 * 60 * 60 * 1000);
+  const todayWib = wibNow.toISOString().slice(0, 10);
+  const monthWib = wibNow.toISOString().slice(0, 7);
+  const [yr, mo] = monthWib.split('-').map(Number);
+  const lastDayOfMonth = new Date(Date.UTC(yr, mo, 0)).getUTCDate();
+  const todayStartUtc = new Date(`${todayWib}T00:00:00.000+07:00`).toISOString();
+  const todayEndUtc = new Date(`${todayWib}T23:59:59.999+07:00`).toISOString();
+  const monthStartUtc = new Date(`${monthWib}-01T00:00:00.000+07:00`).toISOString();
+  const monthEndUtc = new Date(`${monthWib}-${String(lastDayOfMonth).padStart(2, '0')}T23:59:59.999+07:00`).toISOString();
 
   const summary = db
     .prepare(
       `SELECT
-        SUM(CASE WHEN substr(created_at, 1, 10) = ? THEN 1 ELSE 0 END) as today_count,
-        SUM(CASE WHEN substr(created_at, 1, 7) = ? THEN 1 ELSE 0 END) as month_count,
+        SUM(CASE WHEN created_at >= ? AND created_at <= ? THEN 1 ELSE 0 END) as today_count,
+        SUM(CASE WHEN created_at >= ? AND created_at <= ? THEN 1 ELSE 0 END) as month_count,
         SUM(CASE WHEN transaction_status = 'SUCCESS' THEN 1 ELSE 0 END) as success_count,
         SUM(CASE WHEN transaction_status IN ('FAILED', 'REFUNDED') THEN 1 ELSE 0 END) as failed_count,
         SUM(CASE WHEN transaction_status IN ('CREATED', 'PENDING_PAYMENT', 'PAYMENT_PROCESSING', 'PAID', 'PAID_PROCESSING', 'SUPPLIER_PENDING', 'SUPPLIER_PROCESSING', 'UNKNOWN') THEN 1 ELSE 0 END) as pending_count,
@@ -2188,7 +2198,7 @@ export function getOverviewMetrics() {
         COALESCE(SUM(CASE WHEN transaction_status = 'SUCCESS' THEN payment_amount ELSE 0 END), 0) as total_revenue
        FROM transactions`
     )
-    .get(todayPrefix, monthPrefix) as {
+    .get(todayStartUtc, todayEndUtc, monthStartUtc, monthEndUtc) as {
     today_count: number | null;
     month_count: number | null;
     success_count: number | null;
@@ -2199,7 +2209,15 @@ export function getOverviewMetrics() {
   };
 
   const refundStats = db
-    .prepare('SELECT COALESCE(SUM(amount), 0) as total_refunds, COUNT(*) as refund_count FROM refunds')
+    .prepare(
+      `SELECT COALESCE(SUM(r.amount), 0) as total_refunds, COUNT(*) as refund_count
+       FROM refunds r
+       WHERE NOT EXISTS (
+         SELECT 1 FROM transactions t
+         WHERE t.transaction_id = r.transaction_id
+           AND t.transaction_status = 'SUCCESS'
+       )`
+    )
     .get() as { total_refunds: number; refund_count: number };
 
   const pendingSupplierJobs = (
@@ -2277,13 +2295,16 @@ export function previewOrderDryRun(input: {
   let categoryMargin: MarginRule | null = null;
   if (product.category_id) {
     const cat = db
-      .prepare('SELECT margin_type, margin_value, max_margin FROM categories WHERE id = ?')
+      .prepare('SELECT margin_type, margin_value, max_margin, margin_tiers_json FROM categories WHERE id = ?')
       .get(product.category_id) as
-      | { margin_type: MarginType | null; margin_value: number | null; max_margin: number | null }
+      | {
+          margin_type: MarginType | null;
+          margin_value: number | null;
+          max_margin: number | null;
+          margin_tiers_json: string | null;
+        }
       | undefined;
-    if (cat?.margin_type && cat.margin_value !== null) {
-      categoryMargin = { type: cat.margin_type, value: cat.margin_value, maxMargin: cat.max_margin };
-    }
+    categoryMargin = buildCategoryMarginRule(cat);
   }
   const productMargin: MarginRule | null =
     product.margin_type && product.margin_value !== null

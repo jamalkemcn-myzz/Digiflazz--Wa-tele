@@ -95,7 +95,7 @@ export function OverviewPage() {
     { label: 'Transaksi Sukses', value: String(metrics.successCount), sub: 'Terpenuhi oleh supplier', tone: 'text-emerald-400' },
     { label: 'Transaksi Pending', value: String(metrics.pendingCount), sub: 'Menunggu pembayaran / supplier', tone: 'text-amber-400' },
     { label: 'Gagal Definitif', value: String(metrics.failedCount), sub: `Termasuk ${metrics.refundCount} refund`, tone: 'text-red-400' },
-    { label: 'Invoice Kedaluwarsa', value: String(metrics.expiredCount), sub: 'Melewati batas 5 menit' },
+    { label: 'Invoice Kedaluwarsa', value: String(metrics.expiredCount), sub: `Melewati batas ${config.transaction.invoiceExpiryMinutes} menit` },
     { label: 'Total Omzet', value: formatRp(metrics.totalRevenue), sub: 'Dari transaksi berstatus SUCCESS', tone: 'text-[#60a5fa]' },
     { label: 'Total Refund Internal', value: formatRp(metrics.totalRefunds), sub: 'Kredit ledger kegagalan definitif' },
   ];

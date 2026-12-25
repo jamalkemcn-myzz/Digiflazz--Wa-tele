@@ -1,5 +1,11 @@
 import { getDb, withTransaction } from '../database/connection';
-import { resolveEffectiveMargin, type MarginRule, type MarginType } from '../domain/pricing';
+import {
+  buildCategoryMarginRule,
+  parseMarginTiersJson,
+  resolveEffectiveMargin,
+  type MarginRule,
+  type MarginType,
+} from '../domain/pricing';
 import {
   filterProductsBySeriesAndDuration,
   summarizeDurations,
@@ -23,6 +29,7 @@ export interface CategoryRow {
   margin_type: MarginType | null;
   margin_value: number | null;
   max_margin: number | null;
+  margin_tiers_json?: string | null;
   status: 'ACTIVE' | 'INACTIVE';
   created_at: string;
   updated_at: string;
@@ -59,6 +66,15 @@ function slugify(name: string): string {
 }
 
 export function getGlobalMarginRule(): MarginRule {
+  const tiers = parseMarginTiersJson(getSetting('global_margin_tiers_json'));
+  if (tiers && tiers.length > 0) {
+    return {
+      type: tiers[0].type,
+      value: tiers[0].value,
+      maxMargin: tiers[0].maxMargin ?? null,
+      tiers,
+    };
+  }
   const type = getSetting('global_margin_type') === 'PERCENT' ? 'PERCENT' : 'FIXED';
   const rawVal = Number(getSetting('global_margin_value') ?? 1000);
   const rawMaxStr = getSetting('global_margin_max');
@@ -72,6 +88,7 @@ export function getGlobalMarginRule(): MarginRule {
     type,
     value: Number.isFinite(rawVal) && rawVal >= 0 ? rawVal : 1000,
     maxMargin,
+    tiers: null,
   };
 }
 
@@ -519,13 +536,19 @@ export function upsertProduct(
   let categoryMargin: MarginRule | null = null;
   let targetCategoryName: string | null = null;
   if (input.categoryId) {
-    const cat = db.prepare('SELECT name, margin_type, margin_value, max_margin FROM categories WHERE id = ?').get(input.categoryId) as
-      | { name: string; margin_type: MarginType | null; margin_value: number | null; max_margin: number | null }
+    const cat = db
+      .prepare('SELECT name, margin_type, margin_value, max_margin, margin_tiers_json FROM categories WHERE id = ?')
+      .get(input.categoryId) as
+      | {
+          name: string;
+          margin_type: MarginType | null;
+          margin_value: number | null;
+          max_margin: number | null;
+          margin_tiers_json: string | null;
+        }
       | undefined;
     targetCategoryName = cat?.name ?? null;
-    if (cat?.margin_type && cat.margin_value !== null) {
-      categoryMargin = { type: cat.margin_type, value: cat.margin_value, maxMargin: cat.max_margin };
-    }
+    categoryMargin = buildCategoryMarginRule(cat);
   }
 
   const normalizedMaxMargin =

@@ -10344,6 +10344,400 @@ test('73. New coupon release automatically announces to Saluran Info with Dark S
   }
 });
 
+test('74. Tiered markup per category & global fallback: presets, validation, priority, Digiflazz sync, checkout, pricelist card & reset', async () => {
+  const {
+    MARGIN_TIER_PRESETS,
+    resolveEffectiveMargin,
+    validateAndNormalizeMarginTiers,
+  } = await import('../domain/pricing');
+  const db = getDb();
+  const actor = { id: 'testowner', role: 'OWNER' as const };
+
+  // Save previous env & global margin to restore cleanly in finally
+  const prevTgEnabled = process.env.TELEGRAM_ENABLED;
+  const prevTgToken = process.env.TELEGRAM_BOT_TOKEN;
+  const prevPricelistChat = process.env.TELEGRAM_PRICELIST_CHAT_ID;
+  const prevGlobal = getGlobalMarginRule();
+
+  process.env.TELEGRAM_ENABLED = 'true';
+  process.env.TELEGRAM_BOT_TOKEN = '123456:TEST_TOKEN_FOR_TIERED_MARKUP';
+  process.env.TELEGRAM_PRICELIST_CHAT_ID = '@pulsasync_pricelist_test';
+  refreshConfig(process.env);
+
+  const createdCatIds: number[] = [];
+  const createdSkus: string[] = [];
+
+  try {
+    // 1. Exact boundary checks for all 4 presets
+    const fallbackRule = { type: 'FIXED' as const, value: 0, tiers: MARGIN_TIER_PRESETS.FALLBACK.tiers };
+    const pulsaRule = { type: 'FIXED' as const, value: 0, tiers: MARGIN_TIER_PRESETS.PULSA.tiers };
+    const dataRule = { type: 'FIXED' as const, value: 0, tiers: MARGIN_TIER_PRESETS.DATA.tiers };
+    const emoneyRule = { type: 'FIXED' as const, value: 0, tiers: MARGIN_TIER_PRESETS.EMONEY.tiers };
+
+    // Pulsa: <15000 -> +1000, 15000..50000 -> +1500, >50000 -> +2000
+    assert.equal(resolveEffectiveMargin({ supplierPrice: 14999, categoryMargin: pulsaRule, globalMargin: fallbackRule }).marginAmount, 1000);
+    assert.equal(resolveEffectiveMargin({ supplierPrice: 15000, categoryMargin: pulsaRule, globalMargin: fallbackRule }).marginAmount, 1500);
+    assert.equal(resolveEffectiveMargin({ supplierPrice: 50000, categoryMargin: pulsaRule, globalMargin: fallbackRule }).marginAmount, 1500);
+    assert.equal(resolveEffectiveMargin({ supplierPrice: 50001, categoryMargin: pulsaRule, globalMargin: fallbackRule }).marginAmount, 2000);
+
+    // Data: <20000 -> +1500, 20000..50000 -> +2000, 50001..100000 -> +2500, >100000 -> +3500
+    assert.equal(resolveEffectiveMargin({ supplierPrice: 19999, categoryMargin: dataRule, globalMargin: fallbackRule }).marginAmount, 1500);
+    assert.equal(resolveEffectiveMargin({ supplierPrice: 20000, categoryMargin: dataRule, globalMargin: fallbackRule }).marginAmount, 2000);
+    assert.equal(resolveEffectiveMargin({ supplierPrice: 50000, categoryMargin: dataRule, globalMargin: fallbackRule }).marginAmount, 2000);
+    assert.equal(resolveEffectiveMargin({ supplierPrice: 50001, categoryMargin: dataRule, globalMargin: fallbackRule }).marginAmount, 2500);
+    assert.equal(resolveEffectiveMargin({ supplierPrice: 100000, categoryMargin: dataRule, globalMargin: fallbackRule }).marginAmount, 2500);
+    assert.equal(resolveEffectiveMargin({ supplierPrice: 100001, categoryMargin: dataRule, globalMargin: fallbackRule }).marginAmount, 3500);
+
+    // E-Money: <=50000 -> +1000, 50001..100000 -> +1500, >100000 -> +2500
+    assert.equal(resolveEffectiveMargin({ supplierPrice: 50000, categoryMargin: emoneyRule, globalMargin: fallbackRule }).marginAmount, 1000);
+    assert.equal(resolveEffectiveMargin({ supplierPrice: 50001, categoryMargin: emoneyRule, globalMargin: fallbackRule }).marginAmount, 1500);
+    assert.equal(resolveEffectiveMargin({ supplierPrice: 100000, categoryMargin: emoneyRule, globalMargin: fallbackRule }).marginAmount, 1500);
+    assert.equal(resolveEffectiveMargin({ supplierPrice: 100001, categoryMargin: emoneyRule, globalMargin: fallbackRule }).marginAmount, 2500);
+
+    // Fallback: <=50000 -> +1500, >50000 -> +2500
+    assert.equal(resolveEffectiveMargin({ supplierPrice: 50000, globalMargin: fallbackRule }).marginAmount, 1500);
+    assert.equal(resolveEffectiveMargin({ supplierPrice: 50001, globalMargin: fallbackRule }).marginAmount, 2500);
+
+    // 2. Validation rejects invalid tier lists
+    assert.throws(() => validateAndNormalizeMarginTiers([]), /Minimal 1 jenjang/);
+    assert.throws(
+      () =>
+        validateAndNormalizeMarginTiers([
+          { maxCost: 50000, type: 'FIXED', value: 1000 },
+          { maxCost: 50000, type: 'FIXED', value: 1500 },
+          { maxCost: null, type: 'FIXED', value: 2000 },
+        ]),
+      /duplikat/i
+    );
+    assert.throws(
+      () => validateAndNormalizeMarginTiers([{ maxCost: 50000, type: 'FIXED', value: 1000 }]),
+      /tanpa batas atas/i
+    );
+    assert.throws(
+      () =>
+        validateAndNormalizeMarginTiers([
+          { maxCost: null, type: 'FIXED', value: 1000 },
+          { maxCost: null, type: 'FIXED', value: 2000 },
+        ]),
+      /Hanya boleh ada 1/i
+    );
+    assert.throws(
+      () => validateAndNormalizeMarginTiers([{ maxCost: null, type: 'FIXED', value: -500 }]),
+      /negatif/i
+    );
+    assert.throws(
+      () => validateAndNormalizeMarginTiers([{ maxCost: null, type: 'PERCENT', value: 150 }]),
+      /100%/i
+    );
+
+    // 3. Create categories & products for priority + persistence tests
+    const insertCat = db.prepare(
+      "INSERT INTO categories (name, slug, status, created_at, updated_at) VALUES (?, ?, 'ACTIVE', datetime('now'), datetime('now'))"
+    );
+    const pulsaCatId = Number(insertCat.run('Pulsa Tier Test', 'pulsa-tier-test').lastInsertRowid);
+    const otherCatId = Number(insertCat.run('Lainnya Tier Test', 'lainnya-tier-test').lastInsertRowid);
+    createdCatIds.push(pulsaCatId, otherCatId);
+
+    const pLow = upsertProduct(
+      { sku: 'TIER_P_LOW', name: 'Pulsa 10k Tier', categoryId: pulsaCatId, supplierPrice: 10000, status: 'ACTIVE' },
+      actor
+    );
+    const pMid = upsertProduct(
+      { sku: 'TIER_P_MID', name: 'Pulsa 25k Tier', categoryId: pulsaCatId, supplierPrice: 25000, status: 'ACTIVE' },
+      actor
+    );
+    const pHigh = upsertProduct(
+      { sku: 'TIER_P_HIGH', name: 'Pulsa 75k Tier', categoryId: pulsaCatId, supplierPrice: 75000, status: 'ACTIVE' },
+      actor
+    );
+    const pOverride = upsertProduct(
+      {
+        sku: 'TIER_P_OVR',
+        name: 'Pulsa Override',
+        categoryId: pulsaCatId,
+        supplierPrice: 25000,
+        marginType: 'FIXED',
+        marginValue: 777,
+        status: 'ACTIVE',
+      },
+      actor
+    );
+    const pFallbackLow = upsertProduct(
+      { sku: 'TIER_F_LOW', name: 'Lainnya 30k Tier', categoryId: otherCatId, supplierPrice: 30000, status: 'ACTIVE' },
+      actor
+    );
+    const pFallbackHigh = upsertProduct(
+      { sku: 'TIER_F_HIGH', name: 'Lainnya 60k Tier', categoryId: otherCatId, supplierPrice: 60000, status: 'ACTIVE' },
+      actor
+    );
+    createdSkus.push('TIER_P_LOW', 'TIER_P_MID', 'TIER_P_HIGH', 'TIER_P_OVR', 'TIER_F_LOW', 'TIER_F_HIGH', 'TIER_SYNC_NEW');
+
+    // Clear prior pricelist jobs to verify PRICE_CHANGES_CARD emissions cleanly
+    db.prepare("DELETE FROM notification_jobs WHERE message_type = 'PRICELIST_CHANNEL'").run();
+
+    // 4. Set global tiered fallback & category tiered markup -> recalculates prices & emits PRICELIST_CHANNEL
+    const globalRes = setGlobalMargin('TIERED', null, actor, null, MARGIN_TIER_PRESETS.FALLBACK.tiers);
+    assert.equal(globalRes.marginType, 'TIERED');
+    assert.equal(getGlobalMarginRule().tiers?.length, 2);
+
+    const catRes = setCategoryMargin(pulsaCatId, 'TIERED', null, actor, null, MARGIN_TIER_PRESETS.PULSA.tiers);
+    assert.equal(catRes.marginType, 'TIERED');
+
+    assert.equal(getProductBySkuOrId(pLow.sku)!.selling_price, 11000); // 10000 + 1000
+    assert.equal(getProductBySkuOrId(pMid.sku)!.selling_price, 26500); // 25000 + 1500
+    assert.equal(getProductBySkuOrId(pHigh.sku)!.selling_price, 77000); // 75000 + 2000
+    assert.equal(getProductBySkuOrId(pOverride.sku)!.selling_price, 25777); // Product override wins!
+    assert.equal(getProductBySkuOrId(pFallbackLow.sku)!.selling_price, 31500); // Global fallback <=50k -> +1500
+    assert.equal(getProductBySkuOrId(pFallbackHigh.sku)!.selling_price, 62500); // Global fallback >50k -> +2500
+
+    const pricelistJobs = db
+      .prepare("SELECT recipient_id, payload_json FROM notification_jobs WHERE message_type = 'PRICELIST_CHANNEL'")
+      .all() as Array<{ recipient_id: string; payload_json: string }>;
+    assert.ok(pricelistJobs.length >= 1, 'Margin tier updates must emit PRICE_CHANGES_CARD to Saluran Pricelist');
+    assert.equal(pricelistJobs[0].recipient_id, '@pulsasync_pricelist_test');
+
+    // Verify history logs TIERED
+    const latestHist = listMarginHistory(5) as Array<{ scope_type: string; new_margin_type: string; new_margin_value: number }>;
+    assert.ok(latestHist.some((h) => h.scope_type === 'CATEGORY' && h.new_margin_type === 'TIERED' && h.new_margin_value === 3));
+    assert.ok(latestHist.some((h) => h.scope_type === 'GLOBAL' && h.new_margin_type === 'TIERED' && h.new_margin_value === 2));
+
+    // 5. Verify previewOrderDryRun & createOrder honor tiered category + global fallback prices
+    const previewPulsa = previewOrderDryRun({
+      platform: 'TELEGRAM',
+      platformUserId: '99774411',
+      productSkuOrId: 'TIER_P_HIGH',
+      destination: '081234567890',
+    });
+    assert.equal(previewPulsa.ok, true, previewPulsa.errorMessage);
+    assert.equal(previewPulsa.transaction?.payment_amount, 77000);
+    assert.equal(previewPulsa.transaction?.margin_snapshot, 2000);
+
+    const previewFallback = previewOrderDryRun({
+      platform: 'TELEGRAM',
+      platformUserId: '99774411',
+      productSkuOrId: 'TIER_F_HIGH',
+      destination: '081234567890',
+    });
+    assert.equal(previewFallback.ok, true, previewFallback.errorMessage);
+    assert.equal(previewFallback.transaction?.payment_amount, 62500);
+    assert.equal(previewFallback.transaction?.margin_snapshot, 2500);
+
+    const mockGw: PaymentGatewayPort = {
+      isConfigured() {
+        return true;
+      },
+      getMissingConfiguration() {
+        return [];
+      },
+      async createPayment() {
+        return {
+          ok: true,
+          gatewayReference: `GW-TIER-${Date.now()}`,
+          qrString: '000201010212TIER',
+          mappedStatus: 'PENDING',
+          expiresAt: new Date(Date.now() + 900_000).toISOString(),
+        };
+      },
+      async checkPaymentStatus() {
+        return { ok: true, mappedStatus: 'PENDING' };
+      },
+      verifyCallback() {
+        return { valid: false, mappedStatus: 'UNKNOWN', safePayload: {} };
+      },
+      async cancelPayment() {
+        return { ok: true, supported: true, mappedStatus: 'CANCELLED' };
+      },
+    };
+    const orderRes = await createOrder(
+      {
+        platform: 'TELEGRAM',
+        platformUserId: '99774411',
+        productSkuOrId: 'TIER_P_MID',
+        destination: '081234567890',
+        paymentMethod: 'QRIS',
+      },
+      mockGw
+    );
+    assert.equal(orderRes.ok, true, `${orderRes.code ?? ''} ${orderRes.errorMessage ?? ''}`);
+    assert.equal(orderRes.transaction?.payment_amount, 26500);
+    assert.equal(orderRes.transaction?.margin_snapshot, 1500);
+    if (orderRes.transaction) {
+      db.prepare('DELETE FROM transactions WHERE transaction_id = ?').run(orderRes.transaction.transaction_id);
+    }
+
+    // 6. Verify Digiflazz price sync uses tiered category & global fallback rules
+    const mockDigi: DigiflazzPort = {
+      isConfigured() {
+        return true;
+      },
+      async fetchPriceList() {
+        return {
+          ok: true,
+          items: [
+            {
+              product_name: 'Pulsa Sync 80k',
+              category: 'Pulsa Tier Test',
+              brand: 'TELKOMSEL',
+              type: 'Umum',
+              buyer_sku_code: 'TIER_SYNC_NEW',
+              price: 80000,
+              buyer_product_status: true,
+              seller_product_status: true,
+            },
+            {
+              product_name: 'Lainnya 60k Tier',
+              category: 'Lainnya Tier Test',
+              brand: 'UMUM',
+              type: 'Umum',
+              buyer_sku_code: 'TIER_F_HIGH',
+              price: 60000,
+              buyer_product_status: true,
+              seller_product_status: true,
+            },
+          ],
+        };
+      },
+      async createTransaction({ refId }): Promise<DigiflazzTxResponse> {
+        return { ok: false, mappedStatus: 'FAILED', refId, rc: '99', message: 'unused' };
+      },
+      async inquireTransaction({ refId }): Promise<DigiflazzTxResponse> {
+        return { ok: false, mappedStatus: 'FAILED', refId, rc: '99', message: 'unused' };
+      },
+      async checkBalance() {
+        return { ok: true, balance: 1_000_000 };
+      },
+    };
+    const syncRes = await runDigiflazzPriceSync(mockDigi, 'MANUAL');
+    assert.equal(syncRes.ok, true);
+    assert.equal(getProductBySkuOrId('TIER_SYNC_NEW')!.selling_price, 82000); // 80000 + 2000 (Pulsa >50k)
+    assert.equal(getProductBySkuOrId('TIER_F_HIGH')!.selling_price, 62500); // 60000 + 2500 (Global >50k)
+
+    // 7. Switching back from tiered to inherit / single clears margin_tiers_json / global_margin_tiers_json
+    setCategoryMargin(pulsaCatId, null, null, actor, null, null);
+    const catAfterClear = db.prepare('SELECT margin_tiers_json FROM categories WHERE id = ?').get(pulsaCatId) as {
+      margin_tiers_json: string | null;
+    };
+    assert.equal(catAfterClear.margin_tiers_json, null);
+    assert.equal(getProductBySkuOrId('TIER_SYNC_NEW')!.selling_price, 82500); // now inherits Global >50k (+2500)
+
+    setGlobalMargin('FIXED', 1000, actor, null, null);
+    assert.equal(getGlobalMarginRule().tiers, null);
+    const settingAfterClear = db
+      .prepare("SELECT setting_value FROM settings WHERE setting_key = 'global_margin_tiers_json'")
+      .get() as { setting_value: string } | undefined;
+    assert.equal(settingAfterClear?.setting_value, '');
+    assert.equal(getProductBySkuOrId('TIER_SYNC_NEW')!.selling_price, 81000); // Global FIXED 1000
+  } finally {
+    db.prepare("DELETE FROM notification_jobs WHERE message_type = 'PRICELIST_CHANNEL'").run();
+    for (const sku of createdSkus) {
+      db.prepare('DELETE FROM products WHERE sku = ?').run(sku);
+    }
+    for (const id of createdCatIds) {
+      db.prepare('DELETE FROM categories WHERE id = ?').run(id);
+    }
+    setGlobalMargin(
+      prevGlobal.tiers && prevGlobal.tiers.length > 0 ? 'TIERED' : prevGlobal.type,
+      prevGlobal.value,
+      actor,
+      prevGlobal.maxMargin ?? null,
+      prevGlobal.tiers ?? null
+    );
+    if (prevTgEnabled === undefined) delete process.env.TELEGRAM_ENABLED;
+    else process.env.TELEGRAM_ENABLED = prevTgEnabled;
+    if (prevTgToken === undefined) delete process.env.TELEGRAM_BOT_TOKEN;
+    else process.env.TELEGRAM_BOT_TOKEN = prevTgToken;
+    if (prevPricelistChat === undefined) delete process.env.TELEGRAM_PRICELIST_CHAT_ID;
+    else process.env.TELEGRAM_PRICELIST_CHAT_ID = prevPricelistChat;
+    refreshConfig(process.env);
+  }
+});
+
+test('75. Admin bot Omzet sums only SUCCESS transactions, filters WIB day boundaries, displays Expired count, and overview excludes reversed refunds', async () => {
+  const { getAdminBotTransactionReport } = await import('./admin.service');
+  const { formatAdminDailyTransactionReport } = await import('./notification.service');
+  const { getOverviewMetrics } = await import('./transaction.service');
+
+  const db = getDb();
+  const actor = { id: 'testowner', role: 'OWNER' as const };
+  const cust = resolveOrCreateCustomer({ platform: 'TELEGRAM', platformUserId: '9988776611' });
+  const prod = upsertProduct(
+    { sku: 'OMZET_TEST_SKU', name: 'Telkomsel Cek Sisa Paket Kuota', categoryId: null, supplierPrice: 20, marginType: 'FIXED', marginValue: 2, status: 'ACTIVE' },
+    actor
+  );
+
+  const txIds = [
+    'TRX-OMZ-S1',
+    'TRX-OMZ-S2',
+    'TRX-OMZ-S3',
+    'TRX-OMZ-EXP',
+    'TRX-OMZ-FAIL',
+    'TRX-OMZ-PEND',
+    'TRX-OMZ-WIB-PREV',
+    'TRX-OMZ-RETRY-OK',
+  ];
+
+  const insertTx = db.prepare(
+    `INSERT INTO transactions (
+      transaction_id, customer_id, platform, product_id,
+      product_sku_snapshot, product_name_snapshot, supplier_price_snapshot, margin_snapshot,
+      unique_code, payment_amount, payment_method, payment_status, supplier_status, transaction_status,
+      destination, created_at, updated_at
+    ) VALUES (?, ?, 'TELEGRAM', ?, ?, ?, 20, 2, 0, ?, 'QRIS', ?, ?, ?, '081200000000', ?, ?)`
+  );
+
+  try {
+    // 2028-06-15 WIB (UTC+7): starts at 2028-06-14T17:00:00.000Z (isolated from current test date)
+    const tsInWib = '2028-06-14T17:30:00.000Z'; // 2028-06-15 00:30 WIB
+    const tsPrevWib = '2028-06-14T16:30:00.000Z'; // 2028-06-14 23:30 WIB
+
+    // Reproduce exact user screenshot: 3x Rp22 SUCCESS + 1x Rp7.155 EXPIRED (+ FAILED & PAID pending)
+    insertTx.run('TRX-OMZ-S1', cust.customer.id, prod.id, prod.sku, prod.name, 22, 'PAID', 'SUCCESS', 'SUCCESS', tsInWib, tsInWib);
+    insertTx.run('TRX-OMZ-S2', cust.customer.id, prod.id, prod.sku, prod.name, 22, 'PAID', 'SUCCESS', 'SUCCESS', tsInWib, tsInWib);
+    insertTx.run('TRX-OMZ-S3', cust.customer.id, prod.id, prod.sku, prod.name, 22, 'PAID', 'SUCCESS', 'SUCCESS', tsInWib, tsInWib);
+    insertTx.run('TRX-OMZ-EXP', cust.customer.id, prod.id, prod.sku, 'Axis 5.000', 7155, 'EXPIRED', 'NONE', 'EXPIRED', tsInWib, tsInWib);
+    insertTx.run('TRX-OMZ-FAIL', cust.customer.id, prod.id, prod.sku, 'Pulsa Gagal', 50000, 'PAID', 'FAILED', 'FAILED', tsInWib, tsInWib);
+    insertTx.run('TRX-OMZ-PEND', cust.customer.id, prod.id, prod.sku, 'Pulsa Paid Pending', 10000, 'PAID', 'NONE', 'PAID', tsInWib, tsInWib);
+    // Previous WIB day must NOT appear in 2028-06-15 report
+    insertTx.run('TRX-OMZ-WIB-PREV', cust.customer.id, prod.id, prod.sku, 'Kemarin WIB', 99000, 'PAID', 'SUCCESS', 'SUCCESS', tsPrevWib, tsPrevWib);
+
+    const dayReport = getAdminBotTransactionReport({
+      actorId: 'testowner',
+      actorRole: 'OWNER',
+      date: '2028-06-15',
+      page: 1,
+      limit: 10,
+    });
+    assert.equal(dayReport.summary.totalCount, 6);
+    assert.equal(dayReport.summary.successCount, 3);
+    assert.equal(dayReport.summary.pendingCount, 1); // includes PAID status
+    assert.equal(dayReport.summary.failedCount, 1);
+    assert.equal(dayReport.summary.expiredCount, 1);
+    assert.equal(dayReport.summary.totalAmount, 66); // ONLY 22 + 22 + 22, excludes EXPIRED/FAILED/PAID
+
+    const formatted = formatAdminDailyTransactionReport('2028-06-15', dayReport);
+    assert.match(formatted, /Gagal\s+:\s+1\s+\|\s+Expired\s+:\s+1/);
+    assert.match(formatted, /Omzet\s+:\s+Rp 66/);
+    assert.match(formatted, /│   Rp 7\.155 • EXPIRED/);
+
+    // Verify getOverviewMetrics excludes refunds on transactions that later became SUCCESS
+    const beforeMetrics = getOverviewMetrics();
+    insertTx.run('TRX-OMZ-RETRY-OK', cust.customer.id, prod.id, prod.sku, 'Retry Sukses', 12345, 'PAID', 'SUCCESS', 'SUCCESS', tsInWib, tsInWib);
+    db.prepare(
+      `INSERT INTO refunds (transaction_id, customer_id, amount, reason, status, approved_by, created_at, processed_at)
+       VALUES ('TRX-OMZ-RETRY-OK', ?, 12345, 'old auto refund', 'PROCESSED', 'SYSTEM', ?, ?)`
+    ).run(cust.customer.id, tsInWib, tsInWib);
+    const afterMetrics = getOverviewMetrics();
+    assert.equal(afterMetrics.totalRefunds, beforeMetrics.totalRefunds);
+    assert.equal(afterMetrics.refundCount, beforeMetrics.refundCount);
+  } finally {
+    db.prepare("DELETE FROM refunds WHERE transaction_id = 'TRX-OMZ-RETRY-OK'").run();
+    for (const id of txIds) {
+      db.prepare('DELETE FROM transactions WHERE transaction_id = ?').run(id);
+    }
+    db.prepare('DELETE FROM products WHERE sku = ?').run(prod.sku);
+  }
+});
+
 test.after(() => {
   closeDb();
   fs.rmSync(tempDir, { recursive: true, force: true });

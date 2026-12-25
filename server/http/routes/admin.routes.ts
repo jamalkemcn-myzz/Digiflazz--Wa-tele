@@ -3,6 +3,7 @@ import { getDb } from '../../database/connection';
 import { config, getSafeConfigSummary, getDigiflazzEnvDiagnostic } from '../../config/env';
 import { requireAnyPermission, requireDashboardAuth, requirePermission } from '../middleware/auth';
 import { hasPermission } from '../../domain/rbac';
+import { MARGIN_TIER_PRESETS } from '../../domain/pricing';
 import { adminRateLimiter } from '../middleware/rate-limit';
 import {
   getOverviewMetrics,
@@ -549,18 +550,26 @@ adminRouter.get('/margins', requirePermission('products:read'), (_req: Request, 
     data: {
       globalMargin: getGlobalMarginRule(),
       history: listMarginHistory(50),
+      presets: MARGIN_TIER_PRESETS,
     },
   });
 });
 
 adminRouter.put('/margins/global', requirePermission('margins:write'), (req: Request, res: Response, next) => {
   try {
-    const marginType = req.body.marginType === 'PERCENT' ? 'PERCENT' : 'FIXED';
-    const marginValue = Number(req.body.marginValue);
+    const rawType = req.body.marginType;
+    const marginType = rawType === 'TIERED' ? 'TIERED' : rawType === 'PERCENT' ? 'PERCENT' : 'FIXED';
+    const marginValue =
+      marginType === 'TIERED'
+        ? null
+        : req.body.marginValue !== null && req.body.marginValue !== undefined && req.body.marginValue !== ''
+          ? Number(req.body.marginValue)
+          : NaN;
     const maxMargin =
-      req.body.maxMargin !== null && req.body.maxMargin !== undefined && req.body.maxMargin !== ''
+      marginType === 'PERCENT' && req.body.maxMargin !== null && req.body.maxMargin !== undefined && req.body.maxMargin !== ''
         ? Number(req.body.maxMargin)
         : null;
+    const tiers = Array.isArray(req.body.tiers) ? req.body.tiers : null;
     const result = setGlobalMargin(
       marginType,
       marginValue,
@@ -568,7 +577,8 @@ adminRouter.put('/margins/global', requirePermission('margins:write'), (req: Req
         id: req.admin!.username,
         role: req.admin!.role,
       },
-      maxMargin
+      maxMargin,
+      tiers
     );
     res.json({ ok: true, data: result });
   } catch (err) {
@@ -578,12 +588,20 @@ adminRouter.put('/margins/global', requirePermission('margins:write'), (req: Req
 
 adminRouter.put('/margins/category/:id', requirePermission('margins:write'), (req: Request, res: Response, next) => {
   try {
-    const marginType = req.body.marginType ?? null;
-    const marginValue = req.body.marginValue !== null && req.body.marginValue !== undefined ? Number(req.body.marginValue) : null;
+    const rawType = req.body.marginType;
+    const marginType =
+      rawType === 'TIERED' || rawType === 'FIXED' || rawType === 'PERCENT' ? rawType : null;
+    const marginValue =
+      marginType === 'TIERED' || marginType === null
+        ? null
+        : req.body.marginValue !== null && req.body.marginValue !== undefined && req.body.marginValue !== ''
+          ? Number(req.body.marginValue)
+          : null;
     const maxMargin =
-      req.body.maxMargin !== null && req.body.maxMargin !== undefined && req.body.maxMargin !== ''
+      marginType === 'PERCENT' && req.body.maxMargin !== null && req.body.maxMargin !== undefined && req.body.maxMargin !== ''
         ? Number(req.body.maxMargin)
         : null;
+    const tiers = Array.isArray(req.body.tiers) ? req.body.tiers : null;
     const result = setCategoryMargin(
       Number(req.params.id),
       marginType,
@@ -592,7 +610,8 @@ adminRouter.put('/margins/category/:id', requirePermission('margins:write'), (re
         id: req.admin!.username,
         role: req.admin!.role,
       },
-      maxMargin
+      maxMargin,
+      tiers
     );
     res.json({ ok: true, data: result });
   } catch (err) {
